@@ -1,0 +1,300 @@
+"""Stock Profile engine logic: overview (trend, delivery, seasonality,
+verdict) and chart series. Ported from the Streamlit project's
+tabs/stock_profile.py + ui_common.py — trend detection and delivery
+metrics logic, reading from Postgres india.prices instead of SQLite.
+"""
+from __future__ import annotations
+
+from typing import Literal
+
+import pandas as pd
+from sqlalchemy import text
+
+from app.db.base import engine
+from app.engines.indicators.bollinger import bollinger_bands
+from app.engines.indicators.ema import ema
+from app.engines.indicators.rsi import rsi as wilder_rsi
+from app.engines.indicators.vwap import rolling_vwap
+from app.engines.research.fo_data import get_oi_summary
+from app.engines.research.fundamentals import get_fundamentals
+from app.engines.research.legacy_verdict import get_legacy_verdict
+from app.engines.research.seasonality import get_stock_seasonality
+from app.engines.smart_engine.analyzers import InstitutionalScore
+from app.engines.smart_engine.cache import get_or_compute_verdict
+from app.engines.smart_engine.full_analysis import roll_levels
+
+
+def load_price_history(symbol: str) -> pd.DataFrame:
+    """Full daily price history for `symbol`, ascending by date. Column
+    renamed to DATE (not date) to match what the ported Smart Engine /
+    analyzer code expects."""
+    with engine.connect() as con:
+        df = pd.read_sql(
+            text("SELECT * FROM india.prices WHERE symbol=:symbol ORDER BY date"),
+            con, params={"symbol": symbol})
+    return df.rename(columns={"date": "DATE"})
+
+
+def fmt_date(v) -> str:
+    return str(v.date()) if hasattr(v, "date") else str(v)
+
+
+def detect_trend(df: pd.DataFrame) -> dict:
+    """MA20/MA50 alignment. Mirrors ui_common.py::detect_trend."""
+    if len(df) < 50:
+        return {"direction": None, "ma20": None, "ma50": None}
+    ma20 = df["close"].rolling(20).mean().iloc[-1]
+    ma50 = df["close"].rolling(50).mean().iloc[-1]
+    last = float(df["close"].iloc[-1])
+    if pd.isna(ma20) or pd.isna(ma50):
+        return {"direction": None, "ma20": None, "ma50": None}
+    ma20, ma50 = float(ma20), float(ma50)
+    if last > ma50 and ma20 > ma50:
+        direction = "UP"
+    elif last < ma50 and ma20 < ma50:
+        direction = "DOWN"
+    else:
+        direction = "SIDEWAYS"
+    return {"direction": direction, "ma20": round(ma20, 2), "ma50": round(ma50, 2)}
+
+
+def delivery_metrics(df: pd.DataFrame) -> dict:
+    """Today's delivery %, 5d/20d averages, and a delivery 'shock' flag
+    (today vs 20d avg), mirroring tabs/stock_profile.py's delivery panel."""
+    ddf = df.dropna(subset=["deliv_pct"]) if "deliv_pct" in df.columns else pd.DataFrame()
+    if len(ddf) == 0:
+        return {"today_pct": None, "avg_5d": None, "avg_20d": None, "shock": False}
+    today = float(ddf["deliv_pct"].iloc[-1])
+    avg_20d = float(ddf["deliv_pct"].tail(20).mean()) if len(ddf) >= 20 else float(ddf["deliv_pct"].mean())
+    avg_5d = float(ddf["deliv_pct"].tail(5).mean())
+    shock = avg_20d > 0 and today >= avg_20d * 1.3
+    tail = ddf.tail(20)
+    sparkline = [
+        {"date": fmt_date(row["DATE"]), "deliv_pct": round(float(row["deliv_pct"]), 2)}
+        for _, row in tail.iterrows()
+    ]
+    return {"today_pct": round(today, 2), "avg_5d": round(avg_5d, 2),
+            "avg_20d": round(avg_20d, 2), "shock": bool(shock),
+            "sparkline": sparkline}
+
+
+def _sector_info(symbol: str) -> dict:
+    with engine.connect() as con:
+        row = con.execute(
+            text("SELECT sector, industry FROM india.sectors WHERE symbol=:symbol"),
+            {"symbol": symbol},
+        ).fetchone()
+    if row is None:
+        return {"sector": None, "industry": None}
+    return {"sector": row.sector, "industry": row.industry}
+
+
+def _volume_info(df: pd.DataFrame) -> dict:
+    vol = df["volume"].dropna()
+    if len(vol) == 0:
+        return {"today": None, "avg_20d": None, "ratio": None}
+    today = float(vol.iloc[-1])
+    avg_20d = float(vol.tail(20).mean()) if len(vol) >= 20 else float(vol.mean())
+    ratio = round(today / avg_20d, 2) if avg_20d else None
+    return {"today": int(today), "avg_20d": int(avg_20d), "ratio": ratio}
+
+
+# _oi_summary() moved to fo_data.py::get_oi_summary() so it shares
+# get_futures_oi_series() instead of its own copy of the query — output
+# unchanged, imported above.
+
+
+def get_overview(symbol: str) -> dict:
+    df = load_price_history(symbol)
+    if len(df) == 0:
+        return {"error": f"No price data for {symbol}"}
+
+    last = df.iloc[-1]
+    prev_close = float(df["close"].iloc[-2]) if len(df) >= 2 else None
+    close = float(last["close"])
+    change_pct = round((close - prev_close) / prev_close * 100, 2) if prev_close else None
+    high_52w = float(df["high"].tail(252).max())
+    low_52w = float(df["low"].tail(252).min())
+
+    verdict = get_or_compute_verdict(symbol, load_price_history)
+
+    return {
+        "symbol": symbol,
+        "price": {
+            "close": close,
+            "date": fmt_date(last["DATE"]),
+            "change_pct": change_pct,
+            "open": float(last["open"]),
+            "high": float(last["high"]),
+            "low": float(last["low"]),
+            "prev_close": prev_close,
+            "high_52w": high_52w,
+            "low_52w": low_52w,
+        },
+        "volume": _volume_info(df),
+        "sector": _sector_info(symbol),
+        "fundamentals": get_fundamentals(symbol),
+        "has_intraday": has_intraday_data(symbol),
+        "oi_summary": get_oi_summary(symbol),
+        "intraday_action_levels": _intraday_action_levels(symbol, close),
+        "hourly_trend": _hourly_trend(symbol),
+        "trend": detect_trend(df),
+        "weekly_sma_trend": detect_trend(resample_ohlcv(df, "W-FRI")),
+        "delivery": {
+            **delivery_metrics(df),
+            "institutional": InstitutionalScore.compute(df),
+        },
+        "seasonality": get_stock_seasonality(symbol),
+        "verdict": verdict,
+        "legacy_verdict": get_legacy_verdict(symbol, df),
+    }
+
+
+_INTRADAY_TIMEFRAMES = {"15m": "15m", "1h": "1h"}
+
+
+def has_intraday_data(symbol: str) -> bool:
+    """True if `symbol` is one of the ~215 F&O-eligible symbols the old
+    scanner tracked intraday candles for. Most symbols in the wider
+    universe return False — callers must degrade gracefully, not assume
+    coverage."""
+    with engine.connect() as con:
+        row = con.execute(
+            text("SELECT 1 FROM india.fo_candles WHERE symbol=:symbol LIMIT 1"),
+            {"symbol": symbol},
+        ).fetchone()
+    return row is not None
+
+
+def load_intraday_history(symbol: str, timeframe: str) -> pd.DataFrame:
+    with engine.connect() as con:
+        df = pd.read_sql(
+            text(
+                "SELECT ts, open, high, low, close, volume FROM india.fo_candles "
+                "WHERE symbol=:symbol AND timeframe=:timeframe ORDER BY ts"
+            ),
+            con, params={"symbol": symbol, "timeframe": timeframe})
+    return df.rename(columns={"ts": "DATE"})
+
+
+def _intraday_action_levels(symbol: str, price: float) -> dict:
+    """1H/15m support/resistance, F&O-eligible symbols only (same
+    coverage rule as the chart's intraday timeframes and the OI
+    mini-card — no live Upstox/yfinance fallback for the rest of the
+    universe yet, that's future work). Reuses roll_levels(), the same
+    function already computing the Daily/Weekly action_levels — not a
+    second implementation.
+
+    Window sizes: 20 bars for 1H (~3 trading days — NSE cash hours give
+    ~6.25 1H bars/day) and 40 bars for 15m (~1.5 trading days — ~25
+    15m bars/day), both short enough to stay meaningful as an intraday
+    reference level rather than washing out into the daily range."""
+    if not has_intraday_data(symbol):
+        return {"h1": None, "m15": None}
+
+    def _levels(timeframe: str, n: int) -> dict | None:
+        df = load_intraday_history(symbol, timeframe)
+        if len(df) == 0:
+            return None
+        return roll_levels(df, price, n)
+
+    return {"h1": _levels("1h", 20), "m15": _levels("15m", 40)}
+
+
+def _hourly_trend(symbol: str) -> dict | None:
+    """1H trend via the same MA20/MA50 alignment as detect_trend(),
+    fed 1H OHLC instead of daily — not a new indicator, same function,
+    different input. F&O-eligible symbols only, matching the intraday
+    coverage rule used everywhere else on this page (chart, OI
+    mini-card, intraday action_levels)."""
+    if not has_intraday_data(symbol):
+        return None
+    df = load_intraday_history(symbol, "1h")
+    if len(df) == 0:
+        return None
+    return detect_trend(df)
+
+
+def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
+    d = df.copy()
+    d["DATE"] = pd.to_datetime(d["DATE"])
+    d = d.set_index("DATE")
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+    has_deliv = "deliv_pct" in d.columns
+    if has_deliv:
+        d["deliv_vol"] = d["volume"] * d["deliv_pct"].fillna(0) / 100
+    out = d.resample(rule).agg(agg).dropna(subset=["close"])
+    if has_deliv:
+        deliv_vol_sum = d["deliv_vol"].resample(rule).sum()
+        vol_sum = d["volume"].resample(rule).sum()
+        out["deliv_pct"] = (deliv_vol_sum / vol_sum.replace(0, pd.NA) * 100).reindex(out.index)
+    return out.reset_index()
+
+
+def get_chart_series(symbol: str, timeframe: Literal["1d", "1w", "1m", "15m", "1h"] = "1d") -> dict:
+    """OHLCV + RSI(14) + EMA/VWAP/Bollinger overlays + delivery series for
+    charting. 1d/1w/1m come from the full daily history in india.prices;
+    15m/1h come from india.fo_candles, which only covers the ~215
+    F&O-eligible symbols the old scanner tracked — most symbols will get
+    a "no intraday data" error here, by design, not a bug."""
+    is_intraday = timeframe in _INTRADAY_TIMEFRAMES
+
+    if is_intraday:
+        if not has_intraday_data(symbol):
+            return {"error": f"No intraday data for {symbol} (F&O-eligible symbols only)"}
+        df = load_intraday_history(symbol, _INTRADAY_TIMEFRAMES[timeframe])
+        if len(df) == 0:
+            return {"error": f"No intraday data for {symbol} (F&O-eligible symbols only)"}
+    else:
+        df = load_price_history(symbol)
+        if len(df) == 0:
+            return {"error": f"No price data for {symbol}"}
+        if timeframe == "1w":
+            df = resample_ohlcv(df, "W-FRI")
+        elif timeframe == "1m":
+            df = resample_ohlcv(df, "ME")
+
+    df = df.reset_index(drop=True)
+    rsi_series = wilder_rsi(df["close"], 14)
+    ema9 = ema(df["close"], 9)
+    ema20 = ema(df["close"], 20)
+    ema50 = ema(df["close"], 50)
+    ema200 = ema(df["close"], 200)
+    vwap_series = rolling_vwap(df, 20)
+    bb = bollinger_bands(df["close"], 20, 2.0)
+    records = df.to_dict("records")
+
+    def _r(series: pd.Series, i: int) -> float | None:
+        val = series.iloc[i]
+        return round(float(val), 2) if pd.notna(val) else None
+
+    def _fmt_ts(v) -> str | int:
+        # Intraday bars need a numeric UTCTimestamp (seconds since epoch)
+        # — lightweight-charts only accepts a yyyy-mm-dd string or a
+        # number for the `time` field, not an arbitrary ISO datetime
+        # string (that was the bug: str(v) produced "2026-06-12
+        # 03:45:00+00:00", which the chart library rejected outright).
+        # Daily/weekly/monthly bars keep the plain date string.
+        return int(pd.Timestamp(v).timestamp()) if is_intraday else fmt_date(v)
+
+    series = []
+    for i, row in enumerate(records):
+        deliv = row.get("deliv_pct")
+        series.append({
+            "date": _fmt_ts(row["DATE"]),
+            "open": float(row["open"]), "high": float(row["high"]),
+            "low": float(row["low"]), "close": float(row["close"]),
+            "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
+            "deliv_pct": round(float(deliv), 2) if deliv is not None and pd.notna(deliv) else None,
+            "rsi": _r(rsi_series, i),
+            "ema_9": _r(ema9, i),
+            "ema_20": _r(ema20, i),
+            "ema_50": _r(ema50, i),
+            "ema_200": _r(ema200, i),
+            "vwap": _r(vwap_series, i),
+            "bb_upper": _r(bb["bb_upper"], i),
+            "bb_mid": _r(bb["bb_mid"], i),
+            "bb_lower": _r(bb["bb_lower"], i),
+        })
+
+    return {"symbol": symbol, "timeframe": timeframe, "series": series}

@@ -1,0 +1,86 @@
+# JOVADO migration state
+
+Status: safe copy and identity preparation complete on 2026-09-04. The read-only Upstox Chart Intelligence vertical slice is implemented and UI-verified; PostgreSQL migration and the remaining dashboard domains are still in progress.
+
+## Current implementation milestone
+
+The first approved vertical slice adds:
+
+- strict immutable canonical candle, five-timeframe input, evidence, lineage, and report models;
+- the pinned India provider order for M/W/D/1H/15m, with adapters kept outside analysis logic;
+- a deterministic trend/confirmed-pivot structure foundation with a stable SHA-256 input fingerprint and UUID run identity;
+- read-only configuration and explicit-frozen-input analysis endpoints that perform no provider fetch;
+- a centralized primitive → semantic → component token system and an accessible Chart Intelligence workspace route;
+- fixtures for closed-candle invariants, provider fallback, missing Daily data, determinism, and no-live-analysis configuration.
+
+The current calculation layer ports the copied Trend Analyzer criteria and legacy Smart Engine, adds indicator/candlestick evidence, and emits a conservative canonical trade map. Entry, stop, target, and R:R are released only when a legacy setup passes, the top-down state is confirmed, and mandatory supplemental inputs are available. Otherwise it returns `WAIT` with reasons. See [`PHASE_1_CHART_INTELLIGENCE.md`](PHASE_1_CHART_INTELLIGENCE.md).
+
+The follow-on Upstox slice adds a masked backend-only manual-token setting, an HTTP adapter for closed-candle normalization, Daily-derived Weekly/Monthly aggregation, a shared-as-of five-timeframe assembler, live NSE symbol lookup fallback, and `POST /api/v1/chart-intelligence/live`. Weekly confirmation uses the Friday 15:30 IST regular-session boundary, so a Friday close is available on the weekend and remains the confirmed reference during the next incomplete week. Monthly confirmation uses the final Monday-Friday regular-session boundary; incomplete periods stay excluded. The UI shows the exact confirmed-through date on every timeframe card and selected chart. Setup and remaining gates are documented in [`UPSTOX_CHART_INTELLIGENCE_SETUP.md`](UPSTOX_CHART_INTELLIGENCE_SETUP.md).
+
+The next foundation increment adds the independent `jovado-levels-1.0.0` engine. It consumes closed candles only, clusters confirmed fractal swings using a weighted centroid, scores zones from 0–100, applies role-flip/held-break/excessive-test evidence, and separately selects strongest, nearest, and practical decision levels. The UI exposes ranked support/resistance lists, explicit invalidation and breakout-acceptance prices, readable chart overlays, and a responsive buy/reaction versus sell/supply map. Quantora's inherited level, structure and liquidity outputs remain visible for parity comparison, not as JOVADO's final authority. The audit and design record is in [`QUANTORA_LEVELS_AUDIT_AND_JOVADO_V1.md`](QUANTORA_LEVELS_AUDIT_AND_JOVADO_V1.md).
+
+The chart workspace now places the selected chart immediately after the five-timeframe cards. Clicking Monthly, Weekly, Daily, 1 Hour or 15 Min selects that timeframe and scrolls directly to its chart; technical readings remain directly below, followed by auditable criteria. The chart renders client-derived EMA 20/50/200 overlays, an automatic 80-candle regression trend, a dedicated Wilder RSI 14 pane with JOVADO's 60 upper and 40 lower bands, a dedicated volume pane, shaded support/resistance decision boxes and exact price lines. Every automatic chart layer can be toggled independently from a compact single-line rail, with one-click Plain and All presets. Plain mode removes all automatic overlays and panes while retaining manual drawings. Persistent manual Trendline, Horizontal Line, Rectangle and Fibonacci Retracement tools share the chart-drawings API and PostgreSQL model; selected drawings can be dragged or deleted. Auto-fit, PNG screenshot and fullscreen controls are also available. A fixed overlay readout now shows the hovered candle's Date/Time, Open, High, Low, Close, Volume and Bull/Bear direction, reverting to the latest candle when the pointer leaves; the existing table disclosure remains the accessible OHLCV fallback. Chart-specific semantic tokens distinguish EMA 20 cyan, EMA 50 violet, EMA 200 amber, RSI magenta, Support emerald, Resistance coral and volume colors in both dark and light themes. Production browser QA confirmed card-to-chart navigation, individual toggles, both presets, theme-safe redraw, drawing persistence, multi-candle OHLCV hover updates and the full indicator rail fitting in one desktop row. The responsive rules retain the previously verified no-overflow 390px layout.
+
+Support/resistance v2 is now active. `jovado-levels-2.0.0` adds a regime-aware map, separately selects the nearest tactical zone and next distinct monthly/weekly/external-daily major zone, reports active-test and accepted role-flip states, and ports the user's timeframe-specific multi-window extremes into a complete M/W/D/1H/15m ladder. Current-bar rolling extremes remain visible as `DEVELOPING` but cannot be promoted to major structure until later closed bars confirm them. The chart defaults to all timeframe layers, collapses overlapping cross-timeframe levels into labelled confluence lines, and offers Focus, All, Off plus individual timeframe switches. Monthly violet, weekly amber, daily cyan, hourly blue, intraday slate, support solid, resistance dashed and developing dotted semantics prevent the previous same-color ambiguity. Price-discovery and breakout ATR projections are explicitly labelled planning projections and never historical resistance. Exact live validation cases and limitations are recorded in [`JOVADO_LEVELS_V2.md`](JOVADO_LEVELS_V2.md).
+
+## Provenance
+
+- Source: `/Users/jaimin/Downloads/quantora-main-2`
+- Destination: `/Users/jaimin/Documents/Codex/2026-09-04/jovado`
+- Source Git metadata: absent
+- Eligible files copied: 417
+- Pre-edit integrity: every copied file matched its source SHA-256 exactly
+- Final destination files: 420
+- Intentional identity/safety changes: 22 source-derived files plus three new documentation/provenance files
+
+Source anchor hashes:
+
+- `backend/requirements.txt`: `351cc65d82f490a2c24eaf0e5e442caf3cb4ebc3dc26f895b62c7243f08df3c8`
+- `frontend/package-lock.json`: `a3aa382cd8c48cb7c4d9f7e7dcd65356fa4c2bed36838cb5fd201249343edf09`
+- `docker-compose.yml`: `7f7cbb29280079c039ed61223b5d65905040485086cedf3f10b075602f753f57`
+
+The source was read only. The copy excluded `.git`, live `.env` variants, databases, logs, dependency trees, Next.js output, virtual environments, Python caches, test/lint/type caches and operating-system artifacts. Only the two empty/example environment templates were retained. The complete pre-edit source checksum set is retained in [`SOURCE_COPY_MANIFEST.sha256`](SOURCE_COPY_MANIFEST.sha256).
+
+The final source checksum manifest was compared with the pre-copy manifest and remained identical. At the copy milestone, the 22 changed source-derived files were limited to root ignore/Compose configuration; backend env/config/API title/daily-pipeline path; frontend env/readme/package metadata/brand/storage/API defaults and explanatory token comments; and the five maintenance-script database identity defaults. `README.md`, this file and the checksum manifest were the only newly added files at that point. Subsequent JOVADO-only work is deliberately not folded into the pre-edit source manifest.
+
+## Identity preparation performed
+
+- Product title and visible navigation brand changed from Quantora to JOVADO.
+- Frontend package name and browser theme storage/event keys are JOVADO-scoped.
+- FastAPI title is `JOVADO API`.
+- Development database/container/volume identity is JOVADO-scoped.
+- Reserved non-conflicting local ports are web `3010`, API `8020` and PostgreSQL `5440`.
+- Database URL defaults in configuration and maintenance scripts use the reserved JOVADO development identity.
+- Environment examples include empty Upstox credential fields; no credential value is present.
+- Root ignore rules explicitly cover secret env variants, databases, logs, build output and local environments.
+
+## Intentionally unchanged
+
+- Alembic revision IDs and the inherited `india`, `usa` and `crypto` schema history.
+- `*-quantora-1` calculation-engine version strings and code comments that record algorithm provenance.
+- Existing route shapes, analysis logic, scanner behavior and database models.
+- Legacy SQLite source-path defaults and external-provider workflows, which remain blocked pending data-contract approval.
+- The client-side Decision Box calculation, plaintext Upstox token model and other Step 0 findings. They are known migration gaps and were not executed or expanded during identity preparation.
+
+Changing an inherited engine version or calculation now would destroy the ability to compare JOVADO with the supplied source. Those changes require sanitized fixtures and an explicit parity exception.
+
+## Secret and generated-artifact result
+
+No live `.env`, `.env.local`, private key/certificate, token/cache database, SQLite/PostgreSQL data file, log, or `.git` metadata was copied. Local `node_modules`, `.next`, `.venv`, and Python cache artifacts now exist only as generated verification outputs and remain ignored.
+
+The included database password is a local development placeholder. Upstox API key/secret values are empty in the example file. Inherited source code contains field names such as `access_token` and `client_secret`, but no assigned credential was copied.
+
+The current milestone passes all 42 backend tests, frontend ESLint, TypeScript checking, and the Next.js production build using its webpack compiler. The build includes `/chart-intelligence`. Two dependency deprecation warnings from FastAPI/Starlette's test client remain; no JOVADO test failed. The complete isolated Docker stack (Next.js on 3010, FastAPI on 8020 and PostgreSQL on 5440) builds and runs successfully. The live production page, Upstox token badge, symbol fallback, candlestick chart, criteria matrix, native professional level map, RSI 60/40 pane, volume and persistent Rectangle/Fibonacci flow were verified in the in-app browser. The responsive view was checked at 390×844 with no horizontal overflow. Screenshots are stored under `docs/evidence/`.
+
+The credentialed read-only provider checks passed for RELIANCE M/W/D/1H/15m. The first check exposed and fixed the truncated final NSE hourly candle close (15:15 open, 15:30 close). The five-timeframe run then produced a complete deterministic foundation report with a non-actionable `WAIT` result. Redacted validation evidence is in [`UPSTOX_VALIDATION_2026-09-04.md`](UPSTOX_VALIDATION_2026-09-04.md), and the market interpretation is in [`RELIANCE_ANALYSIS_2026-09-04.md`](RELIANCE_ANALYSIS_2026-09-04.md). No token, account value, database write, or order was recorded.
+
+## Next approval gates
+
+1. Reconcile the earlier JOVADO foundation's operational API contracts, encrypted secret storage, Watchlist/Alerts domains, navigation inventory and design-token hierarchy.
+2. Reconcile the Quantora Alembic history with the JOVADO migration history on a disposable empty database.
+3. Obtain a separately approved read-only copy of the real legacy SQLite data and build row/date/null/duplicate reconciliation reports.
+4. Freeze Smart Engine, Trend Analyzer, scanner and chart fixtures before refactoring any calculation.
+5. Implement provider-neutral candles, source/freshness/completeness semantics, jobs and immutable evidence reports.
+6. Continue moving legacy UI calculations behind backend-owned, auditable APIs; Chart Intelligence now follows this boundary.
+
+No Git repository should be initialized and no remote should be created until explicitly requested.

@@ -1,0 +1,82 @@
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+
+from app.api import chart_intelligence
+from app.api.data import upstox_auth
+from app.api.footprint import footprint
+from app.api.research import all_index, big_movers, bullish_swing, chart_drawings, consolidation_21d, css, cup_pattern, daily_breakout, ema20_chartink, ind_strong, inside_bar, ipo, pattern_alerts, ppc, rvb_breakout, scan_hub_matches, sector_heatmap, seasonality, setup, shoot_demand, shortlist, sr_swave, staircase_alerts, stock_profile, symbols, tight_base_3w, tight_close_3w, twenty_ema, vcp_daily, vcp_weekly
+from app.db.base import engine
+
+app = FastAPI(title="JOVADO API")
+
+# Dev-only: the frontend (localhost:3010) and backend (localhost:8020) are
+# different origins, so every client-side fetch (chart, ticker, symbol
+# search) needs this — server-side fetches in Next.js server components
+# aren't subject to CORS at all, which is why the initial page load worked
+# without it and only the client-side pieces were broken.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3010",
+        "http://127.0.0.1:3010",
+        "http://localhost:3011",
+        "http://127.0.0.1:3011",
+    ],
+    # PATCH/DELETE added for chart_drawings -- the first write-capable API
+    # in this app beyond POST (Upstox OAuth callback).
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["*"],
+)
+
+app.include_router(stock_profile.router)
+app.include_router(all_index.router)
+app.include_router(sector_heatmap.router)
+app.include_router(seasonality.router)
+app.include_router(symbols.router)
+app.include_router(pattern_alerts.router)
+app.include_router(staircase_alerts.router)
+app.include_router(inside_bar.router)
+app.include_router(daily_breakout.router)
+app.include_router(twenty_ema.router)
+app.include_router(ipo.router)
+app.include_router(shoot_demand.router)
+app.include_router(cup_pattern.router)
+app.include_router(big_movers.router)
+app.include_router(consolidation_21d.router)
+app.include_router(vcp_weekly.router)
+app.include_router(vcp_daily.router)
+app.include_router(ema20_chartink.router)
+app.include_router(tight_close_3w.router)
+app.include_router(ppc.router)
+app.include_router(bullish_swing.router)
+app.include_router(rvb_breakout.router)
+app.include_router(tight_base_3w.router)
+app.include_router(setup.router)
+app.include_router(shortlist.router)
+app.include_router(css.router)
+app.include_router(ind_strong.router)
+app.include_router(sr_swave.router)
+app.include_router(scan_hub_matches.router)
+app.include_router(upstox_auth.router)
+app.include_router(footprint.router)
+app.include_router(chart_drawings.router)
+app.include_router(chart_intelligence.router)
+
+
+@app.get("/health")
+def health():
+    db_ok = True
+    db_error = None
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        db_ok = False
+        db_error = str(exc)
+
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "db_ok": db_ok,
+        "db_error": db_error,
+    }

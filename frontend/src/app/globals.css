@@ -1,0 +1,74 @@
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+@theme inline {
+  --font-heading: var(--font-archivo);
+  --font-body: var(--font-work-sans);
+}
+
+* {
+  border-color: var(--color-border);
+}
+
+html {
+  scroll-padding-top: 7rem;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-text);
+  font-family: var(--font-body), system-ui, sans-serif;
+  line-height: var(--jv-line-normal);
+}
+
+button,
+input,
+select,
+textarea,
+a {
+  transition-duration: var(--jv-duration-fast);
+  transition-property: color, background-color, border-color, box-shadow, opacity;
+  transition-timing-function: var(--jv-ease-standard);
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--jv-shadow-focus);
+}
+
+.skip-link {
+  position: fixed;
+  inset-block-start: var(--jv-space-3);
+  inset-inline-start: var(--jv-space-3);
+  z-index: 100;
+  translate: 0 -160%;
+  border-radius: var(--jv-radius-sm);
+  background: var(--button-primary-bg);
+  color: var(--button-primary-text);
+  padding: var(--jv-space-2) var(--jv-space-4);
+  font-weight: 700;
+}
+
+.skip-link:focus-visible {
+  translate: 0;
+}
+
+@keyframes ticker {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

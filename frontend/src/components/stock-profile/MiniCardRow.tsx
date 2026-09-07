@@ -1,0 +1,198 @@
+import { GlassCard } from "@/components/ui/GlassCard";
+import { Badge } from "@/components/ui/Badge";
+import type { DeliveryInfo, OiSummary, SeasonalityMonth } from "@/types/stock-profile";
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function CardTitle({ children }: { children: React.ReactNode }) {
+  return (
+    <h4 className="text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
+      {children}
+    </h4>
+  );
+}
+
+function DeliveryCard({ delivery }: { delivery: DeliveryInfo }) {
+  return (
+    <GlassCard>
+      <CardTitle>Delivery</CardTitle>
+      <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+        <div>
+          <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            Today
+          </div>
+          <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+            {delivery.today_pct !== null ? `${delivery.today_pct.toFixed(1)}%` : "—"}
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            5d avg
+          </div>
+          <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+            {delivery.avg_5d !== null ? `${delivery.avg_5d.toFixed(1)}%` : "—"}
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            20d avg
+          </div>
+          <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+            {delivery.avg_20d !== null ? `${delivery.avg_20d.toFixed(1)}%` : "—"}
+          </div>
+        </div>
+      </div>
+      {delivery.shock && (
+        <div className="mt-3">
+          <Badge tone="up">Delivery shock</Badge>
+        </div>
+      )}
+      {delivery.sparkline.length > 1 && <Sparkline points={delivery.sparkline.map((p) => p.deliv_pct)} />}
+    </GlassCard>
+  );
+}
+
+function SeasonalityCard({ months }: { months: SeasonalityMonth[] }) {
+  const currentMonth = new Date().getMonth() + 1;
+  const data = months.find((m) => m.month === currentMonth);
+
+  // Sorted by calendar month (Jan..Dec), not by return, so the sparkline
+  // reads as a year-shaped seasonal pattern rather than a ranked chart.
+  const byMonth = [...months].sort((a, b) => a.month - b.month);
+  let best: SeasonalityMonth | null = null;
+  let worst: SeasonalityMonth | null = null;
+  for (const m of months) {
+    if (!best || m.avg_return > best.avg_return) best = m;
+    if (!worst || m.avg_return < worst.avg_return) worst = m;
+  }
+
+  return (
+    <GlassCard>
+      <CardTitle>Seasonality · {MONTH_NAMES[currentMonth - 1]}</CardTitle>
+      {data ? (
+        <>
+          <div className="mt-3 flex items-baseline gap-2">
+            <span
+              className="font-[family-name:var(--font-heading)] text-xl font-bold"
+              style={{ color: data.avg_return >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}
+            >
+              {data.avg_return >= 0 ? "+" : ""}
+              {data.avg_return.toFixed(1)}%
+            </span>
+            <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+              avg return
+            </span>
+          </div>
+          <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+            {data.win_rate.toFixed(0)}% win rate · {data.years} years
+          </div>
+        </>
+      ) : (
+        <div className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>
+          — not enough history
+        </div>
+      )}
+      {byMonth.length > 1 && <Sparkline points={byMonth.map((m) => m.avg_return)} />}
+      {best && worst && (
+        <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+          Best: {MONTH_NAMES[best.month - 1]} (+{best.avg_return.toFixed(1)}%) · Worst: {MONTH_NAMES[worst.month - 1]} (
+          {worst.avg_return.toFixed(1)}%)
+        </div>
+      )}
+    </GlassCard>
+  );
+}
+
+function Sparkline({ points }: { points: number[] }) {
+  if (points.length < 2) return null;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const range = max - min || 1;
+  const w = 100;
+  const h = 28;
+  const step = w / (points.length - 1);
+  const coords = points.map((v, i) => `${(i * step).toFixed(1)},${(h - ((v - min) / range) * h).toFixed(1)}`);
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="mt-2 h-7 w-full" preserveAspectRatio="none">
+      <polyline points={coords.join(" ")} fill="none" stroke="var(--accent-up)" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function FoOiCard({ oi }: { oi: OiSummary }) {
+  if (!oi.available) {
+    return (
+      <GlassCard>
+        <CardTitle>F&amp;O · OI</CardTitle>
+        <div className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>
+          — not available
+        </div>
+        <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+          F&amp;O-eligible symbols only
+        </div>
+      </GlassCard>
+    );
+  }
+
+  const change5d = oi.change_5d_pct ?? null;
+
+  return (
+    <GlassCard>
+      <CardTitle>F&amp;O · OI</CardTitle>
+      <div className="mt-3 flex items-baseline gap-2">
+        <span className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
+          {oi.latest_oi?.toLocaleString("en-IN")}
+        </span>
+        {change5d !== null && (
+          <span className="text-xs font-medium" style={{ color: change5d >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>
+            {change5d >= 0 ? "+" : ""}
+            {change5d.toFixed(1)}% 5d
+          </span>
+        )}
+      </div>
+      {oi.change_20d_pct !== null && oi.change_20d_pct !== undefined && (
+        <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+          {oi.change_20d_pct >= 0 ? "+" : ""}
+          {oi.change_20d_pct.toFixed(1)}% 20d
+        </div>
+      )}
+      {oi.sparkline && <Sparkline points={oi.sparkline.map((p) => p.oi)} />}
+      <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+        as of {oi.as_of}
+      </div>
+    </GlassCard>
+  );
+}
+
+function CorpActionCard() {
+  return (
+    <GlassCard>
+      <CardTitle>Corp Action</CardTitle>
+      <div className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>
+        — soon
+      </div>
+    </GlassCard>
+  );
+}
+
+export function MiniCardRow({
+  delivery,
+  seasonality,
+  oiSummary,
+}: {
+  delivery: DeliveryInfo;
+  seasonality: SeasonalityMonth[];
+  oiSummary: OiSummary;
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <DeliveryCard delivery={delivery} />
+      <SeasonalityCard months={seasonality} />
+      <FoOiCard oi={oiSummary} />
+      <CorpActionCard />
+    </div>
+  );
+}

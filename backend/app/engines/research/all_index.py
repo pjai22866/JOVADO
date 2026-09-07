@@ -1,0 +1,582 @@
+"""All Index engine logic: live index values (yfinance, TTL-cached) and
+per-index constituent tables. Ported from tabs/all_index.py's
+_ai_index_values() and _ai_stock_table()."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from app.db.base import SessionLocal, engine
+from app.db.models.index_value_history import IndexValueHistory
+from app.db.models.symbol_heat import SymbolHeat
+from app.engines.data.upstox.candles import NotConnectedError
+from app.engines.data.upstox.quotes import fetch_quotes
+from app.engines.indicators.obv import obv as _obv
+from app.engines.indicators.rsi import rsi as _wilder_rsi
+
+logger = logging.getLogger(__name__)
+
+_INDEX_VALUE_CACHE: dict = {"data": None, "time": None}
+_INDEX_VALUE_TTL_SEC = 900  # 15 min, matches the original's st.cache_data ttl
+_INDEX_VALUE_LOCK = threading.Lock()
+
+_STOCK_TABLE_CACHE: dict[str, dict] = {}
+_STOCK_TABLE_TTL_SEC = 300  # 5 min, matches the original's ttl
+
+
+def _slope(values: list[float]) -> float | None:
+    """Linear-regression slope sign over an already-ordered (oldest ->
+    newest) series. None if too short to mean anything. Shared by both
+    obv_trend and the price leg of the divergence check below -- same
+    regression math the old dashboard duplicated inline for each."""
+    n = len(values)
+    if n < 2:
+        return None
+    xm = (n - 1) / 2
+    ym = sum(values) / n
+    num = sum((i - xm) * (values[i] - ym) for i in range(n))
+    den = sum((i - xm) ** 2 for i in range(n))
+    return (num / den) if den else 0.0
+
+
+def _get_all_indices_meta() -> list[dict]:
+    with engine.connect() as con:
+        rows = con.execute(
+            text("SELECT index_name, category, ticker, upstox_instrument_key FROM india.indices ORDER BY index_name")
+        ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+def _cache_index_rows(index_name: str, rows: list[tuple]) -> None:
+    """Upsert (date, value) pairs into india.index_value_history -- same
+    ON CONFLICT DO UPDATE convention as pattern_alerts.py/
+    staircase_alerts.py. Called with every row a fetch actually returns
+    (not just the latest), so a ticker that later degrades to a 1-row
+    response already has a trailing history to diff against."""
+    if not rows:
+        return
+    with engine.begin() as con:
+        for d, v in rows:
+            stmt = pg_insert(IndexValueHistory).values(index_name=index_name, date=d, value=v)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["index_name", "date"], set_={"value": stmt.excluded.value}
+            )
+            con.execute(stmt)
+
+
+def _last_cached_value(index_name: str, before=None):
+    """Most recent (date, value) in india.index_value_history for this
+    index -- optionally strictly before a given date (used to find a
+    same-day-earlier comparison point) or otherwise the newest row at
+    any age (used as the last-resort fallback)."""
+    q = "SELECT date, value FROM india.index_value_history WHERE index_name=:n"
+    params: dict = {"n": index_name}
+    if before is not None:
+        q += " AND date < :before"
+        params["before"] = before
+    q += " ORDER BY date DESC LIMIT 1"
+    with engine.connect() as con:
+        row = con.execute(text(q), params).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def _fetch_upstox_indices(indices: list[dict]) -> tuple[list[dict], set[str]]:
+    """Primary data path (see get_live_index_values docstring): one
+    batched live-quote call for every index with a mapped
+    upstox_instrument_key (india.indices.upstox_instrument_key, see
+    scripts/seed_upstox_index_keys.py -- 52/53 mapped). Returns
+    (records, covered_index_names) so the caller knows exactly which
+    indices still need the yfinance fallback -- not connected, no
+    mapped key, or that specific instrument missing from the batch
+    response all fall through the same way.
+
+    Upstox-sourced values are written into the same
+    india.index_value_history table the yfinance path uses, so the
+    fallback pool stays maximally fresh regardless of which source
+    actually produced a given day's value."""
+    keyed = [idx for idx in indices if idx.get("upstox_instrument_key")]
+    if not keyed:
+        return [], set()
+
+    db = SessionLocal()
+    try:
+        quotes = fetch_quotes(db, [idx["upstox_instrument_key"] for idx in keyed])
+    except NotConnectedError:
+        return [], set()
+    except Exception:
+        logger.exception("upstox batch quote fetch failed")
+        return [], set()
+    finally:
+        db.close()
+
+    today = datetime.now().date()
+    records = []
+    covered = set()
+    for idx in keyed:
+        q = quotes.get(idx["upstox_instrument_key"])
+        if q is None:
+            continue
+        last_price, prev_close = q["last_price"], q["prev_close"]
+        chg_pct = round((last_price - prev_close) / prev_close * 100, 2) if prev_close else None
+        _cache_index_rows(idx["index_name"], [(today, last_price)])
+        records.append({
+            "index_name": idx["index_name"], "category": idx["category"],
+            "ticker": idx["ticker"], "ok": True, "value": round(last_price, 2),
+            "chg_pct": chg_pct, "stale": False, "as_of": today.isoformat(),
+        })
+        covered.add(idx["index_name"])
+    return records, covered
+
+
+def _fetch_index_value(idx: dict) -> dict:
+    """One index's live value/chg% via yfinance, with a last-known-value
+    fallback backed by india.index_value_history when yfinance returns
+    nothing at all. Retries once on a "thin" response (len(h) == 1)
+    before accepting it -- under concurrent load Yahoo doesn't reject
+    requests, it silently returns fewer bars than asked for (confirmed:
+    8 concurrent requests to this process alone stays ~4/53 failing;
+    two independent 8-way batches racing at once, e.g. TickerStrip +
+    this page both cold-starting, pushed that to 42/53, almost all via
+    this exact thin-response pattern, not HTTP errors).
+
+    Separately -- and this is the common case, not the rare one --
+    Yahoo often has a real data-completeness gap for the thinner-
+    followed sector/thematic tickers even with no concurrency involved:
+    confirmed directly that on a plain solo call, flagship tickers
+    (^NSEI, ^NSEBANK, ^CNXIT) return a full 5-day window while tickers
+    like ^CNXMETAL/^CNXFMCG return only today's single bar. A 1-row
+    response still gets cached and, if an earlier date is already on
+    file for this index, chg% is computed against OUR OWN history
+    instead of requiring yfinance to hand back a pair in one call.
+
+    A real 404/delisted ticker (0 rows, every attempt) falls back to
+    the most recent cached value at any age, marked stale -- but only
+    if one was ever successfully captured. Three tickers confirmed
+    dead this session (Healthcare/Oil & Gas/Midsmallcap400 MQ100) have
+    never returned data at all, so they stay ok:False; a cache can't
+    produce a value that was never fetched even once."""
+    import yfinance as yf
+    rec = {"index_name": idx["index_name"], "category": idx["category"],
+           "ticker": idx["ticker"], "ok": False, "value": None, "chg_pct": None,
+           "stale": False, "as_of": None}
+    if not idx["ticker"]:
+        return rec
+
+    for attempt in range(2):
+        try:
+            h = yf.Ticker(idx["ticker"]).history(period="5d")["Close"].dropna()
+        except Exception:
+            if attempt == 0:
+                time.sleep(1)
+                continue
+            h = None
+
+        if h is not None and len(h) >= 2:
+            _cache_index_rows(idx["index_name"], [(ts.date(), float(v)) for ts, v in h.items()])
+            last, prev = float(h.iloc[-1]), float(h.iloc[-2])
+            rec["ok"] = True
+            rec["value"] = round(last, 2)
+            rec["chg_pct"] = round((last - prev) / prev * 100, 2) if prev else None
+            rec["as_of"] = h.index[-1].date().isoformat()
+            return rec
+
+        if h is not None and len(h) == 1:
+            if attempt == 0:
+                time.sleep(1)
+                continue
+            today_date = h.index[-1].date()
+            today_value = float(h.iloc[-1])
+            _cache_index_rows(idx["index_name"], [(today_date, today_value)])
+            rec["ok"] = True
+            rec["value"] = round(today_value, 2)
+            rec["as_of"] = today_date.isoformat()
+            prior = _last_cached_value(idx["index_name"], before=today_date)
+            if prior is not None:
+                _, prior_value = prior
+                rec["chg_pct"] = round((today_value - prior_value) / prior_value * 100, 2) if prior_value else None
+            return rec
+
+        # 0 rows, or the exception branch was hit on both attempts --
+        # genuinely nothing this call, no point retrying either case.
+        break
+
+    fallback = _last_cached_value(idx["index_name"])
+    if fallback is not None:
+        fb_date, fb_value = fallback
+        rec["ok"] = True
+        rec["value"] = round(fb_value, 2)
+        rec["stale"] = True
+        rec["as_of"] = fb_date.isoformat()
+    return rec
+
+
+_HEAT_DOT_CAP = 30  # fixed dot count per tile regardless of index size --
+# decided over true 1:1 (unworkable at tile scale: Nifty Total Market has
+# 750 constituents) and over a size threshold that hides the strip
+# entirely for large indices. Sampled proportionally, not truncated, so
+# a big index's strip still reflects its overall green/amber/red mix.
+
+
+def _get_breadth_and_heat() -> dict[str, dict]:
+    """index_name -> {"advancing_pct", "heat_dots"} for every index,
+    from india.symbol_heat (see run_symbol_heat_computation) joined
+    against india.index_constituents membership. One bulk query, not
+    per-index -- same pattern as get_index_constituents()'s sector_map.
+    advancing_pct uses chg_pct's own sign (today's price move) -- a
+    different signal from heat_dots' OBV/RSI color, not the same data
+    read twice."""
+    with engine.connect() as con:
+        rows = con.execute(text(
+            "SELECT ic.index_name, sh.symbol, sh.chg_pct, sh.heat "
+            "FROM india.index_constituents ic "
+            "JOIN india.symbol_heat sh ON sh.symbol = ic.symbol"
+        )).fetchall()
+
+    by_index: dict[str, list] = {}
+    for index_name, symbol, chg_pct, heat in rows:
+        by_index.setdefault(index_name, []).append((symbol, chg_pct, heat))
+
+    result: dict[str, dict] = {}
+    for index_name, members in by_index.items():
+        members.sort(key=lambda m: m[0])  # stable order before sampling
+        n = len(members)
+        advancing = sum(1 for _, chg_pct, _ in members if chg_pct is not None and chg_pct > 0)
+        advancing_pct = round(advancing / n * 100, 1) if n else None
+
+        if n <= _HEAT_DOT_CAP:
+            sampled = members
+        else:
+            step = n / _HEAT_DOT_CAP
+            sampled = [members[int(i * step)] for i in range(_HEAT_DOT_CAP)]
+
+        result[index_name] = {
+            "advancing_pct": advancing_pct,
+            "advancing_count": advancing,
+            "constituent_count": n,
+            "heat_dots": [heat for _, _, heat in sampled],
+        }
+    return result
+
+
+def get_live_index_values() -> list[dict]:
+    """Index name -> live value/chg%, cached 15 min. Upstox is the
+    primary source (one batched live-quote call, see
+    _fetch_upstox_indices) when connected and an index has a mapped
+    upstox_instrument_key -- covers 52/53 indices, including three
+    that are permanently 404 on yfinance. Anything Upstox doesn't
+    cover (not connected, no mapped key, or that instrument missing
+    from the batch response) falls through unchanged to the existing
+    per-index yfinance path below.
+
+    Concurrent cache-cold callers (TickerStrip in the global header +
+    this page's tile grid both fetch on mount) are coalesced onto one
+    fetch via the lock + a re-check after acquiring it -- without
+    this, two callers racing a cold cache each fire their own 8-way
+    yfinance batch, doubling concurrent load to 16 and triggering the
+    thin-response degradation described in _fetch_index_value below."""
+    now = time.time()
+    cached = _INDEX_VALUE_CACHE
+    if cached["data"] is not None and (now - cached["time"]) < _INDEX_VALUE_TTL_SEC:
+        return cached["data"]
+
+    with _INDEX_VALUE_LOCK:
+        now = time.time()
+        cached = _INDEX_VALUE_CACHE
+        if cached["data"] is not None and (now - cached["time"]) < _INDEX_VALUE_TTL_SEC:
+            return cached["data"]
+
+        indices = _get_all_indices_meta()
+
+        upstox_results, covered = _fetch_upstox_indices(indices)
+        remaining = [idx for idx in indices if idx["index_name"] not in covered]
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            yfinance_results = list(ex.map(_fetch_index_value, remaining))
+
+        breadth_and_heat = _get_breadth_and_heat()
+        results = upstox_results + yfinance_results
+        for rec in results:
+            extra = breadth_and_heat.get(rec["index_name"])
+            rec["advancing_pct"] = extra["advancing_pct"] if extra else None
+            rec["advancing_count"] = extra["advancing_count"] if extra else None
+            rec["constituent_count"] = extra["constituent_count"] if extra else None
+            rec["heat_dots"] = extra["heat_dots"] if extra else None
+
+        _INDEX_VALUE_CACHE["data"] = results
+        _INDEX_VALUE_CACHE["time"] = now
+        return results
+
+
+def get_index_overview(index_name: str) -> dict | None:
+    """One index's live value/chg% -- thin filter over the same cached
+    get_live_index_values() the tile grid already uses (15-min TTL), not
+    a second fetch path. Trend Analyzer's header (Part of the Index-scope
+    build, 2026-08-22) is the caller. Returns the raw per-index record
+    shape (value/chg_pct/category/...) rather than reshaping into Stock
+    Profile overview's price.{close,prev_close,change_pct} nesting -- the
+    two instrument types don't share the same available fields (no
+    prev_close here), so the frontend adapts per market instead of this
+    function faking a match."""
+    for rec in get_live_index_values():
+        if rec["index_name"] == index_name:
+            return rec
+    return None
+
+
+def compute_symbol_snapshot(price_rows: list) -> dict | None:
+    """Per-symbol chg%/delivery/OBV/divergence/RSI/SMA50/52W snapshot,
+    extracted out of get_index_constituents()'s per-symbol loop so the
+    universe-wide symbol-heat batch (compute_symbol_heat.py) can reuse
+    the exact same Wilder RSI / OBV logic instead of a second
+    implementation -- same "don't build new indicators" spirit as
+    everything else on this page. `price_rows` is the raw
+    `SELECT date, close, high, low, volume, deliv_pct FROM india.prices
+    WHERE symbol=:s ORDER BY date DESC LIMIT 260` result for one symbol.
+    None if there's not even 2 rows to compute a chg% from."""
+    if len(price_rows) < 2:
+        return None
+
+    ltp = float(price_rows[0][1])
+    prev = float(price_rows[1][1])
+    chg_pct = round((ltp - prev) / prev * 100, 2) if prev else None
+    today_deliv = float(price_rows[0][5]) if price_rows[0][5] is not None else None
+
+    recent21 = price_rows[:21]
+    deliv_vals = [float(r[5]) for r in recent21[1:21] if r[5] is not None]
+    deliv_avg = sum(deliv_vals) / len(deliv_vals) if deliv_vals else None
+    deliv_state = "-"
+    if today_deliv is not None and deliv_avg is not None:
+        if len(deliv_vals) >= 2:
+            mean_d = sum(deliv_vals) / len(deliv_vals)
+            std_d = (sum((x - mean_d) ** 2 for x in deliv_vals) / len(deliv_vals)) ** 0.5
+        else:
+            std_d = 0.0
+        if std_d <= 0:
+            deliv_state = "mid"
+        elif today_deliv >= deliv_avg + std_d:
+            deliv_state = "high"
+        elif today_deliv <= deliv_avg - std_d:
+            deliv_state = "low"
+        else:
+            deliv_state = "mid"
+
+    # OBV trend over the recent-21-day window (oldest -> newest).
+    # Canonical obv() seeds index 0 at 0 and the loop this replaced only
+    # ever appended from i=1 onward (no day-0 entry) -- obv_full.iloc[1:]
+    # reproduces that exact indexing, verified equivalent.
+    seq = list(reversed(recent21))
+    seq_df = pd.DataFrame({
+        "close": [float(r[1]) for r in seq],
+        "volume": [float(r[4] or 0) for r in seq],
+    })
+    obv_series = _obv(seq_df).iloc[1:].tolist()
+    obv_slope = _slope(obv_series)
+    obv_trend = "-"
+    if obv_slope is not None:
+        obv_trend = "Rising" if obv_slope > 0 else "Falling"
+
+    # Divergence: whole-window price-slope vs OBV-slope disagreement --
+    # ported from the old dashboard's _ai_stock_table() (price
+    # flat/falling while OBV rises = hidden accumulation, and vice
+    # versa). Deliberately NOT OBVDivergenceDetector (smart_engine/
+    # analyzers.py) -- that's a pivot swing-high/low check needing >=35
+    # bars; this only fetches 21, and it answers a different question
+    # anyway. Output vocabulary normalized to match
+    # StaircaseAlertRow.obv_divergence's NONE/BULLISH/BEARISH convention
+    # even though the computation differs.
+    price_slope = _slope([float(r[1]) for r in seq])
+    divergence = "NONE"
+    if price_slope is not None and obv_slope is not None:
+        if price_slope <= 0 and obv_slope > 0:
+            divergence = "BULLISH"
+        elif price_slope > 0 and obv_slope < 0:
+            divergence = "BEARISH"
+
+    # RSI/SMA50/52W all use the full LIMIT-260 window (oldest -> newest),
+    # unlike the OBV/divergence block above which stays on recent21 on
+    # purpose (see comment there).
+    full_seq = list(reversed(price_rows))
+    close_series = pd.Series([float(r[1]) for r in full_seq])
+    rsi_val = _wilder_rsi(close_series, 14).iloc[-1]
+    rsi = round(float(rsi_val), 1) if pd.notna(rsi_val) else None
+
+    sma_50 = None
+    if len(close_series) >= 50:
+        sma_val = close_series.rolling(50).mean().iloc[-1]
+        if pd.notna(sma_val) and sma_val > 0:
+            sma_50 = float(sma_val)
+    sma50_pct = round((ltp - sma_50) / sma_50 * 100, 2) if sma_50 else None
+
+    # KNOWN ISSUE (deferred, not urgent as of 2026-08-20): india.prices
+    # isn't split-adjusted, so a stock that split within this ~260-day
+    # window shows a raw pre-split high/low far outside where it
+    # actually trades (confirmed on real data, e.g. KOTAKBANK). The
+    # frontend's range-bar marker clamps to the track so it doesn't
+    # visually overflow, but the printed low/high labels themselves are
+    # still wrong for split-affected names. Fixing this properly needs
+    # split-adjustment across india.prices generally, not a local patch
+    # here -- out of scope until that's tackled.
+    highs = [float(r[2]) for r in price_rows if r[2] is not None]
+    lows = [float(r[3]) for r in price_rows if r[3] is not None]
+    high_52w = max(highs) if highs else None
+    low_52w = min(lows) if lows else None
+
+    return {
+        "ltp": ltp, "chg_pct": chg_pct,
+        "rsi": rsi, "sma50_pct": sma50_pct,
+        "high_52w": high_52w, "low_52w": low_52w,
+        "deliv_pct": today_deliv,
+        "deliv_avg_20d": round(deliv_avg, 2) if deliv_avg is not None else None,
+        "deliv_state": deliv_state, "obv_trend": obv_trend, "divergence": divergence,
+    }
+
+
+def _classify_heat(obv_trend: str, rsi: float | None) -> str:
+    """Independent per-stock derived color (green/amber/red) for the
+    tile grid's heat-dot strip -- not a cross-panel composite score
+    (same category as the existing divergence badge / delivery-state
+    dot), just two of a stock's own signals combined into one glance-
+    able state. OBV Rising/Falling is +-1, RSI oversold(<30)/
+    overbought(>70) is +-1; sum positive -> green, negative -> red,
+    zero -> amber."""
+    score = 0
+    if obv_trend == "Rising":
+        score += 1
+    elif obv_trend == "Falling":
+        score -= 1
+    if rsi is not None:
+        if rsi < 30:
+            score += 1
+        elif rsi > 70:
+            score -= 1
+    if score > 0:
+        return "green"
+    if score < 0:
+        return "red"
+    return "amber"
+
+
+def run_symbol_heat_computation() -> dict:
+    """Universe-wide batch: OBV+RSI-derived heat state for every symbol
+    across all 53 indices' constituent lists -- 764 distinct symbols
+    (checked directly), not the full ~3,349-symbol universe, since
+    index membership overlaps heavily (Nifty 50/100/200/500 share most
+    of theirs). Feeds india.symbol_heat, read by get_live_index_values()
+    to build each tile's breadth bar + heat-dot strip. Reuses
+    compute_symbol_snapshot() -- same Wilder RSI / OBV logic as the
+    drill-down table, not a second implementation. Same skip-and-log
+    resilience as run_pattern_alert_detection()/
+    run_staircase_alert_detection() -- one symbol failing doesn't abort
+    the batch."""
+    with engine.connect() as con:
+        symbols = [r[0] for r in con.execute(
+            text("SELECT DISTINCT symbol FROM india.index_constituents")).fetchall()]
+
+    today = datetime.now().date()
+    ok, skipped, failed = 0, 0, 0
+    t0 = time.time()
+
+    for sym in symbols:
+        try:
+            with engine.connect() as con:
+                price_rows = con.execute(
+                    text("SELECT date, close, high, low, volume, deliv_pct FROM india.prices "
+                         "WHERE symbol=:s ORDER BY date DESC LIMIT 260"),
+                    {"s": sym}).fetchall()
+            snapshot = compute_symbol_snapshot(price_rows)
+            if snapshot is None:
+                skipped += 1
+                continue
+
+            heat = _classify_heat(snapshot["obv_trend"], snapshot["rsi"])
+            stmt = pg_insert(SymbolHeat).values(
+                symbol=sym, date=today, chg_pct=snapshot["chg_pct"], heat=heat
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["symbol"],
+                set_={"date": stmt.excluded.date, "chg_pct": stmt.excluded.chg_pct, "heat": stmt.excluded.heat},
+            )
+            with engine.begin() as con:
+                con.execute(stmt)
+            ok += 1
+        except Exception:
+            logger.exception("symbol heat computation failed for %s", sym)
+            failed += 1
+
+    elapsed = round(time.time() - t0, 1)
+    summary = {"total": len(symbols), "ok": ok, "skipped": skipped, "failed": failed, "elapsed_sec": elapsed}
+    logger.info("symbol heat computation complete: %s", summary)
+    return summary
+
+
+def get_index_constituents(index_name: str) -> dict:
+    """Per-stock table: LTP, chg%, delivery + state, OBV trend,
+    seasonality. Mirrors tabs/all_index.py::_ai_stock_table. Cached 5 min
+    per index."""
+    now = time.time()
+    cached = _STOCK_TABLE_CACHE.get(index_name)
+    if cached and (now - cached["time"]) < _STOCK_TABLE_TTL_SEC:
+        return cached["data"]
+
+    with engine.connect() as con:
+        meta = con.execute(
+            text("SELECT category, ticker FROM india.indices WHERE index_name=:n"),
+            {"n": index_name}).mappings().first()
+        if meta is None:
+            return {"error": f"Unknown index: {index_name}"}
+
+        symbols = [r[0] for r in con.execute(
+            text("SELECT symbol FROM india.index_constituents WHERE index_name=:n ORDER BY symbol"),
+            {"n": index_name}).fetchall()]
+
+        # Bulk load, not per-symbol -- same pattern sector_heatmap.py already
+        # uses for this table. "Unknown" is a real existing value in the
+        # data (~24% of symbols aren't covered), not a new case to invent.
+        sector_map = {
+            r[0]: (r[1], r[2]) for r in con.execute(
+                text("SELECT symbol, sector, industry FROM india.sectors")).fetchall()
+        }
+
+        cur_month = datetime.now().month
+        rows = []
+        for sym in symbols:
+            # LIMIT 260: enough for 52-week high/low (needs >=252 trading
+            # days) and a converged Wilder RSI -- see compute_symbol_snapshot's
+            # own docstring for why 260 rather than unbounded history.
+            price_rows = con.execute(
+                text("SELECT date, close, high, low, volume, deliv_pct FROM india.prices "
+                     "WHERE symbol=:s ORDER BY date DESC LIMIT 260"),
+                {"s": sym}).fetchall()
+            snapshot = compute_symbol_snapshot(price_rows)
+            if snapshot is None:
+                continue
+
+            sector, industry = sector_map.get(sym, (None, None))
+
+            sea_rows = con.execute(
+                text("SELECT ret_pct FROM india.monthly_returns WHERE symbol=:s AND month=:m"),
+                {"s": sym, "m": cur_month}).fetchall()
+            sea_vals = [float(r[0]) for r in sea_rows if r[0] is not None]
+            seas_ret = round(sum(sea_vals) / len(sea_vals), 2) if sea_vals else None
+            seas_win = round(sum(1 for v in sea_vals if v > 0) / len(sea_vals) * 100, 1) if sea_vals else None
+
+            rows.append({
+                "symbol": sym, "sector": sector, "industry": industry,
+                "seasonality_return": seas_ret, "seasonality_win_rate": seas_win,
+                "seasonality_years": len(sea_vals),
+                **snapshot,
+            })
+
+    rows.sort(key=lambda r: (r["chg_pct"] is None, -(r["chg_pct"] or 0)))
+    result = {"index_name": index_name, "category": meta["category"], "ticker": meta["ticker"],
+              "constituent_count": len(symbols), "stocks": rows}
+
+    _STOCK_TABLE_CACHE[index_name] = {"data": result, "time": now}
+    return result

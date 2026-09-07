@@ -1,0 +1,215 @@
+/*
+ * JOVADO design tokens
+ *
+ * Layer 1: primitives are raw values and should rarely change.
+ * Layer 2: semantic tokens describe product meaning and switch by theme.
+ * Layer 3: component tokens keep local UI decisions out of feature code.
+ */
+
+:root {
+  /* Layer 1 — color primitives */
+  --jv-ink-1000: #020806;
+  --jv-ink-950: #04100e;
+  --jv-ink-900: #071814;
+  --jv-ink-850: #0a211d;
+  --jv-ink-800: #102b25;
+  --jv-ink-700: #14342e;
+  --jv-slate-600: #3f6d63;
+  --jv-slate-500: #5b8b82;
+  --jv-slate-300: #a8c6c0;
+  --jv-slate-100: #e8f5f2;
+  --jv-white: #ffffff;
+  --jv-mint-300: #5cffda;
+  --jv-mint-400: #34e6b8;
+  --jv-teal-500: #0d9488;
+  --jv-teal-600: #0f766e;
+  --jv-teal-800: #134e48;
+  --jv-red-400: #f87171;
+  --jv-red-700: #b91c1c;
+  --jv-red-950: #3a1414;
+  --jv-amber-400: #fbbf24;
+  --jv-amber-700: #b45309;
+  --jv-amber-950: #2e2208;
+  --jv-blue-400: #60a5fa;
+  --jv-blue-950: #10233d;
+  --jv-cyan-400: #38bdf8;
+  --jv-violet-400: #a78bfa;
+  --jv-magenta-400: #f472b6;
+  --jv-emerald-400: #34d399;
+  --jv-orange-400: #fb923c;
+
+  /* Layer 1 — spacing, type, radius, elevation, and motion */
+  --jv-space-1: 0.25rem;
+  --jv-space-2: 0.5rem;
+  --jv-space-3: 0.75rem;
+  --jv-space-4: 1rem;
+  --jv-space-5: 1.25rem;
+  --jv-space-6: 1.5rem;
+  --jv-space-8: 2rem;
+  --jv-space-10: 2.5rem;
+  --jv-space-12: 3rem;
+  --jv-font-xs: 0.75rem;
+  --jv-font-sm: 0.875rem;
+  --jv-font-base: 1rem;
+  --jv-font-lg: 1.125rem;
+  --jv-font-xl: 1.5rem;
+  --jv-font-2xl: 2rem;
+  --jv-line-tight: 1.2;
+  --jv-line-normal: 1.5;
+  --jv-radius-sm: 0.5rem;
+  --jv-radius-md: 0.75rem;
+  --jv-radius-lg: 1rem;
+  --jv-radius-xl: 1.5rem;
+  --jv-radius-pill: 999px;
+  --jv-shadow-sm: 0 1px 2px rgb(0 0 0 / 24%);
+  --jv-shadow-md: 0 18px 50px rgb(0 0 0 / 24%);
+  --jv-shadow-focus: 0 0 0 2px var(--color-canvas), 0 0 0 4px var(--color-focus);
+  --jv-duration-fast: 140ms;
+  --jv-duration-normal: 220ms;
+  --jv-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Layer 2 — semantic dark theme */
+  --color-canvas: var(--jv-ink-950);
+  --color-canvas-deep: var(--jv-ink-1000);
+  --color-surface: var(--jv-ink-850);
+  --color-surface-raised: var(--jv-ink-800);
+  --color-surface-muted: var(--jv-ink-900);
+  --color-text: var(--jv-slate-100);
+  --color-text-muted: var(--jv-slate-300);
+  --color-text-subtle: var(--jv-slate-500);
+  --color-border: var(--jv-ink-700);
+  --color-border-strong: var(--jv-slate-600);
+  --color-brand: var(--jv-teal-600);
+  --color-brand-muted: var(--jv-teal-800);
+  --color-positive: var(--jv-mint-400);
+  --color-positive-strong: var(--jv-mint-300);
+  --color-negative: var(--jv-red-400);
+  --color-negative-surface: var(--jv-red-950);
+  --color-warning: var(--jv-amber-400);
+  --color-warning-surface: var(--jv-amber-950);
+  --color-info: var(--jv-blue-400);
+  --color-info-surface: var(--jv-blue-950);
+  --color-focus: var(--jv-mint-300);
+  --color-overlay: rgb(2 8 6 / 72%);
+  --chart-candle-up: var(--jv-mint-400);
+  --chart-candle-down: var(--jv-red-400);
+  --chart-ema20: var(--jv-cyan-400);
+  --chart-ema50: var(--jv-violet-400);
+  --chart-ema200: var(--jv-amber-400);
+  --chart-trend: var(--jv-slate-100);
+  --chart-rsi: var(--jv-blue-400);
+  --chart-rsi-upper: var(--jv-slate-300);
+  --chart-rsi-lower: var(--jv-slate-300);
+  --chart-support: var(--jv-emerald-400);
+  --chart-resistance: var(--jv-red-400);
+  --chart-volume-up: var(--jv-cyan-400);
+  --chart-volume-down: var(--jv-orange-400);
+  --chart-volume-ma: var(--jv-slate-100);
+  --chart-level-monthly: var(--jv-violet-400);
+  --chart-level-weekly: var(--jv-amber-400);
+  --chart-level-daily: var(--jv-cyan-400);
+  --chart-level-hourly: var(--jv-blue-400);
+  --chart-level-intraday: var(--jv-slate-100);
+  --chart-projection: var(--jv-magenta-400);
+  --opacity-disabled: 0.48;
+  --badge-tint-pct-up: 18%;
+  --badge-tint-pct-dim: 15%;
+
+  /* Layer 2 — semantic layout */
+  --space-control-x: var(--jv-space-4);
+  --space-control-y: var(--jv-space-3);
+  --space-panel: var(--jv-space-6);
+  --space-section: var(--jv-space-8);
+  --content-max: 112rem;
+
+  /* Layer 3 — shared components */
+  --nav-bg: color-mix(in srgb, var(--color-surface) 94%, transparent);
+  --nav-border: var(--color-border);
+  --panel-bg: color-mix(in srgb, var(--color-surface) 86%, transparent);
+  --panel-border: color-mix(in srgb, var(--color-positive) 18%, var(--color-border));
+  --panel-radius: var(--jv-radius-lg);
+  --panel-shadow: var(--jv-shadow-sm);
+  --input-bg: var(--color-canvas-deep);
+  --input-border: var(--color-border-strong);
+  --input-border-hover: var(--color-text-subtle);
+  --input-border-focus: var(--color-positive);
+  --input-radius: var(--jv-radius-md);
+  --input-height: 3rem;
+  --button-primary-bg: var(--color-positive);
+  --button-primary-text: var(--jv-ink-1000);
+  --button-primary-bg-hover: var(--color-positive-strong);
+  --button-radius: var(--jv-radius-md);
+  --status-unavailable-bg: var(--color-warning-surface);
+  --status-unavailable-text: var(--color-warning);
+  --status-ready-bg: color-mix(in srgb, var(--color-positive) 14%, transparent);
+  --status-ready-text: var(--color-positive);
+  --skeleton-bg: color-mix(in srgb, var(--color-surface-raised) 70%, var(--color-canvas));
+
+  /* Compatibility aliases for inherited Quantora-derived components. */
+  --bg: var(--color-canvas);
+  --surface: var(--color-surface);
+  --text-primary: var(--color-text);
+  --text-secondary: var(--color-text-subtle);
+  --accent-dim: var(--color-brand-muted);
+  --accent: var(--color-brand);
+  --accent-up: var(--color-positive);
+  --accent-up-text: var(--color-positive);
+  --accent-peak: var(--color-positive-strong);
+  --down: var(--color-negative);
+  --down-text: var(--color-negative);
+  --down-tint-bg: var(--color-negative-surface);
+  --warning-text: var(--color-warning);
+  --warning-tint-bg: var(--color-warning-surface);
+  --border: var(--color-border);
+}
+
+[data-theme="light"] {
+  /* Layer 2 — semantic light theme; primitives and components stay stable. */
+  --color-canvas: #e3f1ec;
+  --color-canvas-deep: #d6e9e3;
+  --color-surface: var(--jv-white);
+  --color-surface-raised: #f4faf8;
+  --color-surface-muted: #edf6f3;
+  --color-text: #0a4a42;
+  --color-text-muted: #315f56;
+  --color-text-subtle: #4d766c;
+  --color-border: #4f8272;
+  --color-border-strong: #376c5e;
+  --color-brand: var(--jv-teal-600);
+  --color-brand-muted: #bfe3dc;
+  --color-positive: #0b7a70;
+  --color-positive-strong: #075f57;
+  --color-negative: var(--jv-red-700);
+  --color-negative-surface: #fbdede;
+  --color-warning: var(--jv-amber-700);
+  --color-warning-surface: #fef6e7;
+  --color-info: #1d4ed8;
+  --color-info-surface: #dbeafe;
+  --color-focus: #075f57;
+  --color-overlay: rgb(4 16 14 / 36%);
+  --chart-candle-up: #0f766e;
+  --chart-candle-down: #be123c;
+  --chart-ema20: #0369a1;
+  --chart-ema50: #7c3aed;
+  --chart-ema200: #b45309;
+  --chart-trend: #334155;
+  --chart-rsi: #2563eb;
+  --chart-rsi-upper: #64748b;
+  --chart-rsi-lower: #64748b;
+  --chart-support: #047857;
+  --chart-resistance: #be123c;
+  --chart-volume-up: #0284c7;
+  --chart-volume-down: #c2410c;
+  --chart-volume-ma: #334155;
+  --chart-level-monthly: #7c3aed;
+  --chart-level-weekly: #b45309;
+  --chart-level-daily: #0891b2;
+  --chart-level-hourly: #2563eb;
+  --chart-level-intraday: #475569;
+  --chart-projection: #be185d;
+  --badge-tint-pct-up: 6%;
+  --badge-tint-pct-dim: 3%;
+  --panel-bg: color-mix(in srgb, var(--color-surface) 94%, transparent);
+  --panel-border: color-mix(in srgb, var(--color-positive) 28%, var(--color-border));
+  --input-bg: var(--color-surface);
+}

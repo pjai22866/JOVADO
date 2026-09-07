@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+node_modules/
+.next/
+build/
+*.log
+tsconfig.tsbuildinfo

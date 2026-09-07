@@ -1,0 +1,572 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  createChart,
+  CandlestickSeries,
+  HistogramSeries,
+  LineSeries,
+  type IChartApi,
+  type ISeriesApi,
+  type MouseEventParams,
+} from "lightweight-charts";
+import { getStockProfileChart } from "@/lib/api";
+import { ComparisonPane } from "./ComparisonPane";
+import { IndicatorCheckbox } from "@/components/ui/IndicatorCheckbox";
+import { DrawingToolbar } from "@/components/charts/DrawingToolbar";
+import { useDrawingTools } from "@/components/charts/useDrawingTools";
+import type { ChartBar, ChartJumpTarget, ChartTimeframe } from "@/types/stock-profile";
+
+const TIMEFRAMES: { value: ChartTimeframe; label: string }[] = [
+  { value: "1d", label: "1D" },
+  { value: "1w", label: "1W" },
+  { value: "1m", label: "1M" },
+  { value: "15m", label: "15m" },
+  { value: "1h", label: "1H" },
+];
+
+type OverlayKey = "ema_9" | "ema_20" | "ema_50" | "ema_200" | "vwap" | "bb";
+
+const OVERLAY_TOGGLES: { key: OverlayKey; label: string }[] = [
+  { key: "ema_9", label: "EMA 9" },
+  { key: "ema_20", label: "EMA 20" },
+  { key: "ema_50", label: "EMA 50" },
+  { key: "ema_200", label: "EMA 200" },
+  { key: "vwap", label: "VWAP" },
+  { key: "bb", label: "Bollinger" },
+];
+
+function readThemeColors() {
+  const style = getComputedStyle(document.documentElement);
+  const v = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    text: v("--text-secondary", "#5B8B82"),
+    border: v("--border", "#14342E"),
+    up: v("--accent-up", "#34E6B8"),
+    down: v("--down", "#F87171"),
+    accentPeak: v("--accent-peak", "#5CFFDA"),
+    accent: v("--accent", "#0F766E"),
+    // Dimmer than accentPeak (vwap) and distinct from accent (ema_20) so
+    // a fast 9-period EMA doesn't visually collide with either.
+    ema9: "color-mix(in srgb, var(--accent-peak) 50%, var(--text-secondary))",
+  };
+}
+
+function toggleButtonStyle(active: boolean, disabled = false) {
+  return {
+    backgroundColor: active ? "var(--accent-dim)" : "transparent",
+    color: active ? "var(--accent-up-text)" : "var(--text-secondary)",
+    opacity: disabled ? 0.4 : 1,
+    cursor: disabled ? "not-allowed" : "pointer",
+  };
+}
+
+export function PriceChart({
+  symbol,
+  hasIntraday,
+  jumpTarget,
+  onExitComparison,
+}: {
+  symbol: string;
+  hasIntraday: boolean;
+  jumpTarget?: ChartJumpTarget | null;
+  onExitComparison?: () => void;
+}) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candlesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const rsiRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const overlayRefs = useRef<Partial<Record<string, ISeriesApi<"Line">>>>({});
+
+  const [timeframe, setTimeframe] = useState<ChartTimeframe>("1d");
+  const [bars, setBars] = useState<ChartBar[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [showRsi, setShowRsi] = useState(false);
+  const [overlays, setOverlays] = useState<Record<OverlayKey, boolean>>({
+    ema_9: false,
+    ema_20: false,
+    ema_50: false,
+    ema_200: false,
+    vwap: false,
+    bb: false,
+  });
+  // Index into `bars` of the crosshair-hovered candle, for the OHLC
+  // corner overlay; null means "not hovering" -> show the latest bar.
+  const [hoverLogical, setHoverLogical] = useState<number | null>(null);
+
+  const [indicatorsOpen, setIndicatorsOpen] = useState(false);
+  const indicatorsRef = useRef<HTMLDivElement>(null);
+
+  // Mirrors of chartRef/candlesRef as state, purely so useDrawingTools'
+  // effect re-runs once they're actually created -- refs alone don't
+  // trigger a re-render when set inside the chart-init effect below.
+  const [chartApi, setChartApi] = useState<IChartApi | null>(null);
+  const [seriesApi, setSeriesApi] = useState<ISeriesApi<"Candlestick"> | null>(null);
+  const [drawingContainer, setDrawingContainer] = useState<HTMLDivElement | null>(null);
+  const { activeTool, setActiveTool, selectedId, deleteSelected } = useDrawingTools({
+    chart: chartApi,
+    series: seriesApi,
+    container: drawingContainer,
+    symbol,
+    timeframe,
+    chartContext: "stock_profile",
+  });
+
+  useEffect(() => {
+    if (!indicatorsOpen) return;
+    function handleClickOutside(e: MouseEvent) {
+      if (indicatorsRef.current && !indicatorsRef.current.contains(e.target as Node)) {
+        setIndicatorsOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [indicatorsOpen]);
+
+  // Guards against a slow, now-superseded request overwriting fresher
+  // state — compared inside the .then/.catch, not set synchronously at
+  // the top of the effect (old chart just stays visible until the new
+  // one is ready, no flash back to the loading skeleton on every toggle).
+  const requestKeyRef = useRef("");
+
+  useEffect(() => {
+    const key = `${symbol}:${timeframe}`;
+    requestKeyRef.current = key;
+    getStockProfileChart(symbol, timeframe)
+      .then((res) => {
+        if (requestKeyRef.current !== key) return;
+        setBars(res.series);
+        setError(null);
+      })
+      .catch((e) => {
+        if (requestKeyRef.current !== key) return;
+        setError(e instanceof Error ? e.message : "Couldn't load chart data.");
+        setBars(null);
+      });
+  }, [symbol, timeframe]);
+
+  // Matches are computed from daily data only — weekly/monthly/intraday
+  // resampling could shift or lack the exact matched date, so a jump
+  // always forces the daily view. Adjusted during render (React's
+  // documented pattern for "state derived from a changed prop") rather
+  // than in a useEffect, which would call setState synchronously on
+  // every render where the condition holds.
+  const [prevJumpTarget, setPrevJumpTarget] = useState(jumpTarget);
+  if (jumpTarget !== prevJumpTarget) {
+    setPrevJumpTarget(jumpTarget);
+    if (jumpTarget && timeframe !== "1d") setTimeframe("1d");
+  }
+
+  // Chart + candles + RSI + delivery + volume: fully recreated whenever
+  // bars or the RSI toggle changes. RSI used to live in the toggle
+  // effect below so clicking it wouldn't recreate the whole chart, but
+  // lightweight-charts' addSeries(..., paneIndex) doesn't target a fixed
+  // slot — internally it does `index = Math.min(panes.length, index)`,
+  // i.e. an out-of-range index silently clamps to "append as the next
+  // pane". Delivery/volume (requested panes 2/3) were being created
+  // here BEFORE RSI (requested pane 1) existed, so they clamped down
+  // into panes 1/2 — then RSI's later request for pane 1 landed on
+  // delivery's already-existing pane instead of getting its own. That
+  // was the real cause of "RSI overlapping the volume pane" and "volume
+  // rendering twice" (two unlabeled histogram panes, delivery % and
+  // real volume, that looked identical). Creating every pane in one
+  // effect in strict ascending order (0 price, 1 RSI, 2 delivery, 3
+  // volume) makes the append-based clamping do the right thing by
+  // construction. Overlay lines (EMA/VWAP/BB) stay in a separate,
+  // lighter effect below — they only ever target pane 0, which always
+  // exists, so they're not at risk of this.
+  useEffect(() => {
+    if (!containerRef.current || !bars || bars.length === 0) return;
+
+    const colors = readThemeColors();
+    const chart = createChart(containerRef.current, {
+      layout: { background: { color: "transparent" }, textColor: colors.text, panes: { separatorColor: colors.border } },
+      grid: { vertLines: { color: colors.border }, horzLines: { color: colors.border } },
+      rightPriceScale: { borderColor: colors.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      timeScale: { borderColor: colors.border },
+      autoSize: true,
+    });
+    chartRef.current = chart;
+
+    const candles = chart.addSeries(
+      CandlestickSeries,
+      {
+        upColor: colors.up,
+        downColor: colors.down,
+        borderVisible: false,
+        wickUpColor: colors.up,
+        wickDownColor: colors.down,
+      },
+      0
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    candles.setData(bars.map((b) => ({ time: b.date, open: b.open, high: b.high, low: b.low, close: b.close })) as any);
+    candlesRef.current = candles;
+    volumeRef.current = null;
+    overlayRefs.current = {};
+    setChartApi(chart);
+    setSeriesApi(candles);
+    setDrawingContainer(containerRef.current);
+
+    if (showRsi) {
+      const rsiSeries = chart.addSeries(LineSeries, { color: colors.accentPeak, lineWidth: 2, priceLineVisible: false }, 1);
+      rsiSeries.setData(
+        bars
+          .filter((b) => b.rsi !== null)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .map((b) => ({ time: b.date, value: b.rsi as number })) as any
+      );
+      chart.panes()[1]?.setHeight(90);
+      chart.priceScale("right", 1).applyOptions({ scaleMargins: { top: 0.15, bottom: 0.15 } });
+      rsiRef.current = rsiSeries;
+    } else {
+      rsiRef.current = null;
+    }
+
+    const hasDeliv = bars.some((b) => b.deliv_pct !== null);
+    if (hasDeliv) {
+      const deliveryPaneIndex = showRsi ? 2 : 1;
+      const deliverySeries = chart.addSeries(HistogramSeries, { color: colors.up, priceLineVisible: false }, deliveryPaneIndex);
+      deliverySeries.setData(
+        bars
+          .filter((b) => b.deliv_pct !== null)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .map((b) => ({ time: b.date, value: b.deliv_pct as number })) as any
+      );
+      chart.panes()[deliveryPaneIndex]?.setHeight(70);
+      chart.priceScale("right", deliveryPaneIndex).applyOptions({ scaleMargins: { top: 0.1, bottom: 0 } });
+    }
+
+    const hasVolume = bars.some((b) => b.volume !== null);
+    if (hasVolume) {
+      // Real traded volume — distinct from the delivery-% histogram
+      // above. Each bar colored by its own close-vs-open direction,
+      // not a single flat series color.
+      const volumePaneIndex = (showRsi ? 1 : 0) + (hasDeliv ? 1 : 0) + 1;
+      const volumeSeries = chart.addSeries(HistogramSeries, { color: colors.up, priceLineVisible: false }, volumePaneIndex);
+      volumeSeries.setData(
+        bars
+          .filter((b) => b.volume !== null)
+          .map((b) => ({
+            time: b.date,
+            value: b.volume as number,
+            color: b.close >= b.open ? colors.up : colors.down,
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          })) as any
+      );
+      chart.panes()[volumePaneIndex]?.setHeight(70);
+      chart.priceScale("right", volumePaneIndex).applyOptions({ scaleMargins: { top: 0.1, bottom: 0 } });
+      volumeRef.current = volumeSeries;
+    }
+
+    chart.timeScale().fitContent();
+
+    const handleCrosshairMove = (param: MouseEventParams) => {
+      setHoverLogical(typeof param.logical === "number" ? param.logical : null);
+    };
+    chart.subscribeCrosshairMove(handleCrosshairMove);
+
+    return () => {
+      chart.unsubscribeCrosshairMove(handleCrosshairMove);
+      chart.remove();
+      chartRef.current = null;
+      candlesRef.current = null;
+      rsiRef.current = null;
+      volumeRef.current = null;
+      overlayRefs.current = {};
+      setChartApi(null);
+      setSeriesApi(null);
+      setDrawingContainer(null);
+    };
+  }, [bars, showRsi]);
+
+  // Overlay toggles (EMA/VWAP/Bollinger): add/remove individual lines on
+  // the existing chart instance, without recreating candles/RSI/delivery/
+  // volume. Safe to do incrementally — every overlay targets pane 0,
+  // which always exists, so there's no pane-clamping risk here (see the
+  // effect above for why RSI can't be managed this same lightweight way).
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !bars || bars.length === 0) return;
+    const colors = readThemeColors();
+
+    const lineOverlay = (key: OverlayKey, field: keyof ChartBar, color: string, lineWidth: 1 | 2 = 1) => {
+      const active = overlays[key];
+      const existing = overlayRefs.current[key];
+      if (active && !existing) {
+        const series = chart.addSeries(LineSeries, { color, lineWidth, priceLineVisible: false }, 0);
+        series.setData(
+          bars
+            .filter((b) => b[field] !== null)
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            .map((b) => ({ time: b.date, value: b[field] as number })) as any
+        );
+        overlayRefs.current[key] = series;
+      } else if (!active && existing) {
+        chart.removeSeries(existing);
+        delete overlayRefs.current[key];
+      }
+    };
+
+    lineOverlay("ema_9", "ema_9", colors.ema9, 1);
+    lineOverlay("ema_20", "ema_20", colors.accent, 1);
+    lineOverlay("ema_50", "ema_50", colors.up, 1);
+    lineOverlay("ema_200", "ema_200", colors.down, 1);
+    lineOverlay("vwap", "vwap", colors.accentPeak, 2);
+
+    const bbActive = overlays.bb;
+    const bbExisting = overlayRefs.current["bb_upper"];
+    if (bbActive && !bbExisting) {
+      (["bb_upper", "bb_mid", "bb_lower"] as const).forEach((field) => {
+        const series = chart.addSeries(
+          LineSeries,
+          { color: colors.text, lineWidth: 1, priceLineVisible: false },
+          0
+        );
+        series.setData(
+          bars
+            .filter((b) => b[field] !== null)
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            .map((b) => ({ time: b.date, value: b[field] as number })) as any
+        );
+        overlayRefs.current[field] = series;
+      });
+    } else if (!bbActive && bbExisting) {
+      (["bb_upper", "bb_mid", "bb_lower"] as const).forEach((field) => {
+        const series = overlayRefs.current[field];
+        if (series) {
+          chart.removeSeries(series);
+          delete overlayRefs.current[field];
+        }
+      });
+    }
+  }, [bars, overlays]);
+
+  // Re-theme the chart in place when the user toggles light/dark — the
+  // series were created with a snapshot of the colors, so this only needs
+  // to touch layout/grid; candle/RSI/delivery colors stay set at creation
+  // (re-toggling timeframe recreates them with the new theme anyway).
+  useEffect(() => {
+    const observer = new MutationObserver(() => {
+      if (!chartRef.current) return;
+      const colors = readThemeColors();
+      chartRef.current.applyOptions({
+        layout: { textColor: colors.text },
+        grid: { vertLines: { color: colors.border }, horzLines: { color: colors.border } },
+        rightPriceScale: { borderColor: colors.border },
+        timeScale: { borderColor: colors.border },
+      });
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+
+  function handleScreenshot() {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const canvas = chart.takeScreenshot();
+    const link = document.createElement("a");
+    link.download = `${symbol}_${timeframe}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+  }
+
+  function handleFullscreen() {
+    const el = wrapperRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen();
+    } else {
+      el.requestFullscreen();
+    }
+  }
+
+  function handleZoom(factor: number) {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const range = chart.timeScale().getVisibleLogicalRange();
+    if (!range) return;
+    const center = (range.from + range.to) / 2;
+    const halfWidth = ((range.to - range.from) / 2) * factor;
+    chart.timeScale().setVisibleLogicalRange({ from: center - halfWidth, to: center + halfWidth });
+  }
+
+  function handleAutoFit() {
+    chartRef.current?.timeScale().fitContent();
+  }
+
+  // The bar the OHLC corner overlay shows: the crosshair-hovered one, or
+  // the latest bar when not hovering. hoverLogical can be stale/out of
+  // range right after a symbol/timeframe switch (it's an index into the
+  // previous bars array), so it's clamped here rather than reset via a
+  // synchronous setState-in-effect.
+  const displayBar =
+    bars && bars.length > 0
+      ? hoverLogical !== null && hoverLogical >= 0 && hoverLogical < bars.length
+        ? bars[hoverLogical]
+        : bars[bars.length - 1]
+      : null;
+  const displayBarIndex =
+    bars && displayBar ? (hoverLogical !== null && hoverLogical >= 0 && hoverLogical < bars.length ? hoverLogical : bars.length - 1) : null;
+  const prevBar = bars && displayBarIndex !== null && displayBarIndex > 0 ? bars[displayBarIndex - 1] : null;
+  const displayChangePct = displayBar && prevBar ? ((displayBar.close - prevBar.close) / prevBar.close) * 100 : null;
+
+  const activeIndicatorCount = (showRsi ? 1 : 0) + Object.values(overlays).filter(Boolean).length;
+
+  const isComparing = Boolean(jumpTarget) && Boolean(bars);
+
+  return (
+    <div
+      ref={wrapperRef}
+      className="flex h-[684px] flex-col rounded-2xl border p-5 backdrop-blur-xl backdrop-saturate-150"
+      style={{
+        borderColor: "color-mix(in srgb, var(--accent-up) 22%, var(--border))",
+        backgroundColor: "color-mix(in srgb, var(--surface) 55%, transparent)",
+      }}
+    >
+      {isComparing && jumpTarget && bars ? (
+        <>
+          <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
+            <h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
+              Comparing recent vs. historical match
+            </h3>
+            <button onClick={onExitComparison} className="rounded-full px-3 py-1 text-xs" style={toggleButtonStyle(false)}>
+              Exit comparison
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col gap-3 sm:flex-row">
+            <ComparisonPane label={`Recent — ${symbol}`} bars={bars} range={jumpTarget.target} markerLabel="Target" />
+            <ComparisonPane label={`Historical match — ${symbol}`} bars={bars} range={jumpTarget.match} markerLabel="Match" />
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
+            <h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
+              Price chart
+            </h3>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex gap-1 text-xs">
+                {TIMEFRAMES.map((tf) => {
+                  const isIntraday = tf.value === "15m" || tf.value === "1h";
+                  const disabled = isIntraday && !hasIntraday;
+                  return (
+                    <button
+                      key={tf.value}
+                      onClick={() => !disabled && setTimeframe(tf.value)}
+                      disabled={disabled}
+                      title={disabled ? "No intraday data for this symbol" : undefined}
+                      className="rounded-full px-3 py-1 uppercase"
+                      style={toggleButtonStyle(timeframe === tf.value, disabled)}
+                    >
+                      {tf.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative" ref={indicatorsRef}>
+                <button
+                  onClick={() => setIndicatorsOpen((v) => !v)}
+                  className="rounded-full px-3 py-1 text-xs"
+                  style={toggleButtonStyle(indicatorsOpen || activeIndicatorCount > 0)}
+                >
+                  Indicators ({activeIndicatorCount} active) ▾
+                </button>
+                {indicatorsOpen && (
+                  <div
+                    className="absolute right-0 top-full z-20 mt-1 w-48 rounded-xl border p-2"
+                    style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                  >
+                    <IndicatorCheckbox label="RSI" checked={showRsi} onChange={() => setShowRsi((v) => !v)} />
+                    <div className="my-1 border-t" style={{ borderColor: "var(--border)" }} />
+                    {OVERLAY_TOGGLES.map((o) => (
+                      <IndicatorCheckbox
+                        key={o.key}
+                        label={o.label}
+                        checked={overlays[o.key]}
+                        onChange={() => setOverlays((prev) => ({ ...prev, [o.key]: !prev[o.key] }))}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <DrawingToolbar activeTool={activeTool} onSetActiveTool={setActiveTool} selectedId={selectedId} onDeleteSelected={deleteSelected} />
+
+              <div className="flex gap-1 text-xs">
+                <button onClick={handleScreenshot} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)}>
+                  Screenshot
+                </button>
+                <button onClick={handleFullscreen} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)}>
+                  Fullscreen
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {error && (
+            <p className="text-sm" style={{ color: "var(--down-text)" }}>
+              {error}
+            </p>
+          )}
+          {!error && !bars && <div className="flex-1 animate-pulse rounded-xl" style={{ backgroundColor: "var(--surface)" }} />}
+
+          <div className="relative min-h-0 flex-1">
+            {displayBar && (
+              <div
+                className="pointer-events-none absolute left-2 top-2 z-10 rounded-lg px-3 py-2 text-xs"
+                style={{
+                  backgroundColor: "color-mix(in srgb, var(--surface) 85%, transparent)",
+                  border: "1px solid var(--border)",
+                  color: "var(--text-primary)",
+                }}
+              >
+                <div className="font-medium">
+                  {symbol} · {TIMEFRAMES.find((t) => t.value === timeframe)?.label ?? timeframe}
+                </div>
+                <div className="mt-0.5 flex flex-wrap gap-2" style={{ color: "var(--text-secondary)" }}>
+                  <span>
+                    O <span style={{ color: "var(--text-primary)" }}>{displayBar.open.toFixed(2)}</span>
+                  </span>
+                  <span>
+                    H <span style={{ color: "var(--text-primary)" }}>{displayBar.high.toFixed(2)}</span>
+                  </span>
+                  <span>
+                    L <span style={{ color: "var(--text-primary)" }}>{displayBar.low.toFixed(2)}</span>
+                  </span>
+                  <span>
+                    C <span style={{ color: "var(--text-primary)" }}>{displayBar.close.toFixed(2)}</span>
+                  </span>
+                  {displayChangePct !== null && (
+                    <span style={{ color: displayChangePct >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>
+                      {displayChangePct >= 0 ? "+" : ""}
+                      {displayChangePct.toFixed(2)}%
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+            <div ref={containerRef} className="h-full" />
+          </div>
+
+          {bars && (
+            <div className="mt-3 flex shrink-0 items-center justify-center gap-2 text-xs">
+              <button onClick={() => handleZoom(1.25)} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)} title="Zoom out">
+                −
+              </button>
+              <button onClick={handleAutoFit} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)}>
+                Auto-fit
+              </button>
+              <button onClick={() => handleZoom(0.8)} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)} title="Zoom in">
+                +
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
