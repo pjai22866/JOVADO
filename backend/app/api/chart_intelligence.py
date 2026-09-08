@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
@@ -33,6 +33,11 @@ from app.integrations.market_data.upstox import (
 )
 from app.domains.research_v2.contracts import MarketTimeframe
 from app.domains.research_v2.live_candles import LiveCandleResponse
+from app.domains.research_v2.nse_calendar import (
+    NseCalendarManifest,
+    build_nse_capital_market_calendar,
+    nse_capital_market_manifest,
+)
 from app.integrations.market_data.upstox_live import UpstoxLiveCandleService
 
 router = APIRouter(prefix="/api/v1/chart-intelligence", tags=["chart-intelligence"])
@@ -78,9 +83,21 @@ def _access_token_source(db: Session) -> _ResolvedAccessTokenSource:
 
 def _session_clock_state(now: datetime) -> str:
     ist_now = now.astimezone(ZoneInfo("Asia/Kolkata"))
-    if ist_now.weekday() >= 5:
+    try:
+        calendar = build_nse_capital_market_calendar(ist_now.year)
+    except ValueError:
         return "EXPECTED_CLOSED"
-    return "EXPECTED_OPEN" if time(9, 15) <= ist_now.time() <= time(15, 30) else "EXPECTED_CLOSED"
+    return "EXPECTED_OPEN" if calendar.is_open_at(ist_now) else "EXPECTED_CLOSED"
+
+
+@router.get("/calendar/{year}", response_model=NseCalendarManifest)
+def chart_intelligence_calendar(year: int) -> NseCalendarManifest:
+    """Expose the audited NSE Capital Market manifest used by candle finality."""
+
+    try:
+        return nse_capital_market_manifest(year)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/config", response_model=ChartIntelligenceConfig)

@@ -271,6 +271,38 @@ def test_weekly_confirms_after_final_exchange_session() -> None:
     assert weekly.open_interest == 1_003
 
 
+def test_weekly_cannot_confirm_while_special_session_timing_is_pending() -> None:
+    calendar = ExchangeCalendar(
+        schedule_version="fixture-pending-special-v1",
+        source="fixture",
+        coverage_start=date(2026, 9, 7),
+        coverage_end=date(2026, 9, 13),
+        sessions=_calendar().sessions,
+        pending_special_session_dates=(date(2026, 9, 13),),
+    )
+    candles = tuple(
+        _daily(
+            session.trading_date,
+            open_price="100",
+            high="105",
+            low="99",
+            close="102",
+            volume=100,
+        )
+        for session in calendar.sessions
+    )
+
+    with pytest.raises(ValueError, match="special-session timings are pending"):
+        build_confirmed_higher_timeframe_candle(
+            instrument_id=INSTRUMENT_ID,
+            timeframe=MarketTimeframe.WEEKLY,
+            anchor_date=date(2026, 9, 11),
+            daily_candles=candles,
+            observed_at=datetime(2026, 9, 13, 20, 0, tzinfo=IST),
+            calendar=calendar,
+        )
+
+
 def test_missing_volume_stays_missing_instead_of_becoming_zero() -> None:
     calendar = _calendar()
     observed_at = datetime(2026, 9, 8, 12, 0, tzinfo=IST)

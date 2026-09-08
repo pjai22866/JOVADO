@@ -23,6 +23,11 @@ from app.domains.research_v2.aggregation import (
 )
 from app.domains.research_v2.calendar import ExchangeCalendar, ExchangeSession, PeriodWindow
 from app.domains.research_v2.snapshot import build_canonical_snapshot
+from app.domains.research_v2.nse_calendar import (
+    NseCalendarManifest,
+    build_nse_capital_market_calendar,
+    nse_capital_market_manifest,
+)
 from app.domains.research_v2.live_candles import (
     LiveCandleResponse,
     LivePulseStatus,
@@ -51,4 +56,7 @@ __all__ = [
     "LivePulseStatus",
     "build_higher_timeframe_live_response",
     "build_intraday_live_response",
+    "NseCalendarManifest",
+    "build_nse_capital_market_calendar",
+    "nse_capital_market_manifest",
 ]
