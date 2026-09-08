@@ -2,10 +2,11 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { analyzeLiveChartIntelligence, getLiveChartQuote } from "@/lib/api";
+import { analyzeLiveChartIntelligence, getLiveChartCandle, getLiveChartQuote } from "@/lib/api";
 import type {
   AdvancedChartIntelligenceReport,
   LevelTimeframe,
+  LiveCandlePulse,
   LiveChartQuote,
   LiquiditySweepEvent,
   ProfessionalPriceZone,
@@ -51,6 +52,15 @@ function formatConfirmedClose(value: string | null | undefined, timeframe: Legac
     ...(timeframe === "1w" ? { weekday: "short" as const } : {}),
     ...(intraday ? { hour: "2-digit", minute: "2-digit", hour12: true } : {}),
   }).format(new Date(value));
+}
+
+function formatCalendarBoundary(value: string) {
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(new Date(`${value}T12:00:00+05:30`));
 }
 
 function stateTone(state: string): "positive" | "negative" | "warning" | "neutral" {
@@ -161,6 +171,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
     status: "CONNECTING",
     message: "Connecting to Upstox live quote…",
   });
+  const [liveCandlePulse, setLiveCandlePulse] = useState<LiveCandlePulse | null>(null);
   const [secondsToClose, setSecondsToClose] = useState<number | null>(null);
   const [state, setState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState("");
@@ -218,6 +229,48 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
       window.removeEventListener("focus", handleFocus);
     };
   }, [symbol]);
+
+  useEffect(() => {
+    if (!symbol) return;
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const timeframe = FOUNDATION_TIMEFRAME[selectedTimeframe];
+    const poll = async () => {
+      try {
+        const pulse = await getLiveChartCandle(symbol, timeframe);
+        if (cancelled) return;
+        setLiveCandlePulse(pulse);
+        const marketIsOpen = millisecondsToNextFifteenMinuteClose() != null;
+        timeoutId = setTimeout(poll, marketIsOpen && pulse.status === "DEVELOPING" ? 15_000 : 60_000);
+      } catch {
+        if (cancelled) return;
+        setLiveCandlePulse({
+          schema_version: "research-v2.live-candle.v1",
+          symbol,
+          timeframe,
+          status: "UNAVAILABLE",
+          as_of: new Date().toISOString(),
+          source: null,
+          period: null,
+          developing_candle: null,
+          quality_flags: ["live_candle_request_failed"],
+          message: "Developing candle could not be reached; confirmed chart history remains available.",
+        });
+        timeoutId = setTimeout(poll, 60_000);
+      }
+    };
+    const handleFocus = () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      void poll();
+    };
+    void poll();
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [selectedTimeframe, symbol]);
 
   useEffect(() => {
     const updateCountdown = () => {
@@ -288,6 +341,12 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
   const selectedSupportZone = selectedTradePlan?.buying_zone;
   const selectedResistanceZone = selectedTradePlan?.resistance_zone;
   const currentDecisionState = decisionState(report);
+  const selectedPulse = liveCandlePulse?.timeframe === FOUNDATION_TIMEFRAME[selectedTimeframe]
+    ? liveCandlePulse
+    : null;
+  const developingCandle = selectedPulse?.status === "DEVELOPING"
+    ? selectedPulse.developing_candle
+    : null;
 
   return (
     <div className={styles.analysisWorkspace}>
@@ -447,11 +506,22 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
               focusTime={chartFocusTime}
               liquidityEvents={report.market_playbook.liquidity_event_map[selectedTimeframe]?.events ?? []}
               orderBlockPlan={report.market_playbook.order_block_map[selectedTimeframe]}
+              developingCandle={developingCandle}
               toolbarLead={(
                 <div className={styles.chartToolbarLead}>
                   <div className={styles.chartCompactIdentity}>
-                    <h2 id="chart-timeframe-title">{TIMEFRAMES.find(([key]) => key === selectedTimeframe)?.[1]} chart</h2>
-                    <p>Closed through <strong>{formatConfirmedClose(lineageByTimeframe.get(FOUNDATION_TIMEFRAME[selectedTimeframe])?.latest_closed_at, selectedTimeframe)}</strong></p>
+                    <div className={styles.chartIdentityTitleRow}>
+                      <h2 id="chart-timeframe-title">{TIMEFRAMES.find(([key]) => key === selectedTimeframe)?.[1]} chart</h2>
+                      {developingCandle && <span className={styles.developingBadge}>Developing</span>}
+                    </div>
+                    {developingCandle?.calendar_start_date && developingCandle.calendar_end_date ? (
+                      <p>
+                        <strong>{formatCalendarBoundary(developingCandle.calendar_start_date)} – {formatCalendarBoundary(developingCandle.calendar_end_date)}</strong>
+                        <span> · anchor {formatConfirmedClose(lineageByTimeframe.get(FOUNDATION_TIMEFRAME[selectedTimeframe])?.latest_closed_at, selectedTimeframe)}</span>
+                      </p>
+                    ) : (
+                      <p>Closed through <strong>{formatConfirmedClose(lineageByTimeframe.get(FOUNDATION_TIMEFRAME[selectedTimeframe])?.latest_closed_at, selectedTimeframe)}</strong></p>
+                    )}
                   </div>
                   <div className={styles.chartTimeframeRail} role="tablist" aria-label="Select chart timeframe">
                     {TIMEFRAMES.map(([key, name]) => (

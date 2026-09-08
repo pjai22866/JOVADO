@@ -31,12 +31,19 @@ from app.integrations.market_data.upstox import (
     UpstoxAdapterUnavailable,
     UpstoxChartIntelligenceAdapter,
 )
+from app.domains.research_v2.contracts import MarketTimeframe
+from app.domains.research_v2.live_candles import LiveCandleResponse
+from app.integrations.market_data.upstox_live import UpstoxLiveCandleService
 
 router = APIRouter(prefix="/api/v1/chart-intelligence", tags=["chart-intelligence"])
 
 
 class LiveAnalysisRequest(ContractModel):
     symbol: str = Field(min_length=1, max_length=64, pattern=r"^[A-Z0-9&.-]+$")
+
+
+class LiveCandleRequest(LiveAnalysisRequest):
+    timeframe: MarketTimeframe
 
 
 class _ResolvedAccessTokenSource:
@@ -199,3 +206,54 @@ def chart_intelligence_live_quote(
         "source": "upstox_market_quote_v3",
         "message": "Live LTP is a preview; trade decisions still use confirmed closed candles.",
     }
+
+
+@router.post("/live-candle", response_model=LiveCandleResponse)
+def chart_intelligence_live_candle(
+    value: LiveCandleRequest,
+    db: Session = Depends(get_db),
+) -> LiveCandleResponse:
+    """Return one display-only developing candle without changing decision inputs."""
+
+    now = datetime.now(tz=UTC)
+    symbol = value.symbol.strip().upper()
+    token_source = _access_token_source(db)
+    if not token_source.get_access_token():
+        return LiveCandleResponse(
+            symbol=symbol,
+            timeframe=value.timeframe,
+            status="UNAVAILABLE",
+            as_of=now,
+            quality_flags=("access_token_not_configured",),
+            message="Generate and save a fresh Upstox access token to enable developing candles.",
+        )
+    try:
+        instrument_key = _nse_equity_instruments().get(symbol)
+    except Exception as exc:
+        return LiveCandleResponse(
+            symbol=symbol,
+            timeframe=value.timeframe,
+            status="UNAVAILABLE",
+            as_of=now,
+            quality_flags=(f"instrument_catalogue_unavailable:{type(exc).__name__}",),
+            message="The Upstox instrument catalogue is temporarily unavailable.",
+        )
+    if instrument_key is None:
+        raise HTTPException(status_code=404, detail=f"NSE equity symbol {symbol} was not found.")
+
+    try:
+        return UpstoxLiveCandleService(HttpUpstoxCandleClient(token_source)).fetch(
+            symbol=symbol,
+            instrument_key=instrument_key,
+            timeframe=value.timeframe,
+            requested_at=now.astimezone(ZoneInfo("Asia/Kolkata")),
+        )
+    except UpstoxAdapterUnavailable as exc:
+        return LiveCandleResponse(
+            symbol=symbol,
+            timeframe=value.timeframe,
+            status="UNAVAILABLE",
+            as_of=now,
+            quality_flags=(str(exc),),
+            message="The live candle is temporarily unavailable; confirmed chart history remains valid.",
+        )

@@ -49,6 +49,7 @@ import type { TrendAnalysisResponse } from "@/types/trend-analyzer";
 import type { ChartContext, ChartDrawing, DrawingData, DrawingToolType } from "@/types/chart-drawings";
 import type {
   AdvancedChartIntelligenceReport,
+  LiveCandlePulse,
   LiveChartQuote,
   ChartAnalysisReport,
   ChartIntelligenceConfig,
@@ -187,6 +188,17 @@ export function getLiveChartQuote(symbol: string): Promise<LiveChartQuote> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ symbol: symbol.trim().toUpperCase() }),
+  });
+}
+
+export function getLiveChartCandle(
+  symbol: string,
+  timeframe: "M" | "W" | "D" | "1H" | "15m",
+): Promise<LiveCandlePulse> {
+  return apiFetch("/api/v1/chart-intelligence/live-candle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ symbol: symbol.trim().toUpperCase(), timeframe }),
   });
 }
 

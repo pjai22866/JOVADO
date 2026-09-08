@@ -1,0 +1,54 @@
+"""Clean-room JOVADO Research v2 domain.
+
+This package owns the new versioned analysis contracts.  It must not import
+the inherited Quantora analyzers or perform provider/database I/O inside
+calculation modules.
+"""
+
+from app.domains.research_v2.contracts import (
+    AdjustmentMode,
+    CandleState,
+    CanonicalCandle,
+    CanonicalInstrument,
+    CanonicalMarketSnapshot,
+    DataStatus,
+    MarketTimeframe,
+    ProviderKind,
+    SnapshotStatus,
+    TimeframeSnapshot,
+)
+from app.domains.research_v2.aggregation import (
+    build_confirmed_higher_timeframe_candle,
+    build_developing_higher_timeframe_candle,
+)
+from app.domains.research_v2.calendar import ExchangeCalendar, ExchangeSession, PeriodWindow
+from app.domains.research_v2.snapshot import build_canonical_snapshot
+from app.domains.research_v2.live_candles import (
+    LiveCandleResponse,
+    LivePulseStatus,
+    build_higher_timeframe_live_response,
+    build_intraday_live_response,
+)
+
+__all__ = [
+    "AdjustmentMode",
+    "CandleState",
+    "CanonicalCandle",
+    "CanonicalInstrument",
+    "CanonicalMarketSnapshot",
+    "DataStatus",
+    "MarketTimeframe",
+    "ProviderKind",
+    "SnapshotStatus",
+    "TimeframeSnapshot",
+    "ExchangeCalendar",
+    "ExchangeSession",
+    "PeriodWindow",
+    "build_canonical_snapshot",
+    "build_confirmed_higher_timeframe_candle",
+    "build_developing_higher_timeframe_candle",
+    "LiveCandleResponse",
+    "LivePulseStatus",
+    "build_higher_timeframe_live_response",
+    "build_intraday_live_response",
+]

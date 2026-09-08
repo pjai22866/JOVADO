@@ -171,6 +171,7 @@ export function AnalysisCandlestickChart({
   focusTime,
   liquidityEvents = [],
   orderBlockPlan,
+  developingCandle,
   toolbarLead,
   toolbarStatus,
 }: {
@@ -181,6 +182,7 @@ export function AnalysisCandlestickChart({
   focusTime?: string | null;
   liquidityEvents?: LiquiditySweepEvent[];
   orderBlockPlan?: TimeframeOrderBlockPlan | null;
+  developingCandle?: ChartCandle | null;
   toolbarLead?: ReactNode;
   toolbarStatus?: ReactNode;
 }) {
@@ -199,6 +201,11 @@ export function AnalysisCandlestickChart({
   const demandObBoxRef = useRef<HTMLDivElement>(null);
   const supplyObBoxRef = useRef<HTMLDivElement>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const volumeAverageSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const candleLookupRef = useRef<Map<number, ChartCandle>>(new Map());
   const [chartApi, setChartApi] = useState<IChartApi | null>(null);
   const [seriesApi, setSeriesApi] = useState<ISeriesApi<"Candlestick"> | null>(null);
   const [drawingContainer, setDrawingContainer] = useState<HTMLDivElement | null>(null);
@@ -214,8 +221,13 @@ export function AnalysisCandlestickChart({
   });
   const [themeRevision, setThemeRevision] = useState(0);
   const [hoveredCandle, setHoveredCandle] = useState<ChartCandle | null>(null);
-  const recent = useMemo(() => candles.slice(-10).reverse(), [candles]);
-  const displayedCandle = hoveredCandle ?? candles.at(-1)!;
+  const displayCandles = useMemo(
+    () => developingCandle ? [...candles, developingCandle] : candles,
+    [candles, developingCandle],
+  );
+  const recent = useMemo(() => displayCandles.slice(-10).reverse(), [displayCandles]);
+  const displayedCandle = hoveredCandle ?? developingCandle ?? candles.at(-1)!;
+  const displayedState = displayedCandle.state ?? "CONFIRMED";
   const candleDirection = displayedCandle.close >= displayedCandle.open ? "bullish" : "bearish";
   const { activeTool, setActiveTool, selectedId, deleteSelected } = useDrawingTools({
     chart: chartApi,
@@ -413,6 +425,7 @@ export function AnalysisCandlestickChart({
       wickDownColor: token("--chart-candle-down"),
       borderVisible: false,
     });
+    candleSeriesRef.current = series;
     series.setData(
       candles.map((candle) => ({
         time: toTimestamp(candle.time),
@@ -463,7 +476,7 @@ export function AnalysisCandlestickChart({
       return markers;
     }).sort((left, right) => Number(left.time) - Number(right.time));
     createSeriesMarkers(series, eventMarkers);
-    const candleByTimestamp = new Map(candles.map((candle) => [Number(toTimestamp(candle.time)), candle]));
+    candleLookupRef.current = new Map(candles.map((candle) => [Number(toTimestamp(candle.time)), candle]));
     let hoverAnimationFrame: number | null = null;
     const handleCrosshairMove = (parameter: { time?: unknown; point?: { x: number; y: number } }) => {
       const isInsideChart = parameter.point
@@ -472,7 +485,7 @@ export function AnalysisCandlestickChart({
         && parameter.point.x <= container.clientWidth
         && parameter.point.y <= container.clientHeight;
       const nextCandle = isInsideChart && typeof parameter.time === "number"
-        ? candleByTimestamp.get(parameter.time) ?? null
+        ? candleLookupRef.current.get(parameter.time) ?? null
         : null;
       if (hoverAnimationFrame !== null) cancelAnimationFrame(hoverAnimationFrame);
       hoverAnimationFrame = requestAnimationFrame(() => {
@@ -523,6 +536,7 @@ export function AnalysisCandlestickChart({
         lastValueVisible: true,
         title: "RSI 14",
       }, nextPaneIndex);
+      rsiSeriesRef.current = rsiSeries;
       rsiSeries.setData(calculatedRsi);
       rsiSeries.createPriceLine({ price: 60, color: token("--chart-rsi-upper"), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI UPPER 60" });
       rsiSeries.createPriceLine({ price: 40, color: token("--chart-rsi-lower"), lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI LOWER 40" });
@@ -547,6 +561,7 @@ export function AnalysisCandlestickChart({
         lastValueVisible: false,
         title: "VOLUME",
       }, nextPaneIndex);
+      volumeSeriesRef.current = volumeSeries;
       volumeSeries.setData(candles.flatMap((candle) => candle.volume == null ? [] : [{
         time: toTimestamp(candle.time),
         value: candle.volume,
@@ -563,6 +578,7 @@ export function AnalysisCandlestickChart({
           lastValueVisible: true,
           title: "VOL MA 20",
         }, nextPaneIndex);
+        volumeAverageSeriesRef.current = volumeAverageSeries;
         volumeAverageSeries.setData(volumeAverage);
       }
       chart.panes()[nextPaneIndex]?.setStretchFactor(1.3);
@@ -738,12 +754,76 @@ export function AnalysisCandlestickChart({
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(positionZones);
       chartApiRef.current = null;
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+      volumeAverageSeriesRef.current = null;
+      rsiSeriesRef.current = null;
+      candleLookupRef.current = new Map();
       setChartApi(null);
       setSeriesApi(null);
       setDrawingContainer(null);
       chart.remove();
     };
   }, [candles, collapsedTimeframeLevels, demandOrderBlock, focusTime, focusTimeframeLevels, layers, levelMap, levelMode, liquidityEvents, resistance, supplyOrderBlock, support, themeRevision]);
+
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) return;
+    const rootStyles = getComputedStyle(document.documentElement);
+    const token = (name: string) => rootStyles.getPropertyValue(name).trim();
+    const withAlpha = (color: string, alpha: number) => {
+      const hex = color.match(/^#([0-9a-f]{6})$/i)?.[1];
+      if (!hex) return color;
+      const red = Number.parseInt(hex.slice(0, 2), 16);
+      const green = Number.parseInt(hex.slice(2, 4), 16);
+      const blue = Number.parseInt(hex.slice(4, 6), 16);
+      return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+    };
+    candleLookupRef.current = new Map(candles.map((candle) => [Number(toTimestamp(candle.time)), candle]));
+
+    if (!developingCandle) {
+      candleSeries.setData(candles.map((candle) => ({
+        time: toTimestamp(candle.time),
+        open: candle.open,
+        high: candle.high,
+        low: candle.low,
+        close: candle.close,
+      })));
+      volumeSeriesRef.current?.setData(candles.flatMap((candle) => candle.volume == null ? [] : [{
+        time: toTimestamp(candle.time),
+        value: candle.volume,
+        color: candle.close >= candle.open
+          ? withAlpha(token("--chart-volume-up"), 0.5)
+          : withAlpha(token("--chart-volume-down"), 0.5),
+      }]));
+      rsiSeriesRef.current?.setData(rsiData(candles));
+      volumeAverageSeriesRef.current?.setData(volumeSmaData(candles));
+      return;
+    }
+
+    const time = toTimestamp(developingCandle.time);
+    candleSeries.update({
+      time,
+      open: developingCandle.open,
+      high: developingCandle.high,
+      low: developingCandle.low,
+      close: developingCandle.close,
+    });
+    candleLookupRef.current.set(Number(time), developingCandle);
+    if (developingCandle.volume != null) {
+      volumeSeriesRef.current?.update({
+        time,
+        value: developingCandle.volume,
+        color: developingCandle.close >= developingCandle.open
+          ? withAlpha(token("--chart-volume-up"), 0.72)
+          : withAlpha(token("--chart-volume-down"), 0.72),
+      });
+    }
+    const liveRsi = rsiData([...candles, developingCandle]).at(-1);
+    if (liveRsi) rsiSeriesRef.current?.update(liveRsi);
+    const liveVolumeAverage = volumeSmaData([...candles, developingCandle]).at(-1);
+    if (liveVolumeAverage) volumeAverageSeriesRef.current?.update(liveVolumeAverage);
+  }, [candles, developingCandle, seriesApi]);
 
   if (candles.length === 0) {
     return <p className={styles.emptyState}>No verified candles are available for this timeframe.</p>;
@@ -850,11 +930,12 @@ export function AnalysisCandlestickChart({
           className={styles.ohlcvReadout}
           data-direction={candleDirection}
           data-mode={hoveredCandle ? "hover" : "latest"}
-          aria-label={`${hoveredCandle ? "Selected" : "Latest"} candle. Open ${formatPrice(displayedCandle.open)}, high ${formatPrice(displayedCandle.high)}, low ${formatPrice(displayedCandle.low)}, close ${formatPrice(displayedCandle.close)}, volume ${displayedCandle.volume?.toLocaleString("en-IN") ?? "not available"}.`}
+          data-state={displayedState.toLowerCase()}
+          aria-label={`${displayedState === "DEVELOPING" ? "Developing" : hoveredCandle ? "Selected confirmed" : "Latest confirmed"} candle. Open ${formatPrice(displayedCandle.open)}, high ${formatPrice(displayedCandle.high)}, low ${formatPrice(displayedCandle.low)}, close ${formatPrice(displayedCandle.close)}, volume ${displayedCandle.volume?.toLocaleString("en-IN") ?? "not available"}.`}
         >
           <div className={styles.ohlcvTimestamp}>
-            <span>{hoveredCandle ? "Cursor" : "Latest"} · {formatCandleTime(displayedCandle.time)}</span>
-            <strong>{candleDirection === "bullish" ? "Bull" : "Bear"}</strong>
+            <span>{displayedState === "DEVELOPING" ? "Live" : hoveredCandle ? "Cursor" : "Confirmed"} · {formatCandleTime(displayedCandle.time)}</span>
+            <strong>{displayedState === "DEVELOPING" ? "DEV" : candleDirection === "bullish" ? "Bull" : "Bear"}</strong>
           </div>
           <dl>
             <div><dt>O</dt><dd>{formatPrice(displayedCandle.open)}</dd></div>
@@ -868,7 +949,7 @@ export function AnalysisCandlestickChart({
           ref={containerRef}
           className={styles.chartCanvas}
           role="img"
-          aria-label={`${label} candlestick chart with ${candles.length} closed candles. ${isPlainChart ? "Plain price view" : "Selected indicators and price zones are shown"}. Manual drawing tools are available. Latest close ${candles.at(-1)?.close}.`}
+          aria-label={`${label} candlestick chart with ${candles.length} confirmed candles${developingCandle ? " and one separately labelled developing candle" : ""}. ${isPlainChart ? "Plain price view" : "Selected indicators and price zones are shown"}. Manual drawing tools are available. Latest displayed close ${displayedCandle.close}.`}
         />
         <div ref={supportBoxRef} className={styles.priceZoneBox} data-role="support" aria-hidden="true"><span>BUY REACTION ZONE</span></div>
         <div ref={resistanceBoxRef} className={styles.priceZoneBox} data-role="resistance" aria-hidden="true"><span>SELL / SUPPLY ZONE</span></div>
@@ -879,10 +960,11 @@ export function AnalysisCandlestickChart({
         <summary>View latest candle values</summary>
         <div className={styles.tableScroll}>
           <table className={styles.candleTable}>
-            <thead><tr><th>Date</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead>
+            <thead><tr><th>State</th><th>Date</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead>
             <tbody>
               {recent.map((candle) => (
                 <tr key={candle.time}>
+                  <td>{candle.state ?? "CONFIRMED"}</td>
                   <td>{new Date(candle.time).toLocaleString("en-IN")}</td>
                   <td>{candle.open.toLocaleString("en-IN")}</td>
                   <td>{candle.high.toLocaleString("en-IN")}</td>

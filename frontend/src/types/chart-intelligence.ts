@@ -89,6 +89,28 @@ export interface ChartCandle {
   low: number;
   close: number;
   volume: number | null;
+  state?: "CONFIRMED" | "DEVELOPING";
+  calendar_start_date?: string;
+  calendar_end_date?: string;
+}
+
+export interface LiveCandlePulse {
+  schema_version: "research-v2.live-candle.v1";
+  symbol: string;
+  timeframe: "M" | "W" | "D" | "1H" | "15m";
+  status: "DEVELOPING" | "MARKET_CLOSED" | "UNAVAILABLE";
+  as_of: string;
+  source: string | null;
+  period: {
+    calendar_start_date: string;
+    calendar_end_date: string;
+    actual_first_session: string | null;
+    actual_latest_session: string | null;
+    expected_close_at: string | null;
+  } | null;
+  developing_candle: ChartCandle | null;
+  quality_flags: string[];
+  message: string;
 }
 
 export interface AdvancedTimeframeAnalysis {
