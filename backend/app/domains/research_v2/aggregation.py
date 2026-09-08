@@ -100,7 +100,11 @@ def build_developing_higher_timeframe_candle(
         close=close,
         volume=volume,
         open_interest=open_interest,
-        completion_ratio=calendar.completion_ratio(period, observed_at),
+        completion_ratio=(
+            None
+            if period.pending_special_session_dates
+            else calendar.completion_ratio(period, observed_at)
+        ),
     )
 
 
@@ -118,6 +122,8 @@ def build_confirmed_higher_timeframe_candle(
     if timeframe not in {MarketTimeframe.WEEKLY, MarketTimeframe.MONTHLY}:
         raise ValueError("confirmed higher-timeframe aggregation supports W and M only")
     period = calendar.period_window(timeframe, anchor_date)
+    if period.pending_special_session_dates:
+        raise ValueError("higher-timeframe candle cannot confirm while special-session timings are pending")
     if observed_at < period.end_at:
         raise ValueError("higher-timeframe candle cannot be confirmed before period close")
     candles = _validated_daily_constituents(

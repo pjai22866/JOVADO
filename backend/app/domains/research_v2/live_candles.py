@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from calendar import monthrange
 from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -9,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
+from app.domains.research_v2.calendar import ExchangeCalendar
 from app.domains.research_v2.contracts import (
     CandleState,
     CanonicalCandle,
@@ -199,21 +199,6 @@ def build_intraday_live_response(
     )
 
 
-def _calendar_period(timeframe: MarketTimeframe, anchor: date) -> tuple[date, date]:
-    if timeframe == MarketTimeframe.WEEKLY:
-        start = anchor - timedelta(days=anchor.weekday())
-        return start, start + timedelta(days=6)
-    if timeframe == MarketTimeframe.MONTHLY:
-        return anchor.replace(day=1), anchor.replace(day=monthrange(anchor.year, anchor.month)[1])
-    raise ValueError("calendar period supports W and M only")
-
-
-def _last_regular_weekday(value: date) -> date:
-    while value.weekday() > 4:
-        value -= timedelta(days=1)
-    return value
-
-
 def build_higher_timeframe_live_response(
     *,
     symbol: str,
@@ -221,6 +206,7 @@ def build_higher_timeframe_live_response(
     timeframe: MarketTimeframe,
     daily_rows: Sequence[Sequence[object]],
     observed_at: datetime,
+    calendar: ExchangeCalendar,
     source: str = "upstox_daily_candle_v3_aggregate",
 ) -> LiveCandleResponse:
     """Build a non-confirming W/M preview from observed Daily provider rows.
@@ -235,7 +221,10 @@ def build_higher_timeframe_live_response(
         raise ValueError("observed_at must include a timezone")
 
     anchor = observed_at.astimezone(IST).date()
-    calendar_start, calendar_end = _calendar_period(timeframe, anchor)
+    period = calendar.period_window(timeframe, anchor)
+    calendar_start = period.calendar_start_date
+    calendar_end = period.calendar_end_date
+    session_dates = {session.trading_date for session in period.sessions}
     rows_by_date: dict[date, Sequence[object]] = {}
     dropped_invalid = 0
     duplicates = 0
@@ -247,7 +236,7 @@ def build_higher_timeframe_live_response(
         except (IndexError, TypeError, ValueError):
             dropped_invalid += 1
             continue
-        if not calendar_start <= trading_date <= anchor:
+        if trading_date not in session_dates or trading_date > anchor:
             continue
         if trading_date in rows_by_date:
             duplicates += 1
@@ -256,9 +245,10 @@ def build_higher_timeframe_live_response(
     flags = [
         "visual_preview_only",
         "excluded_from_confirmed_decisions",
-        "final_promotion_requires_exchange_calendar",
-        "regular_session_close_estimate",
+        f"exchange_calendar:{calendar.schedule_version}",
     ]
+    if period.pending_special_session_dates:
+        flags.append("pending_special_session_timing")
     if dropped_invalid:
         flags.append(f"dropped_invalid_rows:{dropped_invalid}")
     if duplicates:
@@ -278,13 +268,8 @@ def build_higher_timeframe_live_response(
     first_date, first = ordered[0]
     latest_date, latest = ordered[-1]
     values = [(Decimal(str(row[2])), Decimal(str(row[3]))) for _, row in ordered]
-    expected_close_date = _last_regular_weekday(
-        calendar_start + timedelta(days=4)
-        if timeframe == MarketTimeframe.WEEKLY
-        else calendar_end
-    )
-    expected_close_at = datetime.combine(expected_close_date, NSE_CLOSE, tzinfo=IST)
-    if observed_at.astimezone(IST) >= expected_close_at:
+    expected_close_at = None if period.pending_special_session_dates else period.end_at
+    if expected_close_at is not None and observed_at.astimezone(IST) >= expected_close_at:
         return LiveCandleResponse(
             symbol=symbol,
             timeframe=timeframe,
@@ -301,13 +286,18 @@ def build_higher_timeframe_live_response(
             quality_flags=tuple(flags),
             message="The regular period boundary has passed; confirmed history owns the closed candle.",
         )
-    start_at = datetime.combine(first_date, NSE_OPEN, tzinfo=IST)
+    start_at = period.start_at
+    candle_end_at = (
+        datetime.combine(calendar_end, time(23, 59, 59), tzinfo=IST)
+        if period.pending_special_session_dates
+        else period.end_at
+    )
     candle = CanonicalCandle(
         candle_id=f"UPSTOX:{instrument_key}:{timeframe}:{calendar_start.isoformat()}",
         timeframe=timeframe,
         state=CandleState.DEVELOPING,
         start_at=start_at,
-        end_at=expected_close_at,
+        end_at=candle_end_at,
         observed_at=observed_at,
         provider_timestamp=datetime.fromisoformat(str(latest[0])),
         trading_date=calendar_start,
@@ -321,7 +311,11 @@ def build_higher_timeframe_live_response(
             else None
         ),
         open_interest=int(latest[6]) if latest[6] is not None else None,
-        completion_ratio=None,
+        completion_ratio=(
+            None
+            if period.pending_special_session_dates
+            else calendar.completion_ratio(period, observed_at)
+        ),
     )
     period = LivePeriodMetadata(
         calendar_start_date=calendar_start,

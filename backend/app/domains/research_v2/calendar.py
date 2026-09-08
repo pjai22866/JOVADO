@@ -38,6 +38,7 @@ class PeriodWindow(ContractModel):
     start_at: datetime
     end_at: datetime
     sessions: tuple[ExchangeSession, ...]
+    pending_special_session_dates: tuple[date, ...] = ()
 
     @model_validator(mode="after")
     def validate_period(self) -> PeriodWindow:
@@ -56,6 +57,11 @@ class PeriodWindow(ContractModel):
             for session in self.sessions
         ):
             raise ValueError("period session falls outside calendar date boundaries")
+        if any(
+            not self.calendar_start_date <= pending <= self.calendar_end_date
+            for pending in self.pending_special_session_dates
+        ):
+            raise ValueError("pending special session falls outside calendar date boundaries")
         if self.start_at != self.sessions[0].opens_at:
             raise ValueError("period start must equal the first session open")
         if self.end_at != self.sessions[-1].closes_at:
@@ -70,9 +76,11 @@ class ExchangeCalendar(ContractModel):
     timezone: str = Field(default="Asia/Kolkata", min_length=1)
     schedule_version: str = Field(min_length=1)
     source: str = Field(min_length=1)
+    source_refs: tuple[str, ...] = ()
     coverage_start: date
     coverage_end: date
     sessions: tuple[ExchangeSession, ...]
+    pending_special_session_dates: tuple[date, ...] = ()
 
     @model_validator(mode="after")
     def validate_calendar(self) -> ExchangeCalendar:
@@ -94,6 +102,17 @@ class ExchangeCalendar(ContractModel):
                 raise ValueError("session open must fall on trading_date in market timezone")
             if session.closes_at.astimezone(zone).date() != session.trading_date:
                 raise ValueError("session close must fall on trading_date in market timezone")
+        if tuple(sorted(self.pending_special_session_dates)) != self.pending_special_session_dates:
+            raise ValueError("pending special-session dates must be sorted")
+        if len(set(self.pending_special_session_dates)) != len(self.pending_special_session_dates):
+            raise ValueError("pending special-session dates must be unique")
+        if any(
+            not self.coverage_start <= pending <= self.coverage_end
+            for pending in self.pending_special_session_dates
+        ):
+            raise ValueError("pending special-session date falls outside calendar coverage")
+        if set(dates).intersection(self.pending_special_session_dates):
+            raise ValueError("a finalized session cannot also remain pending")
         return self
 
     def _require_coverage(self, start: date, end: date) -> None:
@@ -133,7 +152,25 @@ class ExchangeCalendar(ContractModel):
             start_at=matching[0].opens_at,
             end_at=matching[-1].closes_at,
             sessions=matching,
+            pending_special_session_dates=tuple(
+                pending
+                for pending in self.pending_special_session_dates
+                if period_start <= pending <= period_end
+            ),
         )
+
+    def session_for(self, trading_date: date) -> ExchangeSession | None:
+        return next(
+            (session for session in self.sessions if session.trading_date == trading_date),
+            None,
+        )
+
+    def is_open_at(self, observed_at: datetime) -> bool:
+        if not _is_aware(observed_at):
+            raise ValueError("observed_at must include a timezone")
+        local_date = observed_at.astimezone(ZoneInfo(self.timezone)).date()
+        session = self.session_for(local_date)
+        return bool(session and session.opens_at <= observed_at <= session.closes_at)
 
     def completion_ratio(self, period: PeriodWindow, observed_at: datetime) -> Decimal:
         if not _is_aware(observed_at):

@@ -97,7 +97,16 @@ The exchange schedule supplies the actual first/final session and elapsed-time r
 
 ### Calendar-month boundary rule
 
-The Monthly bucket always spans the calendar month's first date through its last date (for example, 1 September through 30 September). These calendar dates remain the displayed/identity boundaries even when either date is a weekend or exchange holiday. Price Open comes from the first actual NSE session within that calendar month, and final Close comes from the final actual NSE session within it. Non-trading dates never create synthetic zero-volume candles.
+The Monthly bucket belongs to the calendar month, but its tradable start and close are exchange-session boundaries. Price Open comes from the first actual NSE Capital Market session within the month, and final Close comes from the final actual session within it. Therefore, if the first calendar date is closed, the candle opens on the next real session; if the 30th/31st is closed, it confirms after the preceding final session. Non-trading dates never create synthetic zero-volume candles. The API retains the calendar month dates as audit metadata while separately exposing `actual_first_session`, `actual_latest_session`, and the schedule-derived close timestamp.
+
+### NSE Capital Market calendar sources (verified 8 September 2026)
+
+- NSE/CMTR/71775 is the 2026 Capital Market trading-holiday circular.
+- NSE/CMTR/72260 adds 15 January 2026 as a Capital Market trading holiday.
+- NSE/CMTR/72349 makes Sunday, 1 February 2026 a live Capital Market session from 09:15 through 15:30 IST.
+- The annual notice states that Muhurat trading will occur on Sunday, 8 November 2026, but its exact session timings require a subsequent circular. Until that circular is incorporated, JOVADO marks the date pending and refuses to confirm an affected higher-timeframe candle.
+
+Settlement holidays are not copied into the trading-session calendar. For example, 1 April and 26 August 2026 appear in the clearing/settlement calendar but not in the Capital Market trading-holiday circular, so they remain trading sessions in JOVADO.
 
 ## Snapshot v1 implementation boundary
 

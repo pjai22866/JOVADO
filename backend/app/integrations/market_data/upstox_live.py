@@ -10,6 +10,7 @@ from app.domains.research_v2.live_candles import (
     build_higher_timeframe_live_response,
     build_intraday_live_response,
 )
+from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.integrations.market_data.upstox import UpstoxCandleClient, UpstoxObservationBatch
 
 
@@ -76,6 +77,7 @@ class UpstoxLiveCandleService:
                 timeframe=timeframe,
                 daily_rows=batch.rows,
                 observed_at=batch.retrieved_at,
+                calendar=build_nse_capital_market_calendar(anchor.year),
             )
 
         batch = self._client.fetch_intraday(

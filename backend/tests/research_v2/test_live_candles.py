@@ -11,6 +11,7 @@ from app.domains.research_v2.live_candles import (
     build_higher_timeframe_live_response,
     build_intraday_live_response,
 )
+from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.integrations.market_data.upstox import UpstoxObservationBatch
 from app.integrations.market_data.upstox_live import UpstoxLiveCandleService
 
@@ -71,6 +72,7 @@ def test_monthly_preview_keeps_first_and_last_calendar_dates() -> None:
             _row(date(2026, 9, 8), time(0), close=107, high=109, low=101, volume=300),
         ),
         observed_at=_at(date(2026, 9, 8), time(12)),
+        calendar=build_nse_capital_market_calendar(2026),
     )
 
     assert response.status == LivePulseStatus.DEVELOPING
@@ -87,6 +89,43 @@ def test_monthly_preview_keeps_first_and_last_calendar_dates() -> None:
     assert response.developing_candle.volume == 600
 
 
+def test_monthly_preview_opens_on_first_actual_session_after_first_day_holiday() -> None:
+    response = build_higher_timeframe_live_response(
+        symbol="RELIANCE",
+        instrument_key=INSTRUMENT_KEY,
+        timeframe=MarketTimeframe.MONTHLY,
+        daily_rows=(
+            _row(date(2026, 5, 4), time(0), close=104, high=105, low=99),
+            _row(date(2026, 5, 5), time(0), close=108, high=110, low=102),
+        ),
+        observed_at=_at(date(2026, 5, 5), time(12)),
+        calendar=build_nse_capital_market_calendar(2026),
+    )
+
+    assert response.period is not None
+    assert response.period.calendar_start_date == date(2026, 5, 1)
+    assert response.period.actual_first_session == date(2026, 5, 4)
+    assert response.developing_candle is not None
+    assert response.developing_candle.open == 100
+
+
+def test_monthly_preview_closes_after_last_actual_session_before_end_holiday() -> None:
+    response = build_higher_timeframe_live_response(
+        symbol="RELIANCE",
+        instrument_key=INSTRUMENT_KEY,
+        timeframe=MarketTimeframe.MONTHLY,
+        daily_rows=(_row(date(2026, 3, 30), time(0), close=107),),
+        observed_at=_at(date(2026, 3, 30), time(15, 31)),
+        calendar=build_nse_capital_market_calendar(2026),
+    )
+
+    assert response.status == LivePulseStatus.MARKET_CLOSED
+    assert response.period is not None
+    assert response.period.calendar_end_date == date(2026, 3, 31)
+    assert response.period.expected_close_at == _at(date(2026, 3, 30), time(15, 30))
+    assert response.developing_candle is None
+
+
 def test_weekly_preview_stops_after_regular_friday_boundary() -> None:
     response = build_higher_timeframe_live_response(
         symbol="RELIANCE",
@@ -94,6 +133,7 @@ def test_weekly_preview_stops_after_regular_friday_boundary() -> None:
         timeframe=MarketTimeframe.WEEKLY,
         daily_rows=(_row(date(2026, 9, 11), time(0), close=107),),
         observed_at=_at(date(2026, 9, 11), time(15, 31)),
+        calendar=build_nse_capital_market_calendar(2026),
     )
 
     assert response.status == LivePulseStatus.MARKET_CLOSED
