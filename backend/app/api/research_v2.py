@@ -1,6 +1,10 @@
 from fastapi import APIRouter
 
 from app.domains.research_v2.contracts import CanonicalMarketSnapshot
+from app.domains.research_v2.market_structure import (
+    MarketStructureReport,
+    analyze_market_structure,
+)
 from app.domains.research_v2.rsi_momentum import (
     RsiMomentumReport,
     analyze_rsi_momentum,
@@ -30,3 +34,12 @@ def analyze_canonical_velocity(snapshot: CanonicalMarketSnapshot) -> VelocityRep
     """Analyze confirmed volatility-normalized price pace without a trade score."""
 
     return analyze_velocity(snapshot)
+
+
+@router.post("/market-structure", response_model=MarketStructureReport)
+def analyze_canonical_market_structure(
+    snapshot: CanonicalMarketSnapshot,
+) -> MarketStructureReport:
+    """Analyze confirmed internal/external structure independently per timeframe."""
+
+    return analyze_market_structure(snapshot)
