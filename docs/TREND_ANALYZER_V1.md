@@ -1,6 +1,6 @@
 # JOVADO Trend Analyzer v1
 
-**Method ID:** `jovado-trend-1.2.0`
+**Method ID:** `jovado-trend-2.0.0`
 **Status:** Clean-room implementation  
 **Decision boundary:** Descriptive trend context only; never an entry, stop, target, or order authorization.
 
@@ -22,7 +22,7 @@ For each confirmed Monthly, Weekly, Daily, 1 Hour, and 15 Minute history:
 - Moskowitz, Ooi, and Pedersen document time-series momentum across 58 liquid futures/forward markets: <https://www.aqr.com/Insights/Research/Journal-Article/Time-Series-Momentum>
 - J.P. Morgan's published cross-asset research compares return, price-versus-moving-average, moving-average crossover, gain-to-pain, MACD, breakout, and other trend definitions. JOVADO uses this as evidence that robust professional systems compare multiple horizon definitions rather than treating one indicator as truth: <https://www.cmegroup.com/content/dam/cmegroup/education/files/jpm-momentum-strategies-2015-04-15-1681565.pdf>
 
-These references support the selected evidence families, not profitability and not the JOVADO weights below.
+These references support the selected evidence families, not profitability.
 
 ## Trend-health extension (v1.2)
 
@@ -64,12 +64,11 @@ adds:
 All five-bar comparisons require their own fully warmed-up historical value. When unavailable,
 the metric stays null and the limitation is explicit rather than substituted with zero.
 
-### Health score and deterministic labels
+### Deterministic labels without scoring
 
-The 0–100 health score combines only current trend continuity: ADX level (25%), direction-aligned
-DI spread (25%), direction-aligned EMA20/EMA50 separation (20%), direction-aligned EMA20 slope
-(15%), and direction-aligned 20-bar momentum (15%). Available weights are renormalized; the score
-is descriptive and is not probability or expected return.
+The trend and health contracts expose raw measurements and categorical rules. They have no weighted
+direction/health score, confidence percentage, alignment score, or pass percentage; conflicting
+evidence stays visible.
 
 - `health=null`: timeframe itself is not ready, so no health claim is produced.
 - `NO_TREND`: direction state is sideways, or ADX strength is explicitly no-trend (including an
@@ -87,13 +86,13 @@ is descriptive and is not probability or expected return.
 - `HEALTHY_PULLBACK`: price is in the existing EMA20-to-EMA50 pullback zone while the EMA20/EMA50
   stack, EMA50 slope, and DMI direction remain aligned. Normal pullbacks naturally decelerate, so
   trajectory warnings remain visible but do not by themselves relabel intact structure as weak.
-- `HEALTHY`: established trend with health score at least 60 and fewer than two deterioration
-  warnings.
+- `HEALTHY`: established trend whose aligned DI spread, EMA20 slope, momentum, and available
+  EMA20/EMA50 stack are all still positive, with fewer than two deterioration warnings.
 - `MIXED`: an established direction exists, but it is neither healthy nor sufficiently degraded
   for a stronger warning.
 
 The constants 2.5 ATR, 2 ADX points, 3 DI points, 0.15 ATR EMA separation, 0.75 ATR momentum change,
-and score 60 are JOVADO v1.2 hypotheses—not standard market thresholds.
+are JOVADO hypotheses—not standard market thresholds.
 
 ### Prohibited interpretations and promotion criteria
 
@@ -113,9 +112,11 @@ and score 60 are JOVADO v1.2 hypotheses—not standard market thresholds.
 - The optional `developing_candle` becomes a separate `DevelopingTrendPulse` with `decision_eligible=false`.
 - Every timeframe is evaluated independently. Missing Monthly data cannot suppress otherwise valid Weekly, Daily, 1H, or 15m assessments.
 - Fewer than 28 confirmed candles produce `INSUFFICIENT_DATA`; they are never converted to a neutral trend.
-- From 28 through 54 candles the engine uses only warmed-up evidence, labels directional results `PROVISIONAL_BULLISH`/`PROVISIONAL_BEARISH`, and caps confidence at 60.
+- From 28 through 54 candles the engine uses only warmed-up evidence and labels directional results
+  `PROVISIONAL_BULLISH`/`PROVISIONAL_BEARISH`.
 - At 55 candles EMA20/50 and both five-bar slopes are available, so the timeframe enters `STANDARD` history. At 200 candles it enters `LONG_HISTORY` and adds EMA200 context.
-- EMA200 is optional context and is deliberately not scored, allowing newer listings to receive a core trend result without silently replacing the long-history metric.
+- EMA200 is optional context and is deliberately not a classification gate, allowing newer listings
+  to receive a core trend result without silently replacing the long-history metric.
 - Missing/stale/unavailable input preserves an explicit unavailable reason.
 
 ## Formula contract
@@ -129,29 +130,24 @@ For every timeframe independently:
 5. `20-bar momentum ATR = (Close now - Close 20 bars ago) / ATR14`.
 6. EMA20 persistence is the fraction of the final 20 confirmed closes above their contemporaneous EMA20.
 
-Direction contributions total at most 100 absolute points:
-
-| Evidence | Maximum absolute contribution |
-|---|---:|
-| Close versus EMA20 | 15 |
-| EMA20 versus EMA50 | 20 |
-| EMA20 five-bar ATR-normalized slope | 15 |
-| EMA50 five-bar ATR-normalized slope | 10 |
-| +DI versus -DI | 20 |
-| 20-bar ATR-normalized displacement | 15 |
-| Final-20 EMA20 persistence | 5 |
-
-Continuous factors are clipped at full score: 0.50 ATR slope, 20 DMI points, and 3 ATR momentum displacement. These weights and clipping values are explicitly **JOVADO v1 hypotheses**, not industry standards.
-
-When early history cannot warm up EMA50, its slope, or the full EMA20-persistence window, that factor is omitted rather than treated as neutral. The raw contribution is normalized by the maximum weight of only the available factors, and the missing factors are named in `quality_flags`.
+Every evidence row reports bullish, bearish, or neutral direction and its observed raw value. There
+are no contribution weights, direction scores, confidence scores, alignment scores, or pass
+percentages. Missing factors remain absent and are named in `quality_flags` rather than treated as
+neutral.
 
 ## Deterministic classification
 
-- ADX below 20: `NO_TREND`; `SIDEWAYS` below 60 absolute direction points, otherwise `TRANSITION` for unusually coherent early movement.
-- ADX from 20 through below 25: `DEVELOPING`; 20 or fewer absolute direction points remain `SIDEWAYS`, otherwise `TRANSITION`.
-- ADX at least 25 plus direction score at least +40: `BULLISH`.
-- ADX at least 25 plus direction score at most -40: `BEARISH`.
-- In-between evidence becomes `SIDEWAYS` or `TRANSITION`, never forced bullish/bearish.
+- With standard history, bullish structure requires EMA20 above EMA50, non-negative EMA50 slope,
+  +DI above -DI, and at least one of positive EMA20 slope or positive 20-bar momentum. Bearish rules
+  are the exact inverse.
+- With early history, provisional bullish/bearish direction requires price/EMA20, EMA20 slope, DMI,
+  and 20-bar momentum all to align because EMA50 is not yet available.
+- ADX below 20 keeps aligned evidence at `TRANSITION` and otherwise returns `SIDEWAYS`.
+- ADX from 20 through below 25 returns `TRANSITION` only when the relevant direction rules align.
+- ADX at least 25 plus aligned direction rules returns `BULLISH`/`BEARISH`; early-history results are
+  relabelled `PROVISIONAL_BULLISH`/`PROVISIONAL_BEARISH`.
+- Any conflict that does not satisfy the complete rule becomes `SIDEWAYS` or `TRANSITION`; factors
+  are never averaged into a direction.
 
 Phase is descriptive:
 
@@ -170,7 +166,10 @@ Every timeframe remains visible, while the overall bias uses the highest availab
 3. Daily + 1H → `DAILY_LED`
 4. 1H + 15m → `INTRADAY_ONLY`
 
-The report names its anchor and confirmation timeframe, so a Weekly-led or intraday-only conclusion can never look like a full Monthly/Weekly conclusion. Opposite established directions return `MIXED`. Display weighting remains M 30%, W 30%, D 25%, 1H 10%, and 15m 5%, with coverage exposed explicitly.
+The report names its anchor and confirmation timeframe, so a Weekly-led or intraday-only conclusion
+can never look like a full Monthly/Weekly conclusion. Opposite established directions return
+`MIXED`. Available and missing timeframes are listed directly; they are not combined into a weighted
+alignment number.
 
 When Monthly and Weekly are both bullish and Daily/1H pulls back, the report says `HTF_BULLISH_LOWER_PULLBACK`. This is a context match for the user's preferred style, not permission to buy. Support, liquidity sweep, candle close, invalidation, and risk engines must later approve the setup.
 
@@ -178,7 +177,8 @@ When Monthly and Weekly are both bullish and Daily/1H pulls back, the report say
 
 - Swing points, HH/HL, LH/LL, BOS, and CHOCH belong to the separate Market Structure Engine.
 - Support/resistance belongs to the Levels Engine.
-- RSI/MACD are not added to the core score because they reuse price/moving-average information and would overweight correlated evidence. RSI remains a chart and later confirmation input.
+- RSI/MACD are not part of the trend-direction rules because they reuse related price information.
+  RSI remains a separate confirmation engine.
 - Volume/delivery, liquidity sweeps, order blocks, seasonality, F&O, entries, stops, targets, and Telegram signals remain separate engines.
 
 ## Limitations and promotion path

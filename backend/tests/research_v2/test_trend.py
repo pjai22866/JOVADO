@@ -142,8 +142,6 @@ def test_clean_rise_is_established_bullish_with_wilder_direction() -> None:
     assert result.phase == TrendPhase.IMPULSE
     assert result.strength == TrendStrength.ESTABLISHED
     assert result.history_tier == HistoryTier.LONG_HISTORY
-    assert result.scored_evidence_weight == 100
-    assert result.direction_score >= 90
     assert result.metrics is not None
     assert result.metrics.plus_di14 > result.metrics.minus_di14
     assert result.metrics.adx14 == Decimal("100.0000")
@@ -161,7 +159,6 @@ def test_gentle_established_rise_is_healthy_not_extended() -> None:
     assert result.state == TrendState.BULLISH
     assert result.health is not None
     assert result.health.state == TrendHealthState.HEALTHY
-    assert result.health.score >= 60
     assert result.health.metrics.extension_from_ema20_atr < Decimal("2.5")
 
 
@@ -213,7 +210,6 @@ def test_clean_decline_is_established_bearish() -> None:
     assert result.state == TrendState.BEARISH
     assert result.phase == TrendPhase.IMPULSE
     assert result.strength == TrendStrength.ESTABLISHED
-    assert result.direction_score <= -90
     assert result.metrics is not None
     assert result.metrics.minus_di14 > result.metrics.plus_di14
     assert result.health is not None
@@ -232,7 +228,6 @@ def test_choppy_range_is_not_forced_into_directional_trend() -> None:
     assert result.strength == TrendStrength.NO_TREND
     assert result.health is not None
     assert result.health.state == TrendHealthState.NO_TREND
-    assert result.health.score == 0
 
 
 def test_perfectly_flat_history_handles_zero_atr_as_sideways() -> None:
@@ -271,13 +266,11 @@ def test_early_history_uses_available_evidence_without_claiming_established_tren
     assert result.status == DataStatus.READY
     assert result.state == TrendState.PROVISIONAL_BULLISH
     assert result.history_tier == HistoryTier.EARLY
-    assert result.scored_evidence_weight == 65
-    assert result.confidence_score <= 60
     assert result.metrics is not None
     assert result.metrics.ema50 is None
     assert result.metrics.ema50_slope_atr is None
     assert result.metrics.above_ema20_ratio is None
-    assert "ema50_unavailable_not_scored" in result.quality_flags
+    assert "ema50_unavailable" in result.quality_flags
     assert result.health is not None
     assert result.health.state == TrendHealthState.DEVELOPING
 
@@ -322,7 +315,10 @@ def test_developing_candle_reports_pressure_without_rewriting_confirmed_state() 
 
     assert confirmed_result.state == TrendState.BULLISH
     assert live_result.state == confirmed_result.state
-    assert live_result.direction_score == confirmed_result.direction_score
+    assert live_result.phase == confirmed_result.phase
+    assert live_result.strength == confirmed_result.strength
+    assert live_result.metrics == confirmed_result.metrics
+    assert live_result.evidence == confirmed_result.evidence
     assert live_result.health == confirmed_result.health
     assert live_result.developing_pulse is not None
     assert live_result.developing_pulse.pressure == DevelopingPressure.DOWN
@@ -401,7 +397,7 @@ def test_trend_api_accepts_only_a_valid_canonical_snapshot() -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-trend-1.2.0"
+    assert payload["engine_version"] == "jovado-trend-2.0.0"
     assert payload["timeframes"][0]["health"]["state"] in {
         "HEALTHY",
         "EXTENDED",
@@ -414,6 +410,9 @@ def test_trend_api_accepts_only_a_valid_canonical_snapshot() -> None:
         "1H",
         "15m",
     ]
+    serialized = str(payload).lower()
+    assert "score" not in serialized
+    assert "confidence" not in serialized
 
 
 def test_clean_room_module_does_not_import_inherited_analysis_engines() -> None:

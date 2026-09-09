@@ -34,6 +34,14 @@ from app.domains.research_v2.live_candles import (
     build_higher_timeframe_live_response,
     build_intraday_live_response,
 )
+from app.domains.research_v2.rsi_momentum import (
+    DEFAULT_RSI_MOMENTUM_CONFIG,
+    RsiMomentumConfig,
+    RsiMomentumReport,
+    analyze_rsi_momentum,
+    analyze_timeframe_rsi_momentum,
+    classify_rsi_wave,
+)
 from app.domains.research_v2.trend import (
     BiasScope,
     DEFAULT_TREND_CONFIG,
@@ -48,6 +56,13 @@ from app.domains.research_v2.trend import (
     TrendState,
     analyze_timeframe_trend,
     analyze_trend,
+)
+from app.domains.research_v2.velocity import (
+    DEFAULT_VELOCITY_CONFIG,
+    VelocityConfig,
+    VelocityReport,
+    analyze_timeframe_velocity,
+    analyze_velocity,
 )
 
 __all__ = [
@@ -74,6 +89,12 @@ __all__ = [
     "NseCalendarManifest",
     "build_nse_capital_market_calendar",
     "nse_capital_market_manifest",
+    "DEFAULT_RSI_MOMENTUM_CONFIG",
+    "RsiMomentumConfig",
+    "RsiMomentumReport",
+    "analyze_rsi_momentum",
+    "analyze_timeframe_rsi_momentum",
+    "classify_rsi_wave",
     "DEFAULT_TREND_CONFIG",
     "BiasScope",
     "HistoryTier",
@@ -87,4 +108,9 @@ __all__ = [
     "TrendState",
     "analyze_timeframe_trend",
     "analyze_trend",
+    "DEFAULT_VELOCITY_CONFIG",
+    "VelocityConfig",
+    "VelocityReport",
+    "analyze_timeframe_velocity",
+    "analyze_velocity",
 ]

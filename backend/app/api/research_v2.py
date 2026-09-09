@@ -1,7 +1,12 @@
 from fastapi import APIRouter
 
 from app.domains.research_v2.contracts import CanonicalMarketSnapshot
+from app.domains.research_v2.rsi_momentum import (
+    RsiMomentumReport,
+    analyze_rsi_momentum,
+)
 from app.domains.research_v2.trend import TrendReport, analyze_trend
+from app.domains.research_v2.velocity import VelocityReport, analyze_velocity
 
 router = APIRouter(prefix="/api/v1/research-v2", tags=["research-v2"])
 
@@ -11,3 +16,17 @@ def analyze_canonical_trend(snapshot: CanonicalMarketSnapshot) -> TrendReport:
     """Analyze only the caller-supplied immutable canonical snapshot."""
 
     return analyze_trend(snapshot)
+
+
+@router.post("/rsi-momentum", response_model=RsiMomentumReport)
+def analyze_canonical_rsi_momentum(snapshot: CanonicalMarketSnapshot) -> RsiMomentumReport:
+    """Analyze confirmed RSI and momentum without producing a trade score."""
+
+    return analyze_rsi_momentum(snapshot)
+
+
+@router.post("/velocity", response_model=VelocityReport)
+def analyze_canonical_velocity(snapshot: CanonicalMarketSnapshot) -> VelocityReport:
+    """Analyze confirmed volatility-normalized price pace without a trade score."""
+
+    return analyze_velocity(snapshot)
