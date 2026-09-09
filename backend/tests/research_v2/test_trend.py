@@ -20,7 +20,9 @@ from app.domains.research_v2.contracts import (
 )
 from app.domains.research_v2.snapshot import build_canonical_snapshot
 from app.domains.research_v2.trend import (
+    BiasScope,
     DevelopingPressure,
+    HistoryTier,
     TrendBias,
     TrendContext,
     TrendPhase,
@@ -138,6 +140,8 @@ def test_clean_rise_is_established_bullish_with_wilder_direction() -> None:
     assert result.state == TrendState.BULLISH
     assert result.phase == TrendPhase.IMPULSE
     assert result.strength == TrendStrength.ESTABLISHED
+    assert result.history_tier == HistoryTier.LONG_HISTORY
+    assert result.scored_evidence_weight == 100
     assert result.direction_score >= 90
     assert result.metrics is not None
     assert result.metrics.plus_di14 > result.metrics.minus_di14
@@ -196,14 +200,32 @@ def test_perfectly_flat_history_handles_zero_atr_as_sideways() -> None:
     assert result.metrics.adx14 == Decimal("0.0000")
 
 
-def test_short_history_is_explicitly_insufficient_not_neutral() -> None:
+def test_early_history_uses_available_evidence_without_claiming_established_trend() -> None:
     result = analyze_timeframe_trend(
-        _frame(MarketTimeframe.FIFTEEN_MINUTES, [100.0 + index for index in range(59)])
+        _frame(MarketTimeframe.FIFTEEN_MINUTES, [100.0 + index for index in range(35)])
+    )
+
+    assert result.status == DataStatus.READY
+    assert result.state == TrendState.PROVISIONAL_BULLISH
+    assert result.history_tier == HistoryTier.EARLY
+    assert result.scored_evidence_weight == 65
+    assert result.confidence_score <= 60
+    assert result.metrics is not None
+    assert result.metrics.ema50 is None
+    assert result.metrics.ema50_slope_atr is None
+    assert result.metrics.above_ema20_ratio is None
+    assert "ema50_unavailable_not_scored" in result.quality_flags
+
+
+def test_too_short_history_is_explicitly_insufficient_not_neutral() -> None:
+    result = analyze_timeframe_trend(
+        _frame(MarketTimeframe.FIFTEEN_MINUTES, [100.0 + index for index in range(27)])
     )
 
     assert result.status == DataStatus.INSUFFICIENT_DATA
     assert result.state == TrendState.INSUFFICIENT_DATA
-    assert result.reason == "requires at least 60 confirmed candles; received 59"
+    assert result.history_tier == HistoryTier.INSUFFICIENT
+    assert result.reason == "requires at least 28 confirmed candles; received 27"
     assert result.metrics is None
 
 
@@ -257,6 +279,7 @@ def test_monthly_weekly_alignment_owns_multi_timeframe_bias() -> None:
 
     assert report.status == SnapshotStatus.COMPLETE
     assert report.multi_timeframe.bias == TrendBias.BULLISH
+    assert report.multi_timeframe.bias_scope == BiasScope.FULL_HTF
     assert report.multi_timeframe.context == TrendContext.HTF_BULLISH_LOWER_PULLBACK
     assert report.multi_timeframe.higher_timeframe_alignment == "ALIGNED_BULLISH"
     assert not report.multi_timeframe.trade_authorization
@@ -274,9 +297,9 @@ def test_report_id_and_output_are_deterministic() -> None:
     assert first.multi_timeframe.context == TrendContext.HTF_BULLISH_ALIGNED
 
 
-def test_lower_timeframes_cannot_create_bias_without_both_higher_timeframes() -> None:
+def test_weekly_and_daily_can_create_explicit_weekly_led_bias_without_monthly() -> None:
     rising = [100.0 + (index * 0.4) for index in range(80)]
-    short = [100.0 + (index * 0.4) for index in range(59)]
+    short = [100.0 + (index * 0.4) for index in range(27)]
     snapshot = _snapshot(
         {
             MarketTimeframe.MONTHLY: short,
@@ -290,8 +313,14 @@ def test_lower_timeframes_cannot_create_bias_without_both_higher_timeframes() ->
     report = analyze_trend(snapshot)
 
     assert report.status == SnapshotStatus.PARTIAL
-    assert report.multi_timeframe.bias == TrendBias.INSUFFICIENT_DATA
-    assert report.multi_timeframe.higher_timeframe_alignment == "UNAVAILABLE"
+    assert report.multi_timeframe.bias == TrendBias.BULLISH
+    assert report.multi_timeframe.bias_scope == BiasScope.WEEKLY_LED
+    assert report.multi_timeframe.anchor_timeframe == MarketTimeframe.WEEKLY
+    assert report.multi_timeframe.confirmation_timeframe == MarketTimeframe.DAILY
+    assert (
+        report.multi_timeframe.higher_timeframe_alignment
+        == "WEEKLY_LED_ALIGNED_BULLISH"
+    )
 
 
 def test_trend_api_accepts_only_a_valid_canonical_snapshot() -> None:
@@ -305,7 +334,7 @@ def test_trend_api_accepts_only_a_valid_canonical_snapshot() -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-trend-1.0.0"
+    assert payload["engine_version"] == "jovado-trend-1.1.0"
     assert payload["multi_timeframe"]["bias"] == "BULLISH"
     assert [item["timeframe"] for item in payload["timeframes"]] == [
         "M",

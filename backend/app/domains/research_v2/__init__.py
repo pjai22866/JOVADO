@@ -35,7 +35,9 @@ from app.domains.research_v2.live_candles import (
     build_intraday_live_response,
 )
 from app.domains.research_v2.trend import (
+    BiasScope,
     DEFAULT_TREND_CONFIG,
+    HistoryTier,
     MultiTimeframeTrend,
     TimeframeTrendAssessment,
     TrendConfig,
@@ -70,6 +72,8 @@ __all__ = [
     "build_nse_capital_market_calendar",
     "nse_capital_market_manifest",
     "DEFAULT_TREND_CONFIG",
+    "BiasScope",
+    "HistoryTier",
     "MultiTimeframeTrend",
     "TimeframeTrendAssessment",
     "TrendConfig",

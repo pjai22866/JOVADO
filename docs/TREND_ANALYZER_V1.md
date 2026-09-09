@@ -1,6 +1,6 @@
 # JOVADO Trend Analyzer v1
 
-**Method ID:** `jovado-trend-1.0.0`  
+**Method ID:** `jovado-trend-1.1.0`
 **Status:** Clean-room implementation  
 **Decision boundary:** Descriptive trend context only; never an entry, stop, target, or order authorization.
 
@@ -29,7 +29,10 @@ These references support the selected evidence families, not profitability and n
 - Input is one immutable `CanonicalMarketSnapshot`.
 - Every official timeframe verdict uses `confirmed_candles` only.
 - The optional `developing_candle` becomes a separate `DevelopingTrendPulse` with `decision_eligible=false`.
-- Each timeframe requires at least 60 confirmed candles. Fewer candles produce `INSUFFICIENT_DATA`; they are never converted to a neutral trend.
+- Every timeframe is evaluated independently. Missing Monthly data cannot suppress otherwise valid Weekly, Daily, 1H, or 15m assessments.
+- Fewer than 28 confirmed candles produce `INSUFFICIENT_DATA`; they are never converted to a neutral trend.
+- From 28 through 54 candles the engine uses only warmed-up evidence, labels directional results `PROVISIONAL_BULLISH`/`PROVISIONAL_BEARISH`, and caps confidence at 60.
+- At 55 candles EMA20/50 and both five-bar slopes are available, so the timeframe enters `STANDARD` history. At 200 candles it enters `LONG_HISTORY` and adds EMA200 context.
 - EMA200 is optional context and is deliberately not scored, allowing newer listings to receive a core trend result without silently replacing the long-history metric.
 - Missing/stale/unavailable input preserves an explicit unavailable reason.
 
@@ -58,6 +61,8 @@ Direction contributions total at most 100 absolute points:
 
 Continuous factors are clipped at full score: 0.50 ATR slope, 20 DMI points, and 3 ATR momentum displacement. These weights and clipping values are explicitly **JOVADO v1 hypotheses**, not industry standards.
 
+When early history cannot warm up EMA50, its slope, or the full EMA20-persistence window, that factor is omitted rather than treated as neutral. The raw contribution is normalized by the maximum weight of only the available factors, and the missing factors are named in `quality_flags`.
+
 ## Deterministic classification
 
 - ADX below 20: `NO_TREND`; `SIDEWAYS` below 60 absolute direction points, otherwise `TRANSITION` for unusually coherent early movement.
@@ -76,7 +81,14 @@ Phase is descriptive:
 
 ## Multi-timeframe contract
 
-Monthly and Weekly are the higher-timeframe anchors. Daily, 1H, and 15m refine context; they do not overrule an agreed Monthly/Weekly trend. Display weighting is M 30%, W 30%, D 25%, 1H 10%, and 15m 5%, with coverage exposed explicitly. If either Monthly or Weekly is unavailable/insufficient, the overall bias is `INSUFFICIENT_DATA` even when every lower timeframe points in one direction. A directional overall bias is emitted only when Monthly and Weekly are both established and aligned.
+Every timeframe remains visible, while the overall bias uses the highest available pair of established—not provisional—trends:
+
+1. Monthly + Weekly → `FULL_HTF`
+2. Weekly + Daily → `WEEKLY_LED`
+3. Daily + 1H → `DAILY_LED`
+4. 1H + 15m → `INTRADAY_ONLY`
+
+The report names its anchor and confirmation timeframe, so a Weekly-led or intraday-only conclusion can never look like a full Monthly/Weekly conclusion. Opposite established directions return `MIXED`. Display weighting remains M 30%, W 30%, D 25%, 1H 10%, and 15m 5%, with coverage exposed explicitly.
 
 When Monthly and Weekly are both bullish and Daily/1H pulls back, the report says `HTF_BULLISH_LOWER_PULLBACK`. This is a context match for the user's preferred style, not permission to buy. Support, liquidity sweep, candle close, invalidation, and risk engines must later approve the setup.
 
