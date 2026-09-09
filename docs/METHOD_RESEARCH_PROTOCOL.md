@@ -136,7 +136,6 @@ The first runtime consumer of the canonical finality contract is the chart-only
 - the frontend updates the last chart bar in place, polls every 15 seconds only during the regular market window, and falls back to a 60-second check outside it;
 - the existing confirmed-analysis refresh runs just after each 15-minute boundary, so a closed provider bar replaces its preview.
 
-The Weekly/Monthly preview reports that final promotion still requires the
-versioned exchange-calendar service. A regular-session boundary estimate is
-permitted for display suppression only; it must never confirm a candle or
-trigger a trade decision.
+Weekly/Monthly preview and promotion now use the versioned NSE exchange-calendar
+service. An unverified year or still-pending special-session timing fails closed;
+JOVADO does not substitute a weekday estimate to confirm a candle.

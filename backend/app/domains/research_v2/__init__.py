@@ -34,6 +34,16 @@ from app.domains.research_v2.live_candles import (
     build_higher_timeframe_live_response,
     build_intraday_live_response,
 )
+from app.domains.research_v2.trend import (
+    DEFAULT_TREND_CONFIG,
+    MultiTimeframeTrend,
+    TimeframeTrendAssessment,
+    TrendConfig,
+    TrendReport,
+    TrendState,
+    analyze_timeframe_trend,
+    analyze_trend,
+)
 
 __all__ = [
     "AdjustmentMode",
@@ -59,4 +69,12 @@ __all__ = [
     "NseCalendarManifest",
     "build_nse_capital_market_calendar",
     "nse_capital_market_manifest",
+    "DEFAULT_TREND_CONFIG",
+    "MultiTimeframeTrend",
+    "TimeframeTrendAssessment",
+    "TrendConfig",
+    "TrendReport",
+    "TrendState",
+    "analyze_timeframe_trend",
+    "analyze_trend",
 ]

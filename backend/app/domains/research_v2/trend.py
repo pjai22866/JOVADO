@@ -1,0 +1,803 @@
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
+from enum import StrEnum
+from hashlib import sha256
+from typing import Literal
+
+from pydantic import Field, model_validator
+
+from app.domains.research_v2.contracts import (
+    CanonicalCandle,
+    CanonicalMarketSnapshot,
+    CompletionRatio,
+    ContractModel,
+    DataStatus,
+    MarketTimeframe,
+    SnapshotStatus,
+    TIMEFRAME_ORDER,
+    TimeframeSnapshot,
+)
+from app.domains.research_v2.versions import TREND_ENGINE_VERSION
+
+
+class TrendState(StrEnum):
+    BULLISH = "BULLISH"
+    BEARISH = "BEARISH"
+    SIDEWAYS = "SIDEWAYS"
+    TRANSITION = "TRANSITION"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+
+
+class TrendPhase(StrEnum):
+    IMPULSE = "IMPULSE"
+    PULLBACK = "PULLBACK"
+    CONSOLIDATION = "CONSOLIDATION"
+    EMERGING = "EMERGING"
+    REVERSAL_RISK = "REVERSAL_RISK"
+    UNDETERMINED = "UNDETERMINED"
+
+
+class TrendStrength(StrEnum):
+    NO_TREND = "NO_TREND"
+    DEVELOPING = "DEVELOPING"
+    ESTABLISHED = "ESTABLISHED"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class TrendBias(StrEnum):
+    BULLISH = "BULLISH"
+    BEARISH = "BEARISH"
+    NEUTRAL = "NEUTRAL"
+    MIXED = "MIXED"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+
+
+class TrendContext(StrEnum):
+    HTF_BULLISH_ALIGNED = "HTF_BULLISH_ALIGNED"
+    HTF_BEARISH_ALIGNED = "HTF_BEARISH_ALIGNED"
+    HTF_BULLISH_LOWER_PULLBACK = "HTF_BULLISH_LOWER_PULLBACK"
+    HTF_BEARISH_LOWER_RALLY = "HTF_BEARISH_LOWER_RALLY"
+    RANGE = "RANGE"
+    MIXED = "MIXED"
+    INSUFFICIENT_DATA = "INSUFFICIENT_DATA"
+
+
+class EvidenceDirection(StrEnum):
+    BULLISH = "BULLISH"
+    BEARISH = "BEARISH"
+    NEUTRAL = "NEUTRAL"
+
+
+class DevelopingPressure(StrEnum):
+    UP = "UP"
+    DOWN = "DOWN"
+    FLAT = "FLAT"
+
+
+class PriceRelation(StrEnum):
+    ABOVE = "ABOVE"
+    BELOW = "BELOW"
+    AT = "AT"
+
+
+class TrendConfig(ContractModel):
+    ema_fast_period: int = Field(default=20, ge=2)
+    ema_slow_period: int = Field(default=50, ge=3)
+    ema_long_period: int = Field(default=200, ge=20)
+    adx_period: int = Field(default=14, ge=2)
+    momentum_lookback: int = Field(default=20, ge=2)
+    slope_lookback: int = Field(default=5, ge=1)
+    persistence_lookback: int = Field(default=20, ge=2)
+    minimum_history: int = Field(default=60, ge=30)
+    adx_trendless_below: Decimal = Field(default=Decimal("20"), ge=0, le=100)
+    adx_established_at: Decimal = Field(default=Decimal("25"), ge=0, le=100)
+    directional_state_threshold: int = Field(default=40, ge=1, le=100)
+    trendless_transition_threshold: int = Field(default=60, ge=1, le=100)
+    developing_sideways_ceiling: int = Field(default=20, ge=0, le=100)
+    slope_full_score_atr: Decimal = Field(default=Decimal("0.50"), gt=0)
+    momentum_full_score_atr: Decimal = Field(default=Decimal("3.00"), gt=0)
+    dmi_full_score_spread: Decimal = Field(default=Decimal("20.00"), gt=0)
+    developing_pressure_atr: Decimal = Field(default=Decimal("0.25"), gt=0)
+
+    @model_validator(mode="after")
+    def validate_config(self) -> TrendConfig:
+        if self.ema_slow_period <= self.ema_fast_period:
+            raise ValueError("slow EMA period must exceed fast EMA period")
+        if self.ema_long_period <= self.ema_slow_period:
+            raise ValueError("long EMA period must exceed slow EMA period")
+        if self.adx_established_at <= self.adx_trendless_below:
+            raise ValueError("established ADX threshold must exceed trendless threshold")
+        required = max(
+            self.ema_slow_period + self.slope_lookback,
+            self.adx_period * 2,
+            self.momentum_lookback + 1,
+            self.ema_fast_period + self.persistence_lookback - 1,
+        )
+        if self.minimum_history < required:
+            raise ValueError(f"minimum_history must be at least {required}")
+        return self
+
+
+DEFAULT_TREND_CONFIG = TrendConfig()
+
+
+class TrendMetrics(ContractModel):
+    close: Decimal
+    ema20: Decimal
+    ema50: Decimal
+    ema200: Decimal | None = None
+    atr14: Decimal
+    atr_pct: Decimal
+    ema20_slope_atr: Decimal
+    ema50_slope_atr: Decimal
+    adx14: Decimal
+    plus_di14: Decimal
+    minus_di14: Decimal
+    momentum_20_atr: Decimal
+    above_ema20_ratio: Decimal = Field(ge=0, le=1)
+
+
+class TrendEvidence(ContractModel):
+    factor: str = Field(min_length=1, max_length=64)
+    direction: EvidenceDirection
+    contribution: int = Field(ge=-20, le=20)
+    summary: str = Field(min_length=1, max_length=256)
+
+
+class DevelopingTrendPulse(ContractModel):
+    observed_at: datetime
+    completion_ratio: CompletionRatio | None = None
+    close: Decimal
+    change_from_confirmed_pct: Decimal
+    displacement_atr: Decimal
+    relation_to_confirmed_ema20: PriceRelation
+    pressure: DevelopingPressure
+    decision_eligible: Literal[False] = False
+    message: str = "Developing candle is context only; it cannot change the confirmed trend."
+
+
+class TimeframeTrendAssessment(ContractModel):
+    timeframe: MarketTimeframe
+    status: DataStatus
+    candles_used: int = Field(ge=0)
+    required_candles: int = Field(ge=1)
+    confirmed_through: datetime | None = None
+    state: TrendState
+    phase: TrendPhase
+    strength: TrendStrength
+    direction_score: int = Field(ge=-100, le=100)
+    confidence_score: int = Field(ge=0, le=100)
+    metrics: TrendMetrics | None = None
+    evidence: tuple[TrendEvidence, ...] = ()
+    developing_pulse: DevelopingTrendPulse | None = None
+    quality_flags: tuple[str, ...] = ()
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def validate_assessment(self) -> TimeframeTrendAssessment:
+        if self.status == DataStatus.READY:
+            if self.metrics is None or self.confirmed_through is None or not self.evidence:
+                raise ValueError("READY trend assessment requires metrics, evidence, and confirmed_through")
+            if self.state == TrendState.INSUFFICIENT_DATA:
+                raise ValueError("READY trend assessment cannot be INSUFFICIENT_DATA")
+            if self.reason is not None:
+                raise ValueError("READY trend assessment cannot carry an unavailable reason")
+        else:
+            if self.state != TrendState.INSUFFICIENT_DATA:
+                raise ValueError("non-READY assessment must be INSUFFICIENT_DATA")
+            if self.metrics is not None or self.evidence:
+                raise ValueError("non-READY assessment cannot expose computed trend evidence")
+            if self.reason is None:
+                raise ValueError("non-READY assessment requires a reason")
+        return self
+
+
+class MultiTimeframeTrend(ContractModel):
+    bias: TrendBias
+    context: TrendContext
+    alignment_score: int = Field(ge=-100, le=100)
+    coverage_ratio: Decimal = Field(ge=0, le=1)
+    higher_timeframe_alignment: str = Field(min_length=1, max_length=64)
+    summary: str = Field(min_length=1, max_length=512)
+    trade_authorization: Literal[False] = False
+
+
+class TrendReport(ContractModel):
+    report_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    engine_version: str = TREND_ENGINE_VERSION
+    snapshot_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    instrument_id: str = Field(min_length=1, max_length=256)
+    symbol: str = Field(min_length=1, max_length=128)
+    as_of: datetime
+    status: SnapshotStatus
+    timeframes: tuple[TimeframeTrendAssessment, ...]
+    multi_timeframe: MultiTimeframeTrend
+    quality_flags: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = (
+        "Trend is descriptive context, not an entry or order recommendation.",
+        "Support/resistance, market structure, volume, liquidity, and risk are evaluated by separate engines.",
+    )
+
+    @model_validator(mode="after")
+    def validate_report(self) -> TrendReport:
+        if tuple(item.timeframe for item in self.timeframes) != TIMEFRAME_ORDER:
+            raise ValueError("trend report must contain M, W, D, 1H, and 15m in canonical order")
+        ready_count = sum(item.status == DataStatus.READY for item in self.timeframes)
+        expected = (
+            SnapshotStatus.COMPLETE
+            if ready_count == len(TIMEFRAME_ORDER)
+            else SnapshotStatus.PARTIAL
+            if ready_count
+            else SnapshotStatus.UNAVAILABLE
+        )
+        if self.status != expected:
+            raise ValueError(f"trend report status must be {expected}")
+        return self
+
+
+def _rounded(value: float, places: str = "0.0001") -> Decimal:
+    return Decimal(str(value)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
+
+
+def _ema(values: list[float], period: int) -> list[float | None]:
+    result: list[float | None] = [None] * len(values)
+    if len(values) < period:
+        return result
+    seed = sum(values[:period]) / period
+    result[period - 1] = seed
+    alpha = 2.0 / (period + 1.0)
+    current = seed
+    for index in range(period, len(values)):
+        current = (values[index] * alpha) + (current * (1.0 - alpha))
+        result[index] = current
+    return result
+
+
+def _true_ranges(candles: tuple[CanonicalCandle, ...]) -> list[float]:
+    ranges = [float(candles[0].high - candles[0].low)]
+    for previous, current in zip(candles, candles[1:]):
+        high = float(current.high)
+        low = float(current.low)
+        previous_close = float(previous.close)
+        ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+    return ranges
+
+
+def _wilder_average(values: list[float], period: int) -> list[float | None]:
+    result: list[float | None] = [None] * len(values)
+    if len(values) < period:
+        return result
+    current = sum(values[:period]) / period
+    result[period - 1] = current
+    for index in range(period, len(values)):
+        current = ((current * (period - 1)) + values[index]) / period
+        result[index] = current
+    return result
+
+
+def _latest_dmi(candles: tuple[CanonicalCandle, ...], period: int) -> tuple[float, float, float]:
+    true_ranges: list[float] = []
+    plus_moves: list[float] = []
+    minus_moves: list[float] = []
+    for previous, current in zip(candles, candles[1:]):
+        current_high = float(current.high)
+        current_low = float(current.low)
+        previous_high = float(previous.high)
+        previous_low = float(previous.low)
+        previous_close = float(previous.close)
+        upward = current_high - previous_high
+        downward = previous_low - current_low
+        plus_moves.append(upward if upward > downward and upward > 0 else 0.0)
+        minus_moves.append(downward if downward > upward and downward > 0 else 0.0)
+        true_ranges.append(
+            max(
+                current_high - current_low,
+                abs(current_high - previous_close),
+                abs(current_low - previous_close),
+            )
+        )
+
+    if len(true_ranges) < period:
+        return 0.0, 0.0, 0.0
+
+    smoothed_tr = sum(true_ranges[:period])
+    smoothed_plus = sum(plus_moves[:period])
+    smoothed_minus = sum(minus_moves[:period])
+    dx_values: list[float] = []
+    latest_plus_di = 0.0
+    latest_minus_di = 0.0
+
+    for index in range(period - 1, len(true_ranges)):
+        if index >= period:
+            smoothed_tr = smoothed_tr - (smoothed_tr / period) + true_ranges[index]
+            smoothed_plus = smoothed_plus - (smoothed_plus / period) + plus_moves[index]
+            smoothed_minus = smoothed_minus - (smoothed_minus / period) + minus_moves[index]
+        if smoothed_tr <= 0:
+            latest_plus_di = latest_minus_di = 0.0
+        else:
+            latest_plus_di = 100.0 * smoothed_plus / smoothed_tr
+            latest_minus_di = 100.0 * smoothed_minus / smoothed_tr
+        denominator = latest_plus_di + latest_minus_di
+        dx_values.append(
+            0.0
+            if denominator == 0
+            else 100.0 * abs(latest_plus_di - latest_minus_di) / denominator
+        )
+
+    if len(dx_values) < period:
+        return 0.0, latest_plus_di, latest_minus_di
+    adx = sum(dx_values[:period]) / period
+    for value in dx_values[period:]:
+        adx = ((adx * (period - 1)) + value) / period
+    return adx, latest_plus_di, latest_minus_di
+
+
+def _scaled_component(value: float, full_score_at: float, weight: int) -> int:
+    normalized = max(-1.0, min(1.0, value / full_score_at))
+    return int(Decimal(str(normalized * weight)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _evidence(factor: str, contribution: int, summary: str) -> TrendEvidence:
+    direction = (
+        EvidenceDirection.BULLISH
+        if contribution > 0
+        else EvidenceDirection.BEARISH
+        if contribution < 0
+        else EvidenceDirection.NEUTRAL
+    )
+    return TrendEvidence(
+        factor=factor,
+        direction=direction,
+        contribution=contribution,
+        summary=summary,
+    )
+
+
+def _adx_support_score(adx: float) -> float:
+    return max(0.0, min(100.0, ((adx - 15.0) / 25.0) * 100.0))
+
+
+def _classify_state(score: int, adx: float, config: TrendConfig) -> TrendState:
+    absolute = abs(score)
+    if adx < float(config.adx_trendless_below):
+        return (
+            TrendState.SIDEWAYS
+            if absolute < config.trendless_transition_threshold
+            else TrendState.TRANSITION
+        )
+    if adx < float(config.adx_established_at):
+        return (
+            TrendState.SIDEWAYS
+            if absolute <= config.developing_sideways_ceiling
+            else TrendState.TRANSITION
+        )
+    if score >= config.directional_state_threshold:
+        return TrendState.BULLISH
+    if score <= -config.directional_state_threshold:
+        return TrendState.BEARISH
+    return TrendState.SIDEWAYS if absolute <= 20 else TrendState.TRANSITION
+
+
+def _classify_strength(adx: float, config: TrendConfig) -> TrendStrength:
+    if adx < float(config.adx_trendless_below):
+        return TrendStrength.NO_TREND
+    if adx < float(config.adx_established_at):
+        return TrendStrength.DEVELOPING
+    return TrendStrength.ESTABLISHED
+
+
+def _classify_phase(state: TrendState, score: int, close: float, ema20: float, ema50: float) -> TrendPhase:
+    if state == TrendState.BULLISH:
+        if close >= ema20:
+            return TrendPhase.IMPULSE
+        if close >= ema50:
+            return TrendPhase.PULLBACK
+        return TrendPhase.REVERSAL_RISK
+    if state == TrendState.BEARISH:
+        if close <= ema20:
+            return TrendPhase.IMPULSE
+        if close <= ema50:
+            return TrendPhase.PULLBACK
+        return TrendPhase.REVERSAL_RISK
+    if state == TrendState.SIDEWAYS:
+        return TrendPhase.CONSOLIDATION
+    if state == TrendState.TRANSITION and abs(score) >= 35:
+        return TrendPhase.EMERGING
+    return TrendPhase.UNDETERMINED
+
+
+def _developing_pulse(
+    frame: TimeframeSnapshot,
+    *,
+    metrics: TrendMetrics,
+    confirmed_close: float,
+    atr: float,
+    config: TrendConfig,
+) -> DevelopingTrendPulse | None:
+    candle = frame.developing_candle
+    if candle is None:
+        return None
+    live_close = float(candle.close)
+    change_pct = 0.0 if confirmed_close == 0 else ((live_close / confirmed_close) - 1.0) * 100.0
+    displacement_atr = 0.0 if atr == 0 else (live_close - confirmed_close) / atr
+    threshold = float(config.developing_pressure_atr)
+    pressure = (
+        DevelopingPressure.UP
+        if displacement_atr >= threshold
+        else DevelopingPressure.DOWN
+        if displacement_atr <= -threshold
+        else DevelopingPressure.FLAT
+    )
+    ema20 = float(metrics.ema20)
+    relation = (
+        PriceRelation.ABOVE
+        if live_close > ema20
+        else PriceRelation.BELOW
+        if live_close < ema20
+        else PriceRelation.AT
+    )
+    return DevelopingTrendPulse(
+        observed_at=candle.observed_at,
+        completion_ratio=candle.completion_ratio,
+        close=candle.close,
+        change_from_confirmed_pct=_rounded(change_pct),
+        displacement_atr=_rounded(displacement_atr),
+        relation_to_confirmed_ema20=relation,
+        pressure=pressure,
+    )
+
+
+def _unavailable_assessment(
+    frame: TimeframeSnapshot,
+    config: TrendConfig,
+    reason: str,
+    *,
+    status: DataStatus = DataStatus.INSUFFICIENT_DATA,
+) -> TimeframeTrendAssessment:
+    return TimeframeTrendAssessment(
+        timeframe=frame.timeframe,
+        status=status,
+        candles_used=len(frame.confirmed_candles),
+        required_candles=config.minimum_history,
+        confirmed_through=frame.confirmed_through,
+        state=TrendState.INSUFFICIENT_DATA,
+        phase=TrendPhase.UNDETERMINED,
+        strength=TrendStrength.UNAVAILABLE,
+        direction_score=0,
+        confidence_score=0,
+        reason=reason,
+        quality_flags=frame.quality_flags,
+    )
+
+
+def analyze_timeframe_trend(
+    frame: TimeframeSnapshot,
+    config: TrendConfig = DEFAULT_TREND_CONFIG,
+) -> TimeframeTrendAssessment:
+    if frame.status != DataStatus.READY:
+        return _unavailable_assessment(
+            frame,
+            config,
+            frame.reason or f"source timeframe status is {frame.status}",
+            status=frame.status,
+        )
+    candles = frame.confirmed_candles
+    if len(candles) < config.minimum_history:
+        return _unavailable_assessment(
+            frame,
+            config,
+            f"requires at least {config.minimum_history} confirmed candles; received {len(candles)}",
+        )
+
+    closes = [float(candle.close) for candle in candles]
+    ema20_series = _ema(closes, config.ema_fast_period)
+    ema50_series = _ema(closes, config.ema_slow_period)
+    ema200_series = _ema(closes, config.ema_long_period)
+    atr_series = _wilder_average(_true_ranges(candles), config.adx_period)
+    adx, plus_di, minus_di = _latest_dmi(candles, config.adx_period)
+
+    ema20 = ema20_series[-1]
+    ema50 = ema50_series[-1]
+    prior_ema20 = ema20_series[-1 - config.slope_lookback]
+    prior_ema50 = ema50_series[-1 - config.slope_lookback]
+    atr = atr_series[-1]
+    if ema20 is None or ema50 is None or prior_ema20 is None or prior_ema50 is None or atr is None:
+        return _unavailable_assessment(frame, config, "indicator warm-up is incomplete")
+
+    close = closes[-1]
+    ema20_slope_atr = 0.0 if atr == 0 else (ema20 - prior_ema20) / atr
+    ema50_slope_atr = 0.0 if atr == 0 else (ema50 - prior_ema50) / atr
+    momentum_atr = 0.0 if atr == 0 else (close - closes[-1 - config.momentum_lookback]) / atr
+    persistence_start = len(closes) - config.persistence_lookback
+    persistence_pairs = [
+        (closes[index], ema20_series[index])
+        for index in range(persistence_start, len(closes))
+        if ema20_series[index] is not None
+    ]
+    above_ratio = sum(price > average for price, average in persistence_pairs) / len(persistence_pairs)
+
+    price_component = 15 if close > ema20 else -15 if close < ema20 else 0
+    stack_component = 20 if ema20 > ema50 else -20 if ema20 < ema50 else 0
+    fast_slope_component = _scaled_component(
+        ema20_slope_atr, float(config.slope_full_score_atr), 15
+    )
+    slow_slope_component = _scaled_component(
+        ema50_slope_atr, float(config.slope_full_score_atr), 10
+    )
+    dmi_component = _scaled_component(
+        plus_di - minus_di, float(config.dmi_full_score_spread), 20
+    )
+    momentum_component = _scaled_component(
+        momentum_atr, float(config.momentum_full_score_atr), 15
+    )
+    persistence_component = _scaled_component((above_ratio * 2.0) - 1.0, 1.0, 5)
+    evidence = (
+        _evidence("price_vs_ema20", price_component, f"Close {close:.2f} versus EMA20 {ema20:.2f}."),
+        _evidence("ema20_vs_ema50", stack_component, f"EMA20 {ema20:.2f} versus EMA50 {ema50:.2f}."),
+        _evidence(
+            "ema20_slope",
+            fast_slope_component,
+            f"EMA20 changed {ema20_slope_atr:.2f} ATR over {config.slope_lookback} bars.",
+        ),
+        _evidence(
+            "ema50_slope",
+            slow_slope_component,
+            f"EMA50 changed {ema50_slope_atr:.2f} ATR over {config.slope_lookback} bars.",
+        ),
+        _evidence("dmi_direction", dmi_component, f"+DI {plus_di:.2f} versus -DI {minus_di:.2f}."),
+        _evidence(
+            "time_series_momentum",
+            momentum_component,
+            f"{config.momentum_lookback}-bar displacement is {momentum_atr:.2f} ATR.",
+        ),
+        _evidence(
+            "ema20_persistence",
+            persistence_component,
+            f"{above_ratio * 100:.0f}% of the last {config.persistence_lookback} closes are above EMA20.",
+        ),
+    )
+    direction_score = max(-100, min(100, sum(item.contribution for item in evidence)))
+    state = _classify_state(direction_score, adx, config)
+    confidence = int(
+        Decimal(str((abs(direction_score) * 0.65) + (_adx_support_score(adx) * 0.35))).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+    metrics = TrendMetrics(
+        close=_rounded(close),
+        ema20=_rounded(ema20),
+        ema50=_rounded(ema50),
+        ema200=_rounded(ema200_series[-1]) if ema200_series[-1] is not None else None,
+        atr14=_rounded(atr),
+        atr_pct=_rounded(0.0 if close == 0 else (atr / close) * 100.0),
+        ema20_slope_atr=_rounded(ema20_slope_atr),
+        ema50_slope_atr=_rounded(ema50_slope_atr),
+        adx14=_rounded(adx),
+        plus_di14=_rounded(plus_di),
+        minus_di14=_rounded(minus_di),
+        momentum_20_atr=_rounded(momentum_atr),
+        above_ema20_ratio=_rounded(above_ratio, "0.000001"),
+    )
+    quality_flags = list(frame.quality_flags)
+    if ema200_series[-1] is None:
+        quality_flags.append("ema200_unavailable_not_scored")
+    else:
+        quality_flags.append(
+            "close_above_ema200_context"
+            if close > ema200_series[-1]
+            else "close_below_ema200_context"
+            if close < ema200_series[-1]
+            else "close_at_ema200_context"
+        )
+    return TimeframeTrendAssessment(
+        timeframe=frame.timeframe,
+        status=DataStatus.READY,
+        candles_used=len(candles),
+        required_candles=config.minimum_history,
+        confirmed_through=frame.confirmed_through,
+        state=state,
+        phase=_classify_phase(state, direction_score, close, ema20, ema50),
+        strength=_classify_strength(adx, config),
+        direction_score=direction_score,
+        confidence_score=confidence,
+        metrics=metrics,
+        evidence=evidence,
+        developing_pulse=_developing_pulse(
+            frame,
+            metrics=metrics,
+            confirmed_close=close,
+            atr=atr,
+            config=config,
+        ),
+        quality_flags=tuple(quality_flags),
+    )
+
+
+_TIMEFRAME_WEIGHTS: dict[MarketTimeframe, int] = {
+    MarketTimeframe.MONTHLY: 30,
+    MarketTimeframe.WEEKLY: 30,
+    MarketTimeframe.DAILY: 25,
+    MarketTimeframe.HOURLY: 10,
+    MarketTimeframe.FIFTEEN_MINUTES: 5,
+}
+
+
+def _state_value(assessment: TimeframeTrendAssessment) -> float:
+    if assessment.state == TrendState.BULLISH:
+        return 1.0
+    if assessment.state == TrendState.BEARISH:
+        return -1.0
+    if assessment.state == TrendState.TRANSITION:
+        return assessment.direction_score / 200.0
+    return 0.0
+
+
+def _multi_timeframe(assessments: tuple[TimeframeTrendAssessment, ...]) -> MultiTimeframeTrend:
+    ready = {item.timeframe: item for item in assessments if item.status == DataStatus.READY}
+    available_weight = sum(_TIMEFRAME_WEIGHTS[timeframe] for timeframe in ready)
+    if available_weight == 0:
+        return MultiTimeframeTrend(
+            bias=TrendBias.INSUFFICIENT_DATA,
+            context=TrendContext.INSUFFICIENT_DATA,
+            alignment_score=0,
+            coverage_ratio=Decimal("0"),
+            higher_timeframe_alignment="UNAVAILABLE",
+            summary="No timeframe has enough confirmed history for trend analysis.",
+        )
+
+    weighted = sum(
+        _state_value(item) * _TIMEFRAME_WEIGHTS[timeframe]
+        for timeframe, item in ready.items()
+    )
+    alignment_score = int(
+        Decimal(str((weighted / available_weight) * 100.0)).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+    coverage = _rounded(available_weight / 100.0, "0.000001")
+    monthly = ready.get(MarketTimeframe.MONTHLY)
+    weekly = ready.get(MarketTimeframe.WEEKLY)
+    daily = ready.get(MarketTimeframe.DAILY)
+    hourly = ready.get(MarketTimeframe.HOURLY)
+
+    if monthly is None or weekly is None:
+        return MultiTimeframeTrend(
+            bias=TrendBias.INSUFFICIENT_DATA,
+            context=TrendContext.INSUFFICIENT_DATA,
+            alignment_score=alignment_score,
+            coverage_ratio=coverage,
+            higher_timeframe_alignment="UNAVAILABLE",
+            summary="Monthly and Weekly confirmed trend assessments are both required for an overall bias.",
+        )
+
+    htf_bullish = bool(
+        monthly
+        and weekly
+        and monthly.state == TrendState.BULLISH
+        and weekly.state == TrendState.BULLISH
+    )
+    htf_bearish = bool(
+        monthly
+        and weekly
+        and monthly.state == TrendState.BEARISH
+        and weekly.state == TrendState.BEARISH
+    )
+    htf_conflict = bool(
+        monthly
+        and weekly
+        and {monthly.state, weekly.state} == {TrendState.BULLISH, TrendState.BEARISH}
+    )
+
+    if htf_bullish:
+        lower_pullback = any(
+            item is not None
+            and (
+                item.phase in {TrendPhase.PULLBACK, TrendPhase.REVERSAL_RISK}
+                or item.state == TrendState.BEARISH
+            )
+            for item in (daily, hourly)
+        )
+        return MultiTimeframeTrend(
+            bias=TrendBias.BULLISH,
+            context=(
+                TrendContext.HTF_BULLISH_LOWER_PULLBACK
+                if lower_pullback
+                else TrendContext.HTF_BULLISH_ALIGNED
+            ),
+            alignment_score=alignment_score,
+            coverage_ratio=coverage,
+            higher_timeframe_alignment="ALIGNED_BULLISH",
+            summary=(
+                "Monthly and Weekly trends are bullish; a lower-timeframe pullback is present."
+                if lower_pullback
+                else "Monthly and Weekly trends are bullish and lower timeframes are not in a confirmed pullback."
+            ),
+        )
+    if htf_bearish:
+        lower_rally = any(
+            item is not None
+            and (
+                item.phase in {TrendPhase.PULLBACK, TrendPhase.REVERSAL_RISK}
+                or item.state == TrendState.BULLISH
+            )
+            for item in (daily, hourly)
+        )
+        return MultiTimeframeTrend(
+            bias=TrendBias.BEARISH,
+            context=(
+                TrendContext.HTF_BEARISH_LOWER_RALLY
+                if lower_rally
+                else TrendContext.HTF_BEARISH_ALIGNED
+            ),
+            alignment_score=alignment_score,
+            coverage_ratio=coverage,
+            higher_timeframe_alignment="ALIGNED_BEARISH",
+            summary=(
+                "Monthly and Weekly trends are bearish; a lower-timeframe counter-trend rally is present."
+                if lower_rally
+                else "Monthly and Weekly trends are bearish and lower timeframes remain directionally aligned."
+            ),
+        )
+    if htf_conflict:
+        return MultiTimeframeTrend(
+            bias=TrendBias.MIXED,
+            context=TrendContext.MIXED,
+            alignment_score=alignment_score,
+            coverage_ratio=coverage,
+            higher_timeframe_alignment="CONFLICTED",
+            summary="Monthly and Weekly confirmed trends point in opposite directions.",
+        )
+
+    major = [item for item in (monthly, weekly, daily) if item is not None]
+    if major and all(item.state == TrendState.SIDEWAYS for item in major):
+        return MultiTimeframeTrend(
+            bias=TrendBias.NEUTRAL,
+            context=TrendContext.RANGE,
+            alignment_score=alignment_score,
+            coverage_ratio=coverage,
+            higher_timeframe_alignment="RANGE",
+            summary="Available higher timeframes are sideways; trend-following context is absent.",
+        )
+    bias = TrendBias.NEUTRAL if abs(alignment_score) <= 15 else TrendBias.MIXED
+    return MultiTimeframeTrend(
+        bias=bias,
+        context=TrendContext.MIXED,
+        alignment_score=alignment_score,
+        coverage_ratio=coverage,
+        higher_timeframe_alignment="NOT_ALIGNED",
+        summary="Higher timeframes are not jointly established in one direction.",
+    )
+
+
+def analyze_trend(
+    snapshot: CanonicalMarketSnapshot,
+    config: TrendConfig = DEFAULT_TREND_CONFIG,
+) -> TrendReport:
+    assessments = tuple(analyze_timeframe_trend(frame, config) for frame in snapshot.timeframes)
+    ready_count = sum(item.status == DataStatus.READY for item in assessments)
+    status = (
+        SnapshotStatus.COMPLETE
+        if ready_count == len(TIMEFRAME_ORDER)
+        else SnapshotStatus.PARTIAL
+        if ready_count
+        else SnapshotStatus.UNAVAILABLE
+    )
+    report_id = sha256(f"{TREND_ENGINE_VERSION}:{snapshot.snapshot_id}".encode("utf-8")).hexdigest()
+    quality_flags: list[str] = []
+    if status != SnapshotStatus.COMPLETE:
+        quality_flags.append(f"timeframe_coverage:{ready_count}/{len(TIMEFRAME_ORDER)}")
+    if snapshot.status != SnapshotStatus.COMPLETE:
+        quality_flags.append(f"source_snapshot:{snapshot.status}")
+    return TrendReport(
+        report_id=report_id,
+        snapshot_id=snapshot.snapshot_id,
+        instrument_id=snapshot.instrument.instrument_id,
+        symbol=snapshot.instrument.trading_symbol,
+        as_of=snapshot.as_of,
+        status=status,
+        timeframes=assessments,
+        multi_timeframe=_multi_timeframe(assessments),
+        quality_flags=tuple(quality_flags),
+    )
