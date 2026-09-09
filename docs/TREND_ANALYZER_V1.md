@@ -1,6 +1,6 @@
 # JOVADO Trend Analyzer v1
 
-**Method ID:** `jovado-trend-1.1.0`
+**Method ID:** `jovado-trend-1.2.0`
 **Status:** Clean-room implementation  
 **Decision boundary:** Descriptive trend context only; never an entry, stop, target, or order authorization.
 
@@ -23,6 +23,88 @@ For each confirmed Monthly, Weekly, Daily, 1 Hour, and 15 Minute history:
 - J.P. Morgan's published cross-asset research compares return, price-versus-moving-average, moving-average crossover, gain-to-pain, MACD, breakout, and other trend definitions. JOVADO uses this as evidence that robust professional systems compare multiple horizon definitions rather than treating one indicator as truth: <https://www.cmegroup.com/content/dam/cmegroup/education/files/jpm-momentum-strategies-2015-04-15-1681565.pdf>
 
 These references support the selected evidence families, not profitability and not the JOVADO weights below.
+
+## Trend-health extension (v1.2)
+
+### Trader question
+
+After direction and strength are known, is the confirmed trend healthy, undergoing a normal
+pullback, losing internal strength, unusually extended, exhausted, or already at reversal risk?
+
+### Additional references checked on 9 September 2026
+
+- TradingView's official ADX guide documents that ADX measures trend strength rather than
+  direction and that +DI/-DI supply direction. It also documents Wilder's 20/25 reference zones:
+  <https://www.tradingview.com/support/solutions/43000589099-average-directional-index-adx/>
+- TradingView's official DMI guide explicitly says that a strengthening ADX strengthens a
+  directional signal, but also warns that thresholds require instrument-specific historical
+  analysis: <https://www.tradingview.com/support/solutions/43000502250-directional-movement-dmi/>
+- Fidelity's DMI documentation gives the Wilder calculation and describes low/falling ADX as a
+  trendless condition: <https://www.fidelity.com/learning-center/trading-investing/technical-analysis/technical-indicator-guide/DMI>
+- CME's moving-average guide documents price-versus-average and fast/slow average relationships as
+  widely used trend context: <https://www.cmegroup.com/education/courses/technical-analysis/understanding-moving-averages>
+
+These sources do **not** define a universal trend-health classifier. The deterministic health
+rules below are versioned JOVADO hypotheses that must be walk-forward validated on Indian equities.
+
+### Exact inputs and trajectory metrics
+
+The health assessment uses the same confirmed candles and Wilder/EMA series as the direction
+engine. It never reads the developing candle. Over the configured five-bar trajectory window it
+adds:
+
+1. `ADX change = ADX(now) - ADX(5 bars ago)`; ADX change never supplies direction.
+2. Direction-aligned DI spread: for bullish trend `+DI - -DI`, for bearish trend `-DI - +DI`.
+3. `DI spread change = aligned spread(now) - aligned spread(5 bars ago)`.
+4. Direction-aligned EMA separation in ATR: bullish `(EMA20 - EMA50) / ATR`, bearish the inverse.
+5. EMA separation change against its five-bar-old, then-current-ATR-normalized value.
+6. Direction-aligned 20-bar momentum in ATR and its five-bar change.
+7. Direction-aligned distance from EMA20 in ATR. This detects extension; it is not a top/bottom call.
+
+All five-bar comparisons require their own fully warmed-up historical value. When unavailable,
+the metric stays null and the limitation is explicit rather than substituted with zero.
+
+### Health score and deterministic labels
+
+The 0–100 health score combines only current trend continuity: ADX level (25%), direction-aligned
+DI spread (25%), direction-aligned EMA20/EMA50 separation (20%), direction-aligned EMA20 slope
+(15%), and direction-aligned 20-bar momentum (15%). Available weights are renormalized; the score
+is descriptive and is not probability or expected return.
+
+- `health=null`: timeframe itself is not ready, so no health claim is produced.
+- `NO_TREND`: direction state is sideways, or ADX strength is explicitly no-trend (including an
+  unusually directional-looking transition whose ADX still remains below the no-trend boundary).
+- `DEVELOPING`: provisional direction, or transitional direction with developing ADX strength; it
+  cannot be promoted to healthy.
+- `REVERSAL_RISK`: the existing phase crossed beyond EMA50 against an established direction, or
+  both the aligned EMA structure and aligned DI spread have failed.
+- `EXHAUSTED`: price is at least 2.5 ATR beyond EMA20 in the trend direction and at least two of
+  ADX, aligned DI spread, and aligned momentum have materially deteriorated.
+- `EXTENDED`: price is at least 2.5 ATR beyond EMA20 but exhaustion evidence is incomplete.
+- `WEAKENING`: at least two of ADX (down 2), aligned DI spread (down 3), aligned EMA separation
+  (down 0.15 ATR), and aligned momentum (down 0.75 ATR) have deteriorated while reversal criteria
+  have not yet been met.
+- `HEALTHY_PULLBACK`: price is in the existing EMA20-to-EMA50 pullback zone while the EMA20/EMA50
+  stack, EMA50 slope, and DMI direction remain aligned. Normal pullbacks naturally decelerate, so
+  trajectory warnings remain visible but do not by themselves relabel intact structure as weak.
+- `HEALTHY`: established trend with health score at least 60 and fewer than two deterioration
+  warnings.
+- `MIXED`: an established direction exists, but it is neither healthy nor sufficiently degraded
+  for a stronger warning.
+
+The constants 2.5 ATR, 2 ADX points, 3 DI points, 0.15 ATR EMA separation, 0.75 ATR momentum change,
+and score 60 are JOVADO v1.2 hypotheses—not standard market thresholds.
+
+### Prohibited interpretations and promotion criteria
+
+- `EXTENDED` is not automatically a short signal; strong trends can remain extended.
+- Falling ADX alone is not reversal evidence and never changes bullish direction to bearish.
+- `HEALTHY_PULLBACK` is not an entry. Support, liquidity sweep, reclaim candle, volume, invalidation,
+  and risk modules must still approve the user's pullback workflow.
+- `EXHAUSTED` is not a confirmed top/bottom. Swing structure and liquidity engines must establish
+  those later.
+- v1.2 requires synthetic state tests, frozen-symbol review, out-of-sample walk-forward checks, and
+  shadow-mode comparison before it contributes to Telegram or trade authorization.
 
 ## Exact input and candle policy
 

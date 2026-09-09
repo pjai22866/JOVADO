@@ -25,6 +25,7 @@ from app.domains.research_v2.trend import (
     HistoryTier,
     TrendBias,
     TrendContext,
+    TrendHealthState,
     TrendPhase,
     TrendState,
     TrendStrength,
@@ -147,6 +148,61 @@ def test_clean_rise_is_established_bullish_with_wilder_direction() -> None:
     assert result.metrics.plus_di14 > result.metrics.minus_di14
     assert result.metrics.adx14 == Decimal("100.0000")
     assert result.metrics.ema200 is not None
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.EXTENDED
+    assert not result.health.trade_authorization
+
+
+def test_gentle_established_rise_is_healthy_not_extended() -> None:
+    result = analyze_timeframe_trend(
+        _frame(MarketTimeframe.DAILY, [100.0 + (index * 0.2) for index in range(120)])
+    )
+
+    assert result.state == TrendState.BULLISH
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.HEALTHY
+    assert result.health.score >= 60
+    assert result.health.metrics.extension_from_ema20_atr < Decimal("2.5")
+
+
+def test_intact_ema_zone_pullback_is_not_mislabelled_as_broken_trend() -> None:
+    closes = [100.0 + (index * 0.3) for index in range(60)] + [114.7]
+
+    result = analyze_timeframe_trend(_frame(MarketTimeframe.DAILY, closes))
+
+    assert result.state == TrendState.BULLISH
+    assert result.phase == TrendPhase.PULLBACK
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.HEALTHY_PULLBACK
+    assert result.health.deterioration_signals
+    assert result.metrics is not None
+    assert result.metrics.ema50 < result.metrics.close < result.metrics.ema20
+
+
+def test_established_direction_with_multiple_contracting_trajectories_is_weakening() -> None:
+    closes = [100.0 + (index * 0.4) for index in range(100)] + [
+        140.0 + ((index % 2) * 0.1) for index in range(10)
+    ]
+
+    result = analyze_timeframe_trend(_frame(MarketTimeframe.DAILY, closes))
+
+    assert result.state == TrendState.BULLISH
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.WEAKENING
+    assert len(result.health.deterioration_signals) >= 2
+
+
+def test_extended_trend_with_multiple_deteriorations_is_exhausted_not_a_top_call() -> None:
+    closes = [100.0 + index for index in range(60)] + [158.4]
+
+    result = analyze_timeframe_trend(_frame(MarketTimeframe.DAILY, closes))
+
+    assert result.state == TrendState.BULLISH
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.EXHAUSTED
+    assert result.health.metrics.extension_from_ema20_atr >= Decimal("2.5")
+    assert len(result.health.deterioration_signals) >= 2
+    assert not result.health.trade_authorization
 
 
 def test_clean_decline_is_established_bearish() -> None:
@@ -160,6 +216,10 @@ def test_clean_decline_is_established_bearish() -> None:
     assert result.direction_score <= -90
     assert result.metrics is not None
     assert result.metrics.minus_di14 > result.metrics.plus_di14
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.EXTENDED
+    assert result.health.metrics.aligned_di_spread > 0
+    assert result.health.metrics.aligned_momentum_atr > 0
 
 
 def test_choppy_range_is_not_forced_into_directional_trend() -> None:
@@ -170,6 +230,9 @@ def test_choppy_range_is_not_forced_into_directional_trend() -> None:
     assert result.state == TrendState.SIDEWAYS
     assert result.phase == TrendPhase.CONSOLIDATION
     assert result.strength == TrendStrength.NO_TREND
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.NO_TREND
+    assert result.health.score == 0
 
 
 def test_perfectly_flat_history_handles_zero_atr_as_sideways() -> None:
@@ -215,6 +278,8 @@ def test_early_history_uses_available_evidence_without_claiming_established_tren
     assert result.metrics.ema50_slope_atr is None
     assert result.metrics.above_ema20_ratio is None
     assert "ema50_unavailable_not_scored" in result.quality_flags
+    assert result.health is not None
+    assert result.health.state == TrendHealthState.DEVELOPING
 
 
 def test_too_short_history_is_explicitly_insufficient_not_neutral() -> None:
@@ -227,6 +292,7 @@ def test_too_short_history_is_explicitly_insufficient_not_neutral() -> None:
     assert result.history_tier == HistoryTier.INSUFFICIENT
     assert result.reason == "requires at least 28 confirmed candles; received 27"
     assert result.metrics is None
+    assert result.health is None
 
 
 def test_source_stale_state_is_preserved_instead_of_becoming_neutral() -> None:
@@ -257,6 +323,7 @@ def test_developing_candle_reports_pressure_without_rewriting_confirmed_state() 
     assert confirmed_result.state == TrendState.BULLISH
     assert live_result.state == confirmed_result.state
     assert live_result.direction_score == confirmed_result.direction_score
+    assert live_result.health == confirmed_result.health
     assert live_result.developing_pulse is not None
     assert live_result.developing_pulse.pressure == DevelopingPressure.DOWN
     assert not live_result.developing_pulse.decision_eligible
@@ -334,7 +401,11 @@ def test_trend_api_accepts_only_a_valid_canonical_snapshot() -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-trend-1.1.0"
+    assert payload["engine_version"] == "jovado-trend-1.2.0"
+    assert payload["timeframes"][0]["health"]["state"] in {
+        "HEALTHY",
+        "EXTENDED",
+    }
     assert payload["multi_timeframe"]["bias"] == "BULLISH"
     assert [item["timeframe"] for item in payload["timeframes"]] == [
         "M",

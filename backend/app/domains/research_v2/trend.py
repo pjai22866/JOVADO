@@ -48,6 +48,18 @@ class TrendStrength(StrEnum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
+class TrendHealthState(StrEnum):
+    HEALTHY = "HEALTHY"
+    HEALTHY_PULLBACK = "HEALTHY_PULLBACK"
+    EXTENDED = "EXTENDED"
+    WEAKENING = "WEAKENING"
+    EXHAUSTED = "EXHAUSTED"
+    REVERSAL_RISK = "REVERSAL_RISK"
+    DEVELOPING = "DEVELOPING"
+    NO_TREND = "NO_TREND"
+    MIXED = "MIXED"
+
+
 class HistoryTier(StrEnum):
     INSUFFICIENT = "INSUFFICIENT"
     EARLY = "EARLY"
@@ -119,6 +131,12 @@ class TrendConfig(ContractModel):
     momentum_full_score_atr: Decimal = Field(default=Decimal("3.00"), gt=0)
     dmi_full_score_spread: Decimal = Field(default=Decimal("20.00"), gt=0)
     developing_pressure_atr: Decimal = Field(default=Decimal("0.25"), gt=0)
+    health_score_at: int = Field(default=60, ge=1, le=100)
+    extension_atr: Decimal = Field(default=Decimal("2.50"), gt=0)
+    adx_deterioration: Decimal = Field(default=Decimal("2.00"), gt=0)
+    di_spread_deterioration: Decimal = Field(default=Decimal("3.00"), gt=0)
+    ema_separation_deterioration_atr: Decimal = Field(default=Decimal("0.15"), gt=0)
+    momentum_deterioration_atr: Decimal = Field(default=Decimal("0.75"), gt=0)
 
     @model_validator(mode="after")
     def validate_config(self) -> TrendConfig:
@@ -176,6 +194,27 @@ class TrendEvidence(ContractModel):
     summary: str = Field(min_length=1, max_length=256)
 
 
+class TrendHealthMetrics(ContractModel):
+    adx_change: Decimal | None = None
+    aligned_di_spread: Decimal
+    aligned_di_spread_change: Decimal | None = None
+    aligned_ema_separation_atr: Decimal | None = None
+    aligned_ema_separation_change_atr: Decimal | None = None
+    aligned_momentum_atr: Decimal
+    aligned_momentum_change_atr: Decimal | None = None
+    extension_from_ema20_atr: Decimal
+
+
+class TrendHealthAssessment(ContractModel):
+    state: TrendHealthState
+    score: int = Field(ge=0, le=100)
+    trajectory_bars: int = Field(ge=1)
+    metrics: TrendHealthMetrics
+    deterioration_signals: tuple[str, ...] = ()
+    summary: str = Field(min_length=1, max_length=512)
+    trade_authorization: Literal[False] = False
+
+
 class DevelopingTrendPulse(ContractModel):
     observed_at: datetime
     completion_ratio: CompletionRatio | None = None
@@ -203,6 +242,7 @@ class TimeframeTrendAssessment(ContractModel):
     confidence_score: int = Field(ge=0, le=100)
     metrics: TrendMetrics | None = None
     evidence: tuple[TrendEvidence, ...] = ()
+    health: TrendHealthAssessment | None = None
     developing_pulse: DevelopingTrendPulse | None = None
     quality_flags: tuple[str, ...] = ()
     reason: str | None = None
@@ -210,8 +250,15 @@ class TimeframeTrendAssessment(ContractModel):
     @model_validator(mode="after")
     def validate_assessment(self) -> TimeframeTrendAssessment:
         if self.status == DataStatus.READY:
-            if self.metrics is None or self.confirmed_through is None or not self.evidence:
-                raise ValueError("READY trend assessment requires metrics, evidence, and confirmed_through")
+            if (
+                self.metrics is None
+                or self.health is None
+                or self.confirmed_through is None
+                or not self.evidence
+            ):
+                raise ValueError(
+                    "READY trend assessment requires metrics, health, evidence, and confirmed_through"
+                )
             if self.state == TrendState.INSUFFICIENT_DATA:
                 raise ValueError("READY trend assessment cannot be INSUFFICIENT_DATA")
             if self.reason is not None:
@@ -223,8 +270,10 @@ class TimeframeTrendAssessment(ContractModel):
         else:
             if self.state != TrendState.INSUFFICIENT_DATA:
                 raise ValueError("non-READY assessment must be INSUFFICIENT_DATA")
-            if self.metrics is not None or self.evidence:
-                raise ValueError("non-READY assessment cannot expose computed trend evidence")
+            if self.metrics is not None or self.health is not None or self.evidence:
+                raise ValueError(
+                    "non-READY assessment cannot expose computed trend evidence or health"
+                )
             if self.reason is None:
                 raise ValueError("non-READY assessment requires a reason")
             if self.history_tier != HistoryTier.INSUFFICIENT:
@@ -457,6 +506,200 @@ def _classify_phase(
     if state == TrendState.TRANSITION and abs(score) >= 35:
         return TrendPhase.EMERGING
     return TrendPhase.UNDETERMINED
+
+
+def _trend_sign(state: TrendState) -> int:
+    if state in {TrendState.BULLISH, TrendState.PROVISIONAL_BULLISH}:
+        return 1
+    if state in {TrendState.BEARISH, TrendState.PROVISIONAL_BEARISH}:
+        return -1
+    return 0
+
+
+def _positive_health_component(value: float, full_score_at: float, weight: int) -> float:
+    return max(0.0, min(1.0, value / full_score_at)) * weight
+
+
+def _trend_health(
+    *,
+    state: TrendState,
+    phase: TrendPhase,
+    strength: TrendStrength,
+    adx: float,
+    plus_di: float,
+    minus_di: float,
+    ema20_slope_atr: float,
+    ema50_slope_atr: float | None,
+    ema50: float | None,
+    ema20: float,
+    close: float,
+    atr: float,
+    momentum_atr: float,
+    prior_adx: float | None,
+    prior_plus_di: float | None,
+    prior_minus_di: float | None,
+    prior_ema20: float | None,
+    prior_ema50: float | None,
+    prior_atr: float | None,
+    prior_momentum_atr: float | None,
+    config: TrendConfig,
+) -> TrendHealthAssessment:
+    sign = _trend_sign(state)
+    aligned_di_spread = sign * (plus_di - minus_di)
+    aligned_ema_separation = (
+        None if ema50 is None or atr == 0 else sign * (ema20 - ema50) / atr
+    )
+    aligned_momentum = sign * momentum_atr
+    extension = 0.0 if atr == 0 else sign * (close - ema20) / atr
+
+    adx_change = None if prior_adx is None else adx - prior_adx
+    aligned_di_change = (
+        None
+        if prior_plus_di is None or prior_minus_di is None
+        else aligned_di_spread - (sign * (prior_plus_di - prior_minus_di))
+    )
+    prior_ema_separation = (
+        None
+        if prior_ema20 is None
+        or prior_ema50 is None
+        or prior_atr is None
+        or prior_atr == 0
+        else sign * (prior_ema20 - prior_ema50) / prior_atr
+    )
+    aligned_ema_change = (
+        None
+        if aligned_ema_separation is None or prior_ema_separation is None
+        else aligned_ema_separation - prior_ema_separation
+    )
+    aligned_momentum_change = (
+        None
+        if prior_momentum_atr is None
+        else aligned_momentum - (sign * prior_momentum_atr)
+    )
+
+    health_components = [
+        (_positive_health_component(adx - 15.0, 20.0, 25), 25),
+        (_positive_health_component(aligned_di_spread, 20.0, 25), 25),
+        (
+            _positive_health_component(sign * ema20_slope_atr, 0.5, 15),
+            15,
+        ),
+        (_positive_health_component(aligned_momentum, 3.0, 15), 15),
+    ]
+    if aligned_ema_separation is not None:
+        health_components.append(
+            (_positive_health_component(aligned_ema_separation, 1.0, 20), 20)
+        )
+    available_weight = sum(weight for _, weight in health_components)
+    health_score = int(
+        Decimal(
+            str((sum(value for value, _ in health_components) / available_weight) * 100)
+        ).quantize(
+            Decimal("1"),
+            rounding=ROUND_HALF_UP,
+        )
+    )
+    if sign == 0:
+        health_score = 0
+
+    deterioration: list[str] = []
+    if adx_change is not None and adx_change <= -float(config.adx_deterioration):
+        deterioration.append("adx_falling")
+    if (
+        aligned_di_change is not None
+        and aligned_di_change <= -float(config.di_spread_deterioration)
+    ):
+        deterioration.append("directional_spread_narrowing")
+    if (
+        aligned_ema_change is not None
+        and aligned_ema_change <= -float(config.ema_separation_deterioration_atr)
+    ):
+        deterioration.append("ema_separation_contracting")
+    if (
+        aligned_momentum_change is not None
+        and aligned_momentum_change <= -float(config.momentum_deterioration_atr)
+    ):
+        deterioration.append("momentum_decelerating")
+
+    if (
+        state in {TrendState.SIDEWAYS, TrendState.INSUFFICIENT_DATA}
+        or strength == TrendStrength.NO_TREND
+    ):
+        health_state = TrendHealthState.NO_TREND
+        summary = "Confirmed evidence does not support a directional trend."
+    elif state in {
+        TrendState.PROVISIONAL_BULLISH,
+        TrendState.PROVISIONAL_BEARISH,
+        TrendState.TRANSITION,
+    } or strength == TrendStrength.DEVELOPING:
+        health_state = TrendHealthState.DEVELOPING
+        summary = "Directional evidence is still developing and cannot be labelled healthy yet."
+    elif phase == TrendPhase.REVERSAL_RISK or (
+        aligned_ema_separation is not None
+        and aligned_ema_separation <= 0
+        and aligned_di_spread <= 0
+    ):
+        health_state = TrendHealthState.REVERSAL_RISK
+        summary = "Confirmed trend structure has failed its EMA50 or directional-alignment test."
+    elif extension >= float(config.extension_atr) and len(deterioration) >= 2:
+        health_state = TrendHealthState.EXHAUSTED
+        summary = (
+            "Trend is unusually extended while multiple internal-strength measures deteriorate."
+        )
+    elif extension >= float(config.extension_atr):
+        health_state = TrendHealthState.EXTENDED
+        summary = (
+            "Trend is unusually extended from EMA20; this is not by itself a reversal signal."
+        )
+    elif (
+        phase == TrendPhase.PULLBACK
+        and (aligned_ema_separation is None or aligned_ema_separation > 0)
+        and aligned_di_spread > 0
+        and (ema50_slope_atr is None or sign * ema50_slope_atr >= 0)
+    ):
+        health_state = TrendHealthState.HEALTHY_PULLBACK
+        summary = "Pullback remains inside the established EMA and DMI trend structure."
+    elif len(deterioration) >= 2:
+        health_state = TrendHealthState.WEAKENING
+        summary = (
+            "Trend direction remains established, but multiple strength trajectories are weakening."
+        )
+    elif health_score >= config.health_score_at:
+        health_state = TrendHealthState.HEALTHY
+        summary = "Direction, strength, EMA structure, and momentum remain broadly aligned."
+    else:
+        health_state = TrendHealthState.MIXED
+        summary = "Trend is established, but current health evidence is mixed."
+
+    return TrendHealthAssessment(
+        state=health_state,
+        score=health_score,
+        trajectory_bars=config.slope_lookback,
+        metrics=TrendHealthMetrics(
+            adx_change=_rounded(adx_change) if adx_change is not None else None,
+            aligned_di_spread=_rounded(aligned_di_spread),
+            aligned_di_spread_change=(
+                _rounded(aligned_di_change) if aligned_di_change is not None else None
+            ),
+            aligned_ema_separation_atr=(
+                _rounded(aligned_ema_separation)
+                if aligned_ema_separation is not None
+                else None
+            ),
+            aligned_ema_separation_change_atr=(
+                _rounded(aligned_ema_change) if aligned_ema_change is not None else None
+            ),
+            aligned_momentum_atr=_rounded(aligned_momentum),
+            aligned_momentum_change_atr=(
+                _rounded(aligned_momentum_change)
+                if aligned_momentum_change is not None
+                else None
+            ),
+            extension_from_ema20_atr=_rounded(extension),
+        ),
+        deterioration_signals=tuple(deterioration),
+        summary=summary,
+    )
 
 
 def _developing_pulse(
@@ -702,6 +945,55 @@ def analyze_timeframe_trend(
             _rounded(above_ratio, "0.000001") if above_ratio is not None else None
         ),
     )
+    phase = _classify_phase(state, direction_score, close, ema20, ema50)
+    trajectory_ready = len(candles) >= config.minimum_history + config.slope_lookback
+    if trajectory_ready:
+        prior_adx, prior_plus_di, prior_minus_di = _latest_dmi(
+            candles[: -config.slope_lookback], config.adx_period
+        )
+        prior_index = len(closes) - 1 - config.slope_lookback
+        prior_atr_value = atr_series[prior_index]
+        prior_momentum_value = (
+            None
+            if prior_atr_value is None
+            else 0.0
+            if prior_atr_value == 0
+            else (
+                closes[prior_index]
+                - closes[prior_index - config.momentum_lookback]
+            )
+            / prior_atr_value
+        )
+    else:
+        prior_adx = prior_plus_di = prior_minus_di = None
+        prior_atr_value = prior_momentum_value = None
+    health = _trend_health(
+        state=state,
+        phase=phase,
+        strength=_classify_strength(adx, config),
+        adx=adx,
+        plus_di=plus_di,
+        minus_di=minus_di,
+        ema20_slope_atr=ema20_slope_atr,
+        ema50_slope_atr=ema50_slope_atr,
+        ema50=ema50,
+        ema20=ema20,
+        close=close,
+        atr=atr,
+        momentum_atr=momentum_atr,
+        prior_adx=prior_adx,
+        prior_plus_di=prior_plus_di,
+        prior_minus_di=prior_minus_di,
+        prior_ema20=(
+            ema20_series[-1 - config.slope_lookback] if trajectory_ready else None
+        ),
+        prior_ema50=(
+            ema50_series[-1 - config.slope_lookback] if trajectory_ready else None
+        ),
+        prior_atr=prior_atr_value,
+        prior_momentum_atr=prior_momentum_value,
+        config=config,
+    )
     if ema200_series[-1] is None:
         quality_flags.append("ema200_unavailable_not_scored")
     else:
@@ -721,12 +1013,13 @@ def analyze_timeframe_trend(
         scored_evidence_weight=scored_weight,
         confirmed_through=frame.confirmed_through,
         state=state,
-        phase=_classify_phase(state, direction_score, close, ema20, ema50),
+        phase=phase,
         strength=_classify_strength(adx, config),
         direction_score=direction_score,
         confidence_score=confidence,
         metrics=metrics,
         evidence=evidence,
+        health=health,
         developing_pulse=_developing_pulse(
             frame,
             metrics=metrics,
