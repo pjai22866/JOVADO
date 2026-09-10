@@ -34,6 +34,11 @@ from app.domains.research_v2.market_regime import (
     MarketRegimeRequest,
     analyze_market_regime,
 )
+from app.domains.research_v2.fno_context import (
+    FnoContextReport,
+    FnoContextRequest,
+    analyze_fno_context,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -159,3 +164,12 @@ def analyze_canonical_market_regime(
         request.breadth,
         request.india_vix_snapshot,
     )
+
+
+@router.post("/fno-context", response_model=FnoContextReport)
+def analyze_canonical_fno_context(
+    request: FnoContextRequest,
+) -> FnoContextReport:
+    """Interpret explicit futures/options observations without issuing a trade call."""
+
+    return analyze_fno_context(request.snapshot, request.derivatives)
