@@ -49,6 +49,11 @@ from app.domains.research_v2.volatility_risk import (
     VolatilityRiskRequest,
     analyze_volatility_risk,
 )
+from app.domains.research_v2.corporate_events import (
+    CorporateEventReport,
+    CorporateEventRequest,
+    analyze_corporate_events,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -201,3 +206,16 @@ def analyze_canonical_volatility_risk(
     """Measure confirmed volatility and explicit scenario risk without approving a trade."""
 
     return analyze_volatility_risk(request.snapshot, request.scenarios)
+
+
+@router.post("/corporate-events", response_model=CorporateEventReport)
+def analyze_canonical_corporate_events(
+    request: CorporateEventRequest,
+) -> CorporateEventReport:
+    """Assess official exchange/regulator events without interpreting unofficial news."""
+
+    return analyze_corporate_events(
+        request.snapshot,
+        request.exchange_calendar,
+        request.corporate_events,
+    )
