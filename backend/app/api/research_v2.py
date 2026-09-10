@@ -29,6 +29,11 @@ from app.domains.research_v2.relative_strength import (
     RelativeStrengthRequest,
     analyze_relative_strength,
 )
+from app.domains.research_v2.market_regime import (
+    MarketRegimeReport,
+    MarketRegimeRequest,
+    analyze_market_regime,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -140,4 +145,17 @@ def analyze_canonical_relative_strength(
         request.snapshot,
         request.market_benchmark,
         request.sector_benchmark,
+    )
+
+
+@router.post("/market-regime", response_model=MarketRegimeReport)
+def analyze_canonical_market_regime(
+    request: MarketRegimeRequest,
+) -> MarketRegimeReport:
+    """Classify confirmed market trend, volatility, breadth, and top-down context."""
+
+    return analyze_market_regime(
+        request.market_snapshot,
+        request.breadth,
+        request.india_vix_snapshot,
     )
