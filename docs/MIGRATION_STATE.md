@@ -62,6 +62,16 @@ strong close activation, formation and structural invalidation, expiry, structur
 liquidity/Order Block/FVG evidence, but cannot authorize a trade. See
 [`CANDLE_FORMATION_CONFIRMATION_V1.md`](CANDLE_FORMATION_CONFIRMATION_V1.md).
 
+`jovado-delivery-volume-1.0.0` now adds clean-room participation context. It calculates current
+volume against a prior-only 20-bar baseline on every canonical timeframe, five-versus-fifteen volume
+trend, dry-up sequences, OBV, Accumulation/Distribution, CMF(21) and confirmed structure-linked flow
+divergence. An explicit NSE Daily delivery contract validates candle/date/quantity lineage, keeps
+missing delivery unavailable rather than zero-filled, and produces quantity-weighted rolling,
+Weekly and Monthly delivery context. Latest price/volume/delivery relationships are described as
+accumulation, distribution, absorption, turnover-without-delivery or neutral evidence without
+claiming participant identity, using a score, or authorizing a trade. See
+[`DELIVERY_VOLUME_ENGINE_V1.md`](DELIVERY_VOLUME_ENGINE_V1.md).
+
 ## Provenance
 
 - Source: `/Users/jaimin/Downloads/quantora-main-2`
@@ -109,7 +119,7 @@ No live `.env`, `.env.local`, private key/certificate, token/cache database, SQL
 
 The included database password is a local development placeholder. Upstox API key/secret values are empty in the example file. Inherited source code contains field names such as `access_token` and `client_secret`, but no assigned credential was copied.
 
-The current milestone passes all 215 backend tests, frontend ESLint, TypeScript checking, and the Next.js production build using its webpack compiler. The build includes `/chart-intelligence`. Two dependency deprecation warnings from FastAPI/Starlette's test client remain; no JOVADO test failed. The complete isolated Docker stack (Next.js on 3010, FastAPI on 8020 and PostgreSQL on 5440) builds and runs successfully. The live production page, Upstox token badge, symbol fallback, candlestick chart, criteria matrix, native professional level map, RSI 60/40 pane, volume and persistent Rectangle/Fibonacci flow were verified in the in-app browser. The responsive view was checked at 390×844 with no horizontal overflow. Screenshots are stored under `docs/evidence/`.
+The current milestone passes all 228 backend tests, frontend ESLint, TypeScript checking, and the Next.js production build using its webpack compiler. The build includes `/chart-intelligence`. Two dependency deprecation warnings from FastAPI/Starlette's test client remain; no JOVADO test failed. The complete isolated Docker stack (Next.js on 3010, FastAPI on 8020 and PostgreSQL on 5440) builds and runs successfully. The live production page, Upstox token badge, symbol fallback, candlestick chart, criteria matrix, native professional level map, RSI 60/40 pane, volume and persistent Rectangle/Fibonacci flow were verified in the in-app browser. The responsive view was checked at 390×844 with no horizontal overflow. Screenshots are stored under `docs/evidence/`.
 
 The credentialed read-only provider checks passed for RELIANCE M/W/D/1H/15m. The first check exposed and fixed the truncated final NSE hourly candle close (15:15 open, 15:30 close). The five-timeframe run then produced a complete deterministic foundation report with a non-actionable `WAIT` result. Redacted validation evidence is in [`UPSTOX_VALIDATION_2026-09-04.md`](UPSTOX_VALIDATION_2026-09-04.md), and the market interpretation is in [`RELIANCE_ANALYSIS_2026-09-04.md`](RELIANCE_ANALYSIS_2026-09-04.md). No token, account value, database write, or order was recorded.
 

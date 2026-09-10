@@ -19,6 +19,11 @@ from app.domains.research_v2.candle_confirmation import (
     CandleConfirmationReport,
     analyze_candle_confirmation,
 )
+from app.domains.research_v2.delivery_volume import (
+    DeliveryVolumeReport,
+    DeliveryVolumeRequest,
+    analyze_delivery_volume,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -109,3 +114,12 @@ def analyze_canonical_candle_confirmation(
     """Qualify candle formations against clean-room market context."""
 
     return analyze_candle_confirmation(snapshot)
+
+
+@router.post("/delivery-volume", response_model=DeliveryVolumeReport)
+def analyze_canonical_delivery_volume(
+    request: DeliveryVolumeRequest,
+) -> DeliveryVolumeReport:
+    """Analyze confirmed volume and explicitly supplied NSE delivery evidence."""
+
+    return analyze_delivery_volume(request.snapshot, request.delivery)
