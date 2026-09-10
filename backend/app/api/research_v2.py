@@ -5,6 +5,7 @@ from app.domains.research_v2.market_structure import (
     MarketStructureReport,
     analyze_market_structure,
 )
+from app.domains.research_v2.liquidity import LiquidityReport, analyze_liquidity
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -56,3 +57,10 @@ def analyze_canonical_support_resistance(
     """Build auditable multi-timeframe zones from confirmed structure."""
 
     return analyze_support_resistance(snapshot)
+
+
+@router.post("/liquidity", response_model=LiquidityReport)
+def analyze_canonical_liquidity(snapshot: CanonicalMarketSnapshot) -> LiquidityReport:
+    """Detect confirmed sweep/reclaim lifecycles without issuing a trade signal."""
+
+    return analyze_liquidity(snapshot)
