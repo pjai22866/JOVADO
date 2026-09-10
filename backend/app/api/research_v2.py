@@ -44,6 +44,11 @@ from app.domains.research_v2.seasonality import (
     SeasonalityRequest,
     analyze_seasonality,
 )
+from app.domains.research_v2.volatility_risk import (
+    VolatilityRiskReport,
+    VolatilityRiskRequest,
+    analyze_volatility_risk,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -187,3 +192,12 @@ def analyze_canonical_seasonality(
     """Summarize explicit confirmed monthly-return history without a trade call."""
 
     return analyze_seasonality(request.snapshot, request.history)
+
+
+@router.post("/volatility-risk", response_model=VolatilityRiskReport)
+def analyze_canonical_volatility_risk(
+    request: VolatilityRiskRequest,
+) -> VolatilityRiskReport:
+    """Measure confirmed volatility and explicit scenario risk without approving a trade."""
+
+    return analyze_volatility_risk(request.snapshot, request.scenarios)
