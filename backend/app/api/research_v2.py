@@ -5,7 +5,12 @@ from app.domains.research_v2.market_structure import (
     MarketStructureReport,
     analyze_market_structure,
 )
+from app.domains.research_v2.fair_value_gaps import (
+    FairValueGapReport,
+    analyze_fair_value_gaps,
+)
 from app.domains.research_v2.liquidity import LiquidityReport, analyze_liquidity
+from app.domains.research_v2.order_blocks import OrderBlockReport, analyze_order_blocks
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -64,3 +69,17 @@ def analyze_canonical_liquidity(snapshot: CanonicalMarketSnapshot) -> LiquidityR
     """Detect confirmed sweep/reclaim lifecycles without issuing a trade signal."""
 
     return analyze_liquidity(snapshot)
+
+
+@router.post("/fair-value-gaps", response_model=FairValueGapReport)
+def analyze_canonical_fair_value_gaps(snapshot: CanonicalMarketSnapshot) -> FairValueGapReport:
+    """Detect confirmed three-candle imbalance lifecycles independently per timeframe."""
+
+    return analyze_fair_value_gaps(snapshot)
+
+
+@router.post("/order-blocks", response_model=OrderBlockReport)
+def analyze_canonical_order_blocks(snapshot: CanonicalMarketSnapshot) -> OrderBlockReport:
+    """Link confirmed structure breaks to auditable origin zones and retest evidence."""
+
+    return analyze_order_blocks(snapshot)

@@ -40,6 +40,19 @@ from app.domains.research_v2.liquidity import (
     LiquidityReport,
     analyze_liquidity,
 )
+from app.domains.research_v2.fair_value_gaps import (
+    DEFAULT_FAIR_VALUE_GAP_CONFIG,
+    FairValueGapConfig,
+    FairValueGapReport,
+    analyze_fair_value_gaps,
+    analyze_timeframe_fair_value_gaps,
+)
+from app.domains.research_v2.order_blocks import (
+    DEFAULT_ORDER_BLOCK_CONFIG,
+    OrderBlockConfig,
+    OrderBlockReport,
+    analyze_order_blocks,
+)
 from app.domains.research_v2.market_structure import (
     DEFAULT_MARKET_STRUCTURE_CONFIG,
     MarketStructureConfig,
@@ -109,6 +122,15 @@ __all__ = [
     "LiquidityConfig",
     "LiquidityReport",
     "analyze_liquidity",
+    "DEFAULT_FAIR_VALUE_GAP_CONFIG",
+    "FairValueGapConfig",
+    "FairValueGapReport",
+    "analyze_fair_value_gaps",
+    "analyze_timeframe_fair_value_gaps",
+    "DEFAULT_ORDER_BLOCK_CONFIG",
+    "OrderBlockConfig",
+    "OrderBlockReport",
+    "analyze_order_blocks",
     "NseCalendarManifest",
     "build_nse_capital_market_calendar",
     "nse_capital_market_manifest",
