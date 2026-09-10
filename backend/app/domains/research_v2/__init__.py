@@ -53,6 +53,20 @@ from app.domains.research_v2.order_blocks import (
     OrderBlockReport,
     analyze_order_blocks,
 )
+from app.domains.research_v2.candle_formations import (
+    DEFAULT_CANDLE_FORMATION_CONFIG,
+    CandleFormationConfig,
+    CandleFormationReport,
+    analyze_candle_formations,
+    analyze_timeframe_candle_formations,
+)
+from app.domains.research_v2.candle_confirmation import (
+    DEFAULT_CANDLE_CONFIRMATION_CONFIG,
+    CandleConfirmationConfig,
+    CandleConfirmationReport,
+    analyze_candle_confirmation,
+    detect_rsi_divergences,
+)
 from app.domains.research_v2.market_structure import (
     DEFAULT_MARKET_STRUCTURE_CONFIG,
     MarketStructureConfig,
@@ -131,6 +145,16 @@ __all__ = [
     "OrderBlockConfig",
     "OrderBlockReport",
     "analyze_order_blocks",
+    "DEFAULT_CANDLE_FORMATION_CONFIG",
+    "CandleFormationConfig",
+    "CandleFormationReport",
+    "analyze_candle_formations",
+    "analyze_timeframe_candle_formations",
+    "DEFAULT_CANDLE_CONFIRMATION_CONFIG",
+    "CandleConfirmationConfig",
+    "CandleConfirmationReport",
+    "analyze_candle_confirmation",
+    "detect_rsi_divergences",
     "NseCalendarManifest",
     "build_nse_capital_market_calendar",
     "nse_capital_market_manifest",

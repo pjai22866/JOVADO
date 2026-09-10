@@ -488,7 +488,8 @@ backend/app/domains/research_v2/
 │   ├── order_blocks.py          # creation, retest, mitigation, invalidation
 │   ├── imbalance.py             # FVG/imbalance lifecycle
 │   ├── liquidity.py             # pools, sweeps, reclaim/acceptance
-│   └── candlesticks.py          # closed-candle pattern facts + location
+│   ├── candle_formations.py     # raw closed-candle anatomy and pattern facts
+│   └── candle_confirmation.py   # context, activation, invalidation and expiry
 │
 ├── context/
 │   ├── delivery.py              # new interpretation over raw delivery series

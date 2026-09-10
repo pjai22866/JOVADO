@@ -11,6 +11,14 @@ from app.domains.research_v2.fair_value_gaps import (
 )
 from app.domains.research_v2.liquidity import LiquidityReport, analyze_liquidity
 from app.domains.research_v2.order_blocks import OrderBlockReport, analyze_order_blocks
+from app.domains.research_v2.candle_formations import (
+    CandleFormationReport,
+    analyze_candle_formations,
+)
+from app.domains.research_v2.candle_confirmation import (
+    CandleConfirmationReport,
+    analyze_candle_confirmation,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -83,3 +91,21 @@ def analyze_canonical_order_blocks(snapshot: CanonicalMarketSnapshot) -> OrderBl
     """Link confirmed structure breaks to auditable origin zones and retest evidence."""
 
     return analyze_order_blocks(snapshot)
+
+
+@router.post("/candle-formations", response_model=CandleFormationReport)
+def analyze_canonical_candle_formations(
+    snapshot: CanonicalMarketSnapshot,
+) -> CandleFormationReport:
+    """Detect raw confirmed-candle formations without issuing a trade signal."""
+
+    return analyze_candle_formations(snapshot)
+
+
+@router.post("/candle-confirmation", response_model=CandleConfirmationReport)
+def analyze_canonical_candle_confirmation(
+    snapshot: CanonicalMarketSnapshot,
+) -> CandleConfirmationReport:
+    """Qualify candle formations against clean-room market context."""
+
+    return analyze_candle_confirmation(snapshot)
