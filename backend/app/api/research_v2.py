@@ -5,6 +5,10 @@ from app.domains.research_v2.market_structure import (
     MarketStructureReport,
     analyze_market_structure,
 )
+from app.domains.research_v2.support_resistance import (
+    SupportResistanceReport,
+    analyze_support_resistance,
+)
 from app.domains.research_v2.rsi_momentum import (
     RsiMomentumReport,
     analyze_rsi_momentum,
@@ -43,3 +47,12 @@ def analyze_canonical_market_structure(
     """Analyze confirmed internal/external structure independently per timeframe."""
 
     return analyze_market_structure(snapshot)
+
+
+@router.post("/support-resistance", response_model=SupportResistanceReport)
+def analyze_canonical_support_resistance(
+    snapshot: CanonicalMarketSnapshot,
+) -> SupportResistanceReport:
+    """Build auditable multi-timeframe zones from confirmed structure."""
+
+    return analyze_support_resistance(snapshot)

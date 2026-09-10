@@ -49,6 +49,12 @@ from app.domains.research_v2.rsi_momentum import (
     analyze_timeframe_rsi_momentum,
     classify_rsi_wave,
 )
+from app.domains.research_v2.support_resistance import (
+    DEFAULT_SUPPORT_RESISTANCE_CONFIG,
+    SupportResistanceConfig,
+    SupportResistanceReport,
+    analyze_support_resistance,
+)
 from app.domains.research_v2.trend import (
     BiasScope,
     DEFAULT_TREND_CONFIG,
@@ -107,6 +113,10 @@ __all__ = [
     "analyze_rsi_momentum",
     "analyze_timeframe_rsi_momentum",
     "classify_rsi_wave",
+    "DEFAULT_SUPPORT_RESISTANCE_CONFIG",
+    "SupportResistanceConfig",
+    "SupportResistanceReport",
+    "analyze_support_resistance",
     "DEFAULT_TREND_CONFIG",
     "BiasScope",
     "HistoryTier",
