@@ -39,6 +39,11 @@ from app.domains.research_v2.fno_context import (
     FnoContextRequest,
     analyze_fno_context,
 )
+from app.domains.research_v2.seasonality import (
+    SeasonalityReport,
+    SeasonalityRequest,
+    analyze_seasonality,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -173,3 +178,12 @@ def analyze_canonical_fno_context(
     """Interpret explicit futures/options observations without issuing a trade call."""
 
     return analyze_fno_context(request.snapshot, request.derivatives)
+
+
+@router.post("/seasonality", response_model=SeasonalityReport)
+def analyze_canonical_seasonality(
+    request: SeasonalityRequest,
+) -> SeasonalityReport:
+    """Summarize explicit confirmed monthly-return history without a trade call."""
+
+    return analyze_seasonality(request.snapshot, request.history)
