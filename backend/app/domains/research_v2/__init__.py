@@ -77,6 +77,16 @@ from app.domains.research_v2.delivery_volume import (
     analyze_delivery_volume,
     analyze_timeframe_volume,
 )
+from app.domains.research_v2.relative_strength import (
+    DEFAULT_RELATIVE_STRENGTH_CONFIG,
+    BenchmarkKind,
+    BenchmarkSnapshot,
+    RelativeStrengthConfig,
+    RelativeStrengthReport,
+    RelativeStrengthRequest,
+    analyze_relative_strength,
+    analyze_timeframe_relative_strength,
+)
 from app.domains.research_v2.market_structure import (
     DEFAULT_MARKET_STRUCTURE_CONFIG,
     MarketStructureConfig,
@@ -173,6 +183,14 @@ __all__ = [
     "DeliveryVolumeRequest",
     "analyze_delivery_volume",
     "analyze_timeframe_volume",
+    "DEFAULT_RELATIVE_STRENGTH_CONFIG",
+    "BenchmarkKind",
+    "BenchmarkSnapshot",
+    "RelativeStrengthConfig",
+    "RelativeStrengthReport",
+    "RelativeStrengthRequest",
+    "analyze_relative_strength",
+    "analyze_timeframe_relative_strength",
     "NseCalendarManifest",
     "build_nse_capital_market_calendar",
     "nse_capital_market_manifest",

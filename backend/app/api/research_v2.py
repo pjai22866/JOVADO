@@ -24,6 +24,11 @@ from app.domains.research_v2.delivery_volume import (
     DeliveryVolumeRequest,
     analyze_delivery_volume,
 )
+from app.domains.research_v2.relative_strength import (
+    RelativeStrengthReport,
+    RelativeStrengthRequest,
+    analyze_relative_strength,
+)
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
     analyze_support_resistance,
@@ -123,3 +128,16 @@ def analyze_canonical_delivery_volume(
     """Analyze confirmed volume and explicitly supplied NSE delivery evidence."""
 
     return analyze_delivery_volume(request.snapshot, request.delivery)
+
+
+@router.post("/relative-strength", response_model=RelativeStrengthReport)
+def analyze_canonical_relative_strength(
+    request: RelativeStrengthRequest,
+) -> RelativeStrengthReport:
+    """Compare confirmed stock performance with explicit market and sector benchmarks."""
+
+    return analyze_relative_strength(
+        request.snapshot,
+        request.market_benchmark,
+        request.sector_benchmark,
+    )
