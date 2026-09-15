@@ -185,6 +185,19 @@ from app.domains.research_v2.velocity import (
     analyze_timeframe_velocity,
     analyze_velocity,
 )
+from app.domains.research_v2.orchestrator import (
+    CanonicalResearchReport,
+    MarketSessionState,
+    ResearchOrchestrationRequest,
+    ResearchReports,
+    ResearchSectionName,
+    ResearchSectionSummary,
+    SectionCoverage,
+    TimeframeCoverage,
+    TradeSetupGate,
+    TradeSetupState,
+    build_canonical_research_report,
+)
 
 __all__ = [
     "AdjustmentMode",
@@ -197,6 +210,17 @@ __all__ = [
     "ProviderKind",
     "SnapshotStatus",
     "TimeframeSnapshot",
+    "CanonicalResearchReport",
+    "MarketSessionState",
+    "ResearchOrchestrationRequest",
+    "ResearchReports",
+    "ResearchSectionName",
+    "ResearchSectionSummary",
+    "SectionCoverage",
+    "TimeframeCoverage",
+    "TradeSetupGate",
+    "TradeSetupState",
+    "build_canonical_research_report",
     "ExchangeCalendar",
     "ExchangeSession",
     "PeriodWindow",

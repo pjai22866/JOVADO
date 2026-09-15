@@ -24,7 +24,7 @@ The Research page now follows the approved Quantora information hierarchy withou
 | Seasonality | stored price history + existing seasonality endpoints | Live and wired | Sample size and years must remain visible; seasonality alone is never an entry trigger. |
 | F&O | `india.fo_oi` / F&O endpoints | Live for eligible symbols | Most cash-market symbols legitimately return unavailable. |
 | Corporate actions | existing dividend/split, announcement, peer and news endpoints | Partly wired | External fetch failures return unavailable. Official-source policy and explicit source/as-of metadata remain required before news is treated as decision evidence. |
-| Technical summary | clean-room engine family exists at `/api/v1/research-v2/*` | Available but not orchestrated into Research | Phase 1 shows connection status only. Individual engine POST endpoints are not yet one canonical stock report. |
+| Technical summary | canonical `POST /api/v1/research-v2/report` plus the clean-room engine family | Backend orchestration complete; Research UI not yet wired | One deterministic response locks the shared as-of, timeframe coverage, engine versions and dependency lineage. |
 | Trade setup | no approved clean-room setup orchestrator yet | Locked / pending | No Buy/Sell, confidence score, entry, SL, target or R:R is copied from the legacy verdict. |
 | Watchlist / Alert / Compare | no completed account-backed workflow in this page | Visible but disabled | Disabled controls prevent a no-op from appearing functional. |
 | News | existing external endpoint exists | Not enabled in the Research shell | Requires official/authorized-source allowlist, freshness, deduplication and failure states. |
@@ -33,14 +33,18 @@ The Research page now follows the approved Quantora information hierarchy withou
 
 The backend already exposes deterministic, typed POST endpoints for trend, RSI/momentum, velocity, market structure, support/resistance, liquidity, fair-value gaps, order blocks, candle formations, candle confirmation, delivery/volume, relative strength, market regime, F&O context, seasonality, volatility/risk, and corporate events under `/api/v1/research-v2`.
 
-They are **available but unwired** to the Research page. Wiring them one by one directly into cards would recreate the inconsistency the canonical contract is meant to prevent. The next data phase should produce one versioned per-symbol snapshot with:
+They are **available but unwired** to the Research page. Wiring them one by one directly into cards would recreate the inconsistency the canonical contract is meant to prevent. The canonical backend report now provides:
 
 - one canonical as-of timestamp and market-session state;
 - normalized M/1W/1D/1H/15m coverage and insufficiency reasons;
 - engine version/provenance for every section;
 - confirmed-versus-developing candle separation;
-- a setup gate that consumes the engine outputs without inventing a score;
-- explicit `WAIT`/not-recommended reasons when required evidence is absent.
+- a locked setup gate that cannot authorize a trade;
+- explicit complete, partial, unavailable and not-provided reasons for every section.
+
+See [`CANONICAL_RESEARCH_ORCHESTRATOR_V1.md`](CANONICAL_RESEARCH_ORCHESTRATOR_V1.md). A provider-backed
+per-symbol request builder and UI connection are the next phase; the UI must consume this single
+response rather than independently invoking the modules.
 
 ## Drawing persistence contract and migration
 
@@ -58,9 +62,9 @@ They are **available but unwired** to the Research page. Wiring them one by one 
 1. **No application user identity exists yet.** The current product is a single-user local app, so drawings are canonical for that installation. Before multi-user deployment, add authenticated ownership on the server and migrate rows to the signed-in owner. Do not accept an arbitrary client-supplied owner ID.
 2. **Chart preferences are browser-local.** Indicator/timeframe choices survive refresh in the same browser, but are not synchronized across devices until account preferences exist.
 3. **Live quote versus stored close must be distinguished.** The Research hero currently shows the latest stored close and its date. A live ticker should use the Upstox quote endpoint with status/freshness and must never overwrite a confirmed candle close.
-4. **Clean-room orchestration is missing.** Individual engines exist, but there is not yet one approved snapshot that guarantees a consistent as-of and dependency order.
+4. **Provider-to-orchestrator wiring is missing.** The canonical report and dependency order now exist, but the symbol route does not yet acquire every provider input and submit the report request.
 5. **Official event/news source policy is not fully enforced in the UI.** Until source identity, timestamp and fetch status are shown, news stays outside the decision summary.
 
 ## Next recommended wiring phase
 
-Build the canonical Research snapshot/orchestrator first, then connect the Technical and Trade Setup panels to that single response. Add account identity before cross-device drawing/preference sync, and add live quote status separately from closed-candle analytics.
+Build the provider-backed per-symbol request layer, then connect the Technical panel to the single canonical response. Keep Trade Setup locked until the user's strategies and readiness contract are approved. Add account identity before cross-device drawing/preference sync, and add live quote status separately from closed-candle analytics.

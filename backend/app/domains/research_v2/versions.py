@@ -2,6 +2,8 @@
 
 SNAPSHOT_SCHEMA_VERSION = "jovado-research-snapshot-v1"
 PROVIDER_POLICY_VERSION = "jovado-india-provider-policy-v1"
+RESEARCH_REPORT_SCHEMA_VERSION = "jovado-research-report-v1"
+RESEARCH_ORCHESTRATOR_VERSION = "jovado-research-orchestrator-1.0.0"
 TREND_ENGINE_VERSION = "jovado-trend-2.0.0"
 RSI_MOMENTUM_ENGINE_VERSION = "jovado-rsi-momentum-1.0.0"
 VELOCITY_ENGINE_VERSION = "jovado-velocity-1.0.0"

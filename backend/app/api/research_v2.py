@@ -64,8 +64,22 @@ from app.domains.research_v2.rsi_momentum import (
 )
 from app.domains.research_v2.trend import TrendReport, analyze_trend
 from app.domains.research_v2.velocity import VelocityReport, analyze_velocity
+from app.domains.research_v2.orchestrator import (
+    CanonicalResearchReport,
+    ResearchOrchestrationRequest,
+    build_canonical_research_report,
+)
 
 router = APIRouter(prefix="/api/v1/research-v2", tags=["research-v2"])
+
+
+@router.post("/report", response_model=CanonicalResearchReport)
+def analyze_canonical_research_report(
+    request: ResearchOrchestrationRequest,
+) -> CanonicalResearchReport:
+    """Compose one auditable report without fetching or inventing provider data."""
+
+    return build_canonical_research_report(request)
 
 
 @router.post("/trend", response_model=TrendReport)
