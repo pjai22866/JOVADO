@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en" data-theme="a" data-font="1">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JOVADO · Theme and typography comparison</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&amp;family=Fira+Code:wght@400;500;600&amp;family=Fira+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=Lexend:wght@400;500;600;700&amp;family=Source+Sans+3:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: dark;
+      --heading: "Archivo", system-ui, sans-serif;
+      --body: "IBM Plex Sans", system-ui, sans-serif;
+      --data: "IBM Plex Mono", ui-monospace, monospace;
+      --bg: #04100e;
+      --surface: #0a211d;
+      --surface-2: #0d2a24;
+      --surface-3: #102f28;
+      --text: #e8f5f2;
+      --muted: #a8c6c0;
+      --subtle: #739f95;
+      --border: #21483e;
+      --border-strong: #34695d;
+      --accent: #34e6b8;
+      --accent-soft: #123e35;
+      --accent-ink: #02120e;
+      --positive: #34d399;
+      --negative: #fb7185;
+      --warning: #fbbf24;
+      --info: #60a5fa;
+      --monthly: #a78bfa;
+      --grid: #173b33;
+      --shadow: 0 22px 60px rgb(0 0 0 / 28%);
+    }
+
+    html[data-theme="b"] {
+      color-scheme: dark;
+      --bg: #050b18;
+      --surface: #0a1428;
+      --surface-2: #0d1a31;
+      --surface-3: #10213c;
+      --text: #edf5ff;
+      --muted: #a7b9d0;
+      --subtle: #738dab;
+      --border: #203958;
+      --border-strong: #345578;
+      --accent: #38bdf8;
+      --accent-soft: #0d314a;
+      --accent-ink: #03111d;
+      --positive: #2dd4bf;
+      --negative: #fb7185;
+      --warning: #fbbf24;
+      --info: #818cf8;
+      --monthly: #c084fc;
+      --grid: #172c48;
+      --shadow: 0 22px 60px rgb(0 0 0 / 34%);
+    }
+
+    html[data-theme="c"] {
+      color-scheme: light;
+      --bg: #e6f1ed;
+      --surface: #f8fcfa;
+      --surface-2: #edf7f3;
+      --surface-3: #e3f1ec;
+      --text: #0b302a;
+      --muted: #355e56;
+      --subtle: #557b73;
+      --border: #9bbeb4;
+      --border-strong: #719d91;
+      --accent: #087f70;
+      --accent-soft: #c9ebe3;
+      --accent-ink: #ffffff;
+      --positive: #047857;
+      --negative: #be123c;
+      --warning: #a16207;
+      --info: #2563eb;
+      --monthly: #7c3aed;
+      --grid: #c7ddd6;
+      --shadow: 0 18px 44px rgb(30 70 60 / 14%);
+    }
+
+    html[data-font="2"] {
+      --heading: "Fira Sans", system-ui, sans-serif;
+      --body: "Fira Sans", system-ui, sans-serif;
+      --data: "Fira Code", ui-monospace, monospace;
+    }
+
+    html[data-font="3"] {
+      --heading: "Lexend", system-ui, sans-serif;
+      --body: "Source Sans 3", system-ui, sans-serif;
+      --data: "IBM Plex Mono", ui-monospace, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { min-width: 320px; background: var(--bg); }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 72% -15%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 33rem),
+        var(--bg);
+      color: var(--text);
+      font: 14px/1.45 var(--body);
+      transition: background-color 180ms ease, color 180ms ease;
+    }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, input:focus-visible {
+      outline: 3px solid color-mix(in srgb, var(--accent) 70%, white);
+      outline-offset: 2px;
+    }
+    h1, h2, p { margin: 0; }
+    .data { font-family: var(--data); font-variant-numeric: tabular-nums; }
+    .eyebrow {
+      color: var(--subtle);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+
+    .preview-bar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--surface) 96%, transparent);
+      backdrop-filter: blur(16px);
+    }
+    .preview-inner {
+      display: grid;
+      grid-template-columns: minmax(220px, .85fr) minmax(0, 1.5fr) minmax(220px, .85fr);
+      align-items: center;
+      gap: 16px;
+      width: min(1760px, calc(100% - 32px));
+      min-height: 74px;
+      margin: 0 auto;
+      padding: 10px 0;
+    }
+    .preview-title strong {
+      display: block;
+      font-family: var(--heading);
+      font-size: 15px;
+      letter-spacing: -.02em;
+    }
+    .preview-title span { color: var(--muted); font-size: 11px; }
+    .selectors { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+    .selector-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface-2);
+    }
+    .selector-group > span { padding: 0 7px; color: var(--subtle); font-size: 10px; font-weight: 700; text-transform: uppercase; }
+    .select-button {
+      min-height: 38px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 0 11px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .select-button:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+    .select-button[aria-pressed="true"] {
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .selection-state { text-align: right; }
+    .selection-state b { display: block; color: var(--accent); font-size: 12px; }
+    .selection-state span { color: var(--subtle); font-size: 10px; }
+
+    .app-shell { width: min(1760px, calc(100% - 32px)); margin: 20px auto 56px; }
+    .context-row, .top-actions, .identity-row, .price-row, .timeframes, .chart-tools, .legend {
+      display: flex;
+      align-items: center;
+    }
+    .context-row { justify-content: space-between; gap: 18px; margin-bottom: 12px; }
+    .crumb { color: var(--subtle); font-size: 11px; }
+    .crumb b { color: var(--text); }
+    .top-actions { gap: 7px; }
+    .quiet-button, .search {
+      min-height: 40px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface);
+      color: var(--text);
+    }
+    .quiet-button { padding: 0 13px; font-size: 11px; font-weight: 650; }
+    .quiet-button:hover { border-color: var(--border-strong); background: var(--surface-2); }
+    .search { display: flex; align-items: center; gap: 8px; width: 245px; padding: 0 12px; }
+    .search svg { width: 15px; color: var(--subtle); }
+    .search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); }
+
+    .research-card {
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 17px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+    .research-header { padding: 18px 20px 0; }
+    .identity-block { display: flex; justify-content: space-between; gap: 24px; }
+    .identity-row { gap: 9px; flex-wrap: wrap; }
+    .identity-row h1 {
+      font-family: var(--heading);
+      font-size: clamp(22px, 2.1vw, 31px);
+      line-height: 1.08;
+      letter-spacing: -.035em;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      min-height: 26px;
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 0 9px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .03em;
+      text-transform: uppercase;
+    }
+    .chip.live { border-color: color-mix(in srgb, var(--positive) 55%, var(--border)); color: var(--positive); }
+    .identity-sub { margin-top: 5px; color: var(--muted); font-size: 11px; }
+    .price-row { gap: 12px; margin-top: 9px; flex-wrap: wrap; }
+    .price { font-family: var(--data); font-size: 28px; font-weight: 600; letter-spacing: -.045em; }
+    .delta { color: var(--positive); font: 600 12px var(--data); }
+    .asof { margin-top: 2px; color: var(--subtle); font-size: 10px; }
+    .status-block {
+      min-width: 245px;
+      border-left: 1px solid var(--border);
+      padding-left: 20px;
+      text-align: right;
+    }
+    .status-block strong { display: block; margin-top: 5px; font: 650 16px var(--heading); }
+    .status-block p { margin-top: 4px; color: var(--muted); font-size: 10px; }
+
+    .quote-strip {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(84px, .8fr)) minmax(245px, 1.7fr) minmax(125px, 1fr) minmax(94px, .7fr);
+      margin-top: 16px;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .quote {
+      min-width: 0;
+      padding: 11px 12px;
+      border-right: 1px solid var(--border);
+    }
+    .quote:last-child { border-right: 0; }
+    .quote b { display: block; margin-top: 4px; overflow-wrap: anywhere; font-size: 12px; }
+    .range-values { display: flex; align-items: center; gap: 7px; margin-top: 4px; font: 600 10px var(--data); }
+    .range-track { position: relative; flex: 1; min-width: 70px; height: 4px; border-radius: 20px; background: var(--border); }
+    .range-track::after { content: ""; position: absolute; left: 72%; top: 50%; width: 8px; height: 8px; border: 2px solid var(--surface); border-radius: 50%; background: var(--accent); translate: -50% -50%; }
+
+    .chart-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      min-height: 58px;
+      padding: 8px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+    .chart-title h2 { font: 700 15px var(--heading); letter-spacing: -.02em; }
+    .chart-title p { margin-top: 2px; color: var(--subtle); font-size: 10px; }
+    .chart-controls { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+    .timeframes, .chart-tools { gap: 3px; }
+    .timeframes { padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); }
+    .tf, .tool {
+      min-width: 38px;
+      min-height: 36px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+    }
+    .tf.active { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--accent-soft); color: var(--accent); }
+    .tool { min-width: auto; padding: 0 10px; border-color: var(--border); background: var(--surface); }
+    .tool:hover { color: var(--text); border-color: var(--border-strong); }
+
+    .ohlc-strip {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-height: 35px;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--border);
+      color: var(--muted);
+      font: 500 10px var(--data);
+      white-space: nowrap;
+      overflow-x: auto;
+    }
+    .ohlc-strip b { color: var(--text); font-weight: 600; }
+    .ohlc-strip .up { color: var(--positive); }
+    .chart-wrap { padding: 10px 12px 11px; }
+    #chart {
+      display: block;
+      width: 100%;
+      height: clamp(350px, 38vw, 545px);
+      min-height: 350px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface-2);
+    }
+    #chart .grid { stroke: var(--grid); }
+    #chart .axis { fill: var(--subtle); font-family: var(--data); }
+    #chart .up-candle { stroke: var(--positive); fill: var(--positive); }
+    #chart .down-candle { stroke: var(--negative); fill: var(--negative); }
+    #chart .support { stroke: var(--positive); }
+    #chart .resistance { stroke: var(--negative); }
+    #chart .weekly { stroke: var(--warning); }
+    #chart .rsi-line { stroke: var(--info); }
+    #chart .rsi-band { stroke: color-mix(in srgb, var(--info) 62%, var(--muted)); }
+    #chart .volume-ma { stroke: var(--warning); }
+    #chart .label-bg { fill: var(--surface-3); stroke: var(--border-strong); }
+    #chart .label-text { fill: var(--text); font-family: var(--data); }
+    .chart-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 3px; margin-top: 8px; }
+    .legend { gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 10px; }
+    .legend span::before { content: ""; display: inline-block; width: 13px; height: 2px; margin-right: 5px; vertical-align: middle; background: currentColor; }
+    .legend .support-key { color: var(--positive); }
+    .legend .resistance-key { color: var(--negative); }
+    .legend .weekly-key { color: var(--warning); }
+    .legend .rsi-key { color: var(--info); }
+    .mock-note { color: var(--subtle); font-size: 10px; text-align: right; }
+
+    .decision-footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 18px;
+      margin-top: 14px;
+      padding: 13px 16px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .decision-footer b { color: var(--text); }
+    .font-note { text-align: right; }
+
+    @media (max-width: 1120px) {
+      .preview-inner { grid-template-columns: 1fr; padding: 12px 0; }
+      .preview-title, .selection-state { text-align: center; }
+      .quote-strip { grid-template-columns: repeat(4, 1fr); }
+      .quote:nth-child(4) { border-right: 0; }
+      .quote:nth-child(-n+4) { border-bottom: 1px solid var(--border); }
+      .chart-header { align-items: flex-start; flex-direction: column; }
+      .chart-controls { width: 100%; justify-content: space-between; }
+    }
+    @media (max-width: 760px) {
+      .app-shell, .preview-inner { width: min(100% - 20px, 1760px); }
+      .context-row, .identity-block, .decision-footer { align-items: stretch; flex-direction: column; }
+      .top-actions { flex-wrap: wrap; }
+      .search { flex: 1 1 220px; }
+      .status-block { min-width: 0; padding: 12px 0 0; border-left: 0; border-top: 1px solid var(--border); text-align: left; }
+      .quote-strip { grid-template-columns: repeat(2, 1fr); }
+      .quote:nth-child(2n) { border-right: 0; }
+      .quote:nth-child(n) { border-bottom: 1px solid var(--border); }
+      .quote:nth-last-child(-n+2) { border-bottom: 0; }
+      .chart-controls { align-items: flex-start; flex-direction: column; }
+      .font-note { text-align: left; }
+    }
+    @media (max-width: 480px) {
+      .selectors { align-items: stretch; flex-direction: column; }
+      .selector-group { justify-content: center; flex-wrap: wrap; }
+      .top-actions .quiet-button { flex: 1; }
+      .quote-strip { grid-template-columns: 1fr; }
+      .quote, .quote:nth-child(n) { border-right: 0; border-bottom: 1px solid var(--border); }
+      .quote:last-child { border-bottom: 0; }
+      #chart { height: 390px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="preview-bar" aria-label="Mockup controls">
+    <div class="preview-inner">
+      <div class="preview-title">
+        <strong>JOVADO visual comparison</strong>
+        <span>Static mockup · the live app is unchanged</span>
+      </div>
+      <div class="selectors">
+        <div class="selector-group" role="group" aria-label="Choose color theme">
+          <span>Theme</span>
+          <button class="select-button theme-button" data-theme-choice="a" aria-pressed="true">A · Deep teal</button>
+          <button class="select-button theme-button" data-theme-choice="b" aria-pressed="false">B · Midnight blue</button>
+          <button class="select-button theme-button" data-theme-choice="c" aria-pressed="false">C · Light premium</button>
+        </div>
+        <div class="selector-group" role="group" aria-label="Choose typography">
+          <span>Font</span>
+          <button class="select-button font-button" data-font-choice="1" aria-pressed="true">1 · Institutional</button>
+          <button class="select-button font-button" data-font-choice="2" aria-pressed="false">2 · Terminal</button>
+          <button class="select-button font-button" data-font-choice="3" aria-pressed="false">3 · Accessible</button>
+        </div>
+      </div>
+      <div class="selection-state" aria-live="polite">
+        <b id="selection-label">Theme A · Font 1</b>
+        <span>Preview selection only — not saved to JOVADO</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-shell">
+    <div class="context-row">
+      <div class="crumb">Research / Stock profile / <b>HDFCBANK</b></div>
+      <div class="top-actions">
+        <button class="quiet-button">Alert</button>
+        <button class="quiet-button">Compare</button>
+        <label class="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+          <input aria-label="Search symbol" value="HDFCBANK" readonly>
+        </label>
+      </div>
+    </div>
+
+    <article class="research-card" aria-label="Research page visual sample">
+      <header class="research-header">
+        <div class="identity-block">
+          <div>
+            <div class="identity-row">
+              <h1>HDFC BANK LTD</h1>
+              <span class="chip">NSE</span>
+              <span class="chip live">Closed session</span>
+            </div>
+            <p class="identity-sub">HDFCBANK · Financial Services / Private Bank</p>
+            <div class="price-row">
+              <span class="price">₹1,742.60</span>
+              <span class="delta">+₹12.80 (+0.74%)</span>
+            </div>
+            <p class="asof">Sample close · 12 Sep 2026, 15:30 IST · illustrative values</p>
+          </div>
+          <div class="status-block">
+            <span class="eyebrow">JOVADO analysis status</span>
+            <strong>Decision pending</strong>
+            <p>Layout comparison only. No entry, stop or target is being generated.</p>
+          </div>
+        </div>
+
+        <div class="quote-strip" aria-label="Quote summary">
+          <div class="quote"><span class="eyebrow">Open</span><b class="data">₹1,731.20</b></div>
+          <div class="quote"><span class="eyebrow">High</span><b class="data">₹1,751.80</b></div>
+          <div class="quote"><span class="eyebrow">Low</span><b class="data">₹1,726.45</b></div>
+          <div class="quote"><span class="eyebrow">Close</span><b class="data">₹1,742.60</b></div>
+          <div class="quote"><span class="eyebrow">Prev close</span><b class="data">₹1,729.80</b></div>
+          <div class="quote">
+            <span class="eyebrow">52W range</span>
+            <div class="range-values"><span>₹1,568.10</span><span class="range-track" aria-hidden="true"></span><span>₹1,880.00</span></div>
+          </div>
+          <div class="quote"><span class="eyebrow">Market cap</span><b>₹13.3L Cr</b></div>
+          <div class="quote"><span class="eyebrow">P/E</span><b class="data">19.84</b></div>
+        </div>
+      </header>
+
+      <section aria-label="Chart sample">
+        <div class="chart-header">
+          <div class="chart-title">
+            <h2>Price chart</h2>
+            <p>Closed candles · volume and RSI visible by default</p>
+          </div>
+          <div class="chart-controls">
+            <div class="timeframes" aria-label="Timeframes">
+              <button class="tf">1M</button><button class="tf">1W</button><button class="tf active">1D</button><button class="tf">1H</button><button class="tf">15m</button>
+            </div>
+            <div class="chart-tools">
+              <button class="tool">Indicators</button><button class="tool">Levels</button><button class="tool">Draw</button>
+            </div>
+          </div>
+        </div>
+        <div class="ohlc-strip">
+          <span>HDFCBANK · 1D</span><span>O <b>1,731.20</b></span><span>H <b>1,751.80</b></span><span>L <b>1,726.45</b></span><span>C <b>1,742.60</b></span><span>VOL <b>1,14,82,603</b></span><span class="up">+0.74%</span>
+        </div>
+        <div class="chart-wrap">
+          <svg id="chart" viewBox="0 0 1420 520" preserveAspectRatio="none" role="img" aria-label="Illustrative HDFC Bank candlestick chart with support, resistance, weekly level, volume and RSI"></svg>
+          <div class="chart-footer">
+            <div class="legend" aria-label="Chart legend">
+              <span class="support-key">Support</span><span class="resistance-key">Resistance</span><span class="weekly-key">Weekly</span><span class="rsi-key">RSI 14</span>
+            </div>
+            <span class="mock-note">Static chart sample · no live market data</span>
+          </div>
+        </div>
+      </section>
+    </article>
+
+    <footer class="decision-footer">
+      <span><b>Recommended starting point:</b> Theme A · Font 1 — Deep Teal with Archivo, IBM Plex Sans and IBM Plex Mono.</span>
+      <span class="font-note">Gujarati UI later: add Noto Sans Gujarati as a locale fallback; this comparison intentionally keeps the product UI in English.</span>
+    </footer>
+  </main>
+
+  <script>
+    const root = document.documentElement;
+    const selectionLabel = document.getElementById("selection-label");
+    const themeNames = { a: "Theme A", b: "Theme B", c: "Theme C" };
+    const fontNames = { 1: "Font 1", 2: "Font 2", 3: "Font 3" };
+
+    function updateSelection() {
+      const theme = root.dataset.theme;
+      const font = root.dataset.font;
+      document.querySelectorAll(".theme-button").forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset.themeChoice === theme));
+      });
+      document.querySelectorAll(".font-button").forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset.fontChoice === font));
+      });
+      selectionLabel.textContent = `${themeNames[theme]} · ${fontNames[font]}`;
+    }
+
+    document.querySelectorAll(".theme-button").forEach((button) => {
+      button.addEventListener("click", () => { root.dataset.theme = button.dataset.themeChoice; updateSelection(); });
+    });
+    document.querySelectorAll(".font-button").forEach((button) => {
+      button.addEventListener("click", () => { root.dataset.font = button.dataset.fontChoice; updateSelection(); });
+    });
+
+    const svg = document.getElementById("chart");
+    const ns = "http://www.w3.org/2000/svg";
+    function add(tag, attrs, text = "") {
+      const node = document.createElementNS(ns, tag);
+      Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
+      if (text) node.textContent = text;
+      svg.appendChild(node);
+      return node;
+    }
+
+    const plot = { left: 18, right: 1360, top: 18, bottom: 330 };
+    const volume = { top: 348, bottom: 418 };
+    const rsi = { top: 438, bottom: 503 };
+    [18, 80, 142, 204, 266, 330, 348, 418, 438, 470, 503].forEach((y) => add("line", { x1: 0, y1: y, x2: 1420, y2: y, class: "grid", "stroke-width": 1 }));
+    for (let x = 18; x < 1360; x += 112) add("line", { x1: x, y1: 18, x2: x, y2: 503, class: "grid", "stroke-width": 1 });
+
+    let seed = 1827;
+    function random() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    let last = 1628;
+    const bars = Array.from({ length: 84 }, (_, index) => {
+      const drift = index < 24 ? 1.3 : index < 47 ? -0.4 : 1.9;
+      const open = last;
+      const close = Math.max(1580, Math.min(1785, open + drift + (random() - .48) * 22));
+      last = close;
+      return { open, close, high: Math.max(open, close) + 3 + random() * 9, low: Math.min(open, close) - 3 - random() * 9, vol: 12 + random() * 45 };
+    });
+    const low = Math.min(...bars.map((bar) => bar.low)) - 12;
+    const high = Math.max(...bars.map((bar) => bar.high)) + 12;
+    const priceY = (value) => plot.top + ((high - value) / (high - low)) * (plot.bottom - plot.top);
+    const step = (plot.right - plot.left) / bars.length;
+
+    const resistancePrice = high - (high - low) * .19;
+    const supportPrice = low + (high - low) * .22;
+    const weeklyPrice = low + (high - low) * .47;
+    [
+      [resistancePrice, "resistance", "D · Resistance"],
+      [weeklyPrice, "weekly", "W · Reference"],
+      [supportPrice, "support", "D · Support"]
+    ].forEach(([price, className, label]) => {
+      const y = priceY(price);
+      add("line", { x1: plot.left, y1: y, x2: plot.right, y2: y, class: className, "stroke-width": 1.6, "stroke-dasharray": className === "support" ? "0" : "7 5" });
+      add("rect", { x: 1260, y: y - 12, width: 100, height: 22, rx: 4, class: "label-bg", "stroke-width": 1 });
+      add("text", { x: 1310, y: y + 3, class: "label-text", "font-size": 9, "text-anchor": "middle" }, label);
+    });
+
+    bars.forEach((bar, index) => {
+      const x = plot.left + index * step + step / 2;
+      const klass = bar.close >= bar.open ? "up-candle" : "down-candle";
+      add("line", { x1: x, y1: priceY(bar.high), x2: x, y2: priceY(bar.low), class: klass, "stroke-width": 1 });
+      add("rect", { x: x - 3.2, y: Math.min(priceY(bar.open), priceY(bar.close)), width: 6.4, height: Math.max(1.5, Math.abs(priceY(bar.open) - priceY(bar.close))), class: klass, "stroke-width": .6 });
+      const barHeight = (bar.vol / 60) * (volume.bottom - volume.top - 5);
+      add("rect", { x: x - 3.2, y: volume.bottom - barHeight, width: 6.4, height: barHeight, class: klass, opacity: .55, stroke: "none" });
+    });
+
+    let volumeAverage = 24;
+    add("polyline", {
+      points: bars.map((bar, index) => {
+        volumeAverage = index === 0 ? bar.vol : volumeAverage * .9 + bar.vol * .1;
+        const x = plot.left + index * step + step / 2;
+        const y = volume.bottom - (volumeAverage / 60) * (volume.bottom - volume.top - 5);
+        return `${x},${y}`;
+      }).join(" "),
+      fill: "none", class: "volume-ma", "stroke-width": 1.4
+    });
+
+    const rsiPoints = bars.map((_, index) => {
+      const x = plot.left + index * step + step / 2;
+      const value = 52 + Math.sin(index * .24) * 11 + Math.sin(index * .69) * 4;
+      const y = rsi.bottom - ((value - 20) / 60) * (rsi.bottom - rsi.top);
+      return `${x},${y}`;
+    }).join(" ");
+    [40, 60].forEach((value) => {
+      const y = rsi.bottom - ((value - 20) / 60) * (rsi.bottom - rsi.top);
+      add("line", { x1: plot.left, y1: y, x2: plot.right, y2: y, class: "rsi-band", "stroke-width": 1, "stroke-dasharray": "4 5" });
+      add("text", { x: 1370, y: y + 3, class: "axis", "font-size": 9 }, `RSI ${value}`);
+    });
+    add("polyline", { points: rsiPoints, fill: "none", class: "rsi-line", "stroke-width": 2 });
+
+    [high, (high + low) / 2, low].forEach((value) => {
+      add("text", { x: 1370, y: priceY(value) + 3, class: "axis", "font-size": 9 }, value.toFixed(0));
+    });
+    add("text", { x: 25, y: 363, class: "axis", "font-size": 9 }, "VOLUME · SMA 20");
+    add("text", { x: 25, y: 452, class: "axis", "font-size": 9 }, "RSI 14");
+    updateSelection();
+  </script>
+</body>
+</html>
