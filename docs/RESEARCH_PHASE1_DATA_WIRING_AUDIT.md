@@ -24,7 +24,7 @@ The Research page now follows the approved Quantora information hierarchy withou
 | Seasonality | stored price history + existing seasonality endpoints | Live and wired | Sample size and years must remain visible; seasonality alone is never an entry trigger. |
 | F&O | `india.fo_oi` / F&O endpoints | Live for eligible symbols | Most cash-market symbols legitimately return unavailable. |
 | Corporate actions | existing dividend/split, announcement, peer and news endpoints | Partly wired | External fetch failures return unavailable. Official-source policy and explicit source/as-of metadata remain required before news is treated as decision evidence. |
-| Technical summary | canonical `POST /api/v1/research-v2/report` plus the clean-room engine family | Backend orchestration complete; Research UI not yet wired | One deterministic response locks the shared as-of, timeframe coverage, engine versions and dependency lineage. |
+| Technical summary | provider-backed `POST /api/v1/research-v2/symbol-report` over the canonical report | Backend acquisition/orchestration complete; Research UI not yet wired | One symbol request acquires raw Upstox candles and locks the shared as-of, timeframe coverage, engine versions and dependency lineage. |
 | Trade setup | no approved clean-room setup orchestrator yet | Locked / pending | No Buy/Sell, confidence score, entry, SL, target or R:R is copied from the legacy verdict. |
 | Watchlist / Alert / Compare | no completed account-backed workflow in this page | Visible but disabled | Disabled controls prevent a no-op from appearing functional. |
 | News | existing external endpoint exists | Not enabled in the Research shell | Requires official/authorized-source allowlist, freshness, deduplication and failure states. |
@@ -62,9 +62,9 @@ response rather than independently invoking the modules.
 1. **No application user identity exists yet.** The current product is a single-user local app, so drawings are canonical for that installation. Before multi-user deployment, add authenticated ownership on the server and migrate rows to the signed-in owner. Do not accept an arbitrary client-supplied owner ID.
 2. **Chart preferences are browser-local.** Indicator/timeframe choices survive refresh in the same browser, but are not synchronized across devices until account preferences exist.
 3. **Live quote versus stored close must be distinguished.** The Research hero currently shows the latest stored close and its date. A live ticker should use the Upstox quote endpoint with status/freshness and must never overwrite a confirmed candle close.
-4. **Provider-to-orchestrator wiring is missing.** The canonical report and dependency order now exist, but the symbol route does not yet acquire every provider input and submit the report request.
+4. **Supplemental provider wiring is incomplete.** The symbol route now acquires closed Upstox candle facts, but Delivery, benchmark, breadth/VIX, F&O, seasonality and official-event inputs still need their provider/database adapters.
 5. **Official event/news source policy is not fully enforced in the UI.** Until source identity, timestamp and fetch status are shown, news stays outside the decision summary.
 
 ## Next recommended wiring phase
 
-Build the provider-backed per-symbol request layer, then connect the Technical panel to the single canonical response. Keep Trade Setup locked until the user's strategies and readiness contract are approved. Add account identity before cross-device drawing/preference sync, and add live quote status separately from closed-candle analytics.
+Connect the Technical panel to the single provider-backed canonical response, then attach the explicit supplemental provider/database inputs. Keep Trade Setup locked until the user's strategies and readiness contract are approved. Add account identity before cross-device drawing/preference sync, and keep live quote status separate from closed-candle analytics.

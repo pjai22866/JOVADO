@@ -876,7 +876,13 @@ def analyze_support_resistance(
     maps = _attach_confluence(maps, membership)
     zones = [zone for item in maps for zone in item.zones]
     ready_count = sum(item.status == DataStatus.READY for item in maps)
-    status = SnapshotStatus.COMPLETE if ready_count == len(TIMEFRAME_ORDER) else SnapshotStatus.PARTIAL if ready_count else SnapshotStatus.UNAVAILABLE
+    status = (
+        SnapshotStatus.COMPLETE
+        if ready_count == len(TIMEFRAME_ORDER)
+        else SnapshotStatus.PARTIAL
+        if ready_count or spot is not None
+        else SnapshotStatus.UNAVAILABLE
+    )
     flags = []
     if status != SnapshotStatus.COMPLETE:
         flags.append(f"timeframe_coverage:{ready_count}/{len(TIMEFRAME_ORDER)}")

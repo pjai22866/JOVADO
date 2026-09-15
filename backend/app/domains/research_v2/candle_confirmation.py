@@ -508,6 +508,14 @@ def _build_support_compression(
     else:
         status = ConfirmationStatus.TRIGGER_PENDING
 
+    # A price crossing an activation threshold is only terminal evidence when
+    # every contextual prerequisite is present.  Raw/context-aligned patterns
+    # keep the threshold as a visible level, but cannot claim activation time.
+    if status not in {ConfirmationStatus.ACTIVATED, ConfirmationStatus.CONFIRMED}:
+        activated_at = None
+    if status != ConfirmationStatus.FAILED:
+        failed_at = None
+
     liquidity_ids, block_ids, fvg_ids = _linked_context_ids(pattern, frame, liquidity, fvgs, blocks)
     evidence = [f"{pattern.inside_count} candles remain inside the confirmed mother range"]
     if primary:

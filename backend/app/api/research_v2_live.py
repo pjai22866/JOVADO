@@ -1,0 +1,110 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Literal, Protocol
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field
+from sqlalchemy.orm import Session
+
+from app.api.chart_intelligence import _access_token_source, _nse_equity_instruments
+from app.db.base import get_db
+from app.domains.research_v2.contracts import ContractModel
+from app.domains.research_v2.calendar import ExchangeCalendar
+from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
+from app.domains.research_v2.orchestrator import (
+    CanonicalResearchReport,
+    ResearchOrchestrationRequest,
+    build_canonical_research_report,
+)
+from app.integrations.market_data.research_v2_bridge import (
+    AcquiredResearchSnapshot,
+    ResearchTimeframeAcquisition,
+    UpstoxResearchSnapshotService,
+)
+from app.integrations.market_data.upstox import HttpUpstoxCandleClient
+
+router = APIRouter(prefix="/api/v1/research-v2", tags=["research-v2"])
+
+
+class SymbolResearchRequest(ContractModel):
+    symbol: str = Field(min_length=1, max_length=64, pattern=r"^[A-Z0-9&.-]+$")
+
+
+class SymbolResearchResponse(ContractModel):
+    report: CanonicalResearchReport
+    acquisitions: tuple[ResearchTimeframeAcquisition, ...]
+    confirmed_candle_analysis_only: Literal[True] = True
+    live_quote_included: Literal[False] = False
+
+
+class ResearchSnapshotService(Protocol):
+    def acquire(
+        self,
+        *,
+        symbol: str,
+        as_of: datetime,
+        calendar: ExchangeCalendar,
+    ) -> AcquiredResearchSnapshot: ...
+
+
+def get_research_snapshot_service(
+    db: Session = Depends(get_db),
+) -> ResearchSnapshotService:
+    """Build a request-scoped, credential-safe raw-data acquisition service."""
+
+    token_source = _access_token_source(db)
+    if not token_source.get_access_token():
+        raise HTTPException(status_code=503, detail="Upstox access token is not configured.")
+    try:
+        instruments = _nse_equity_instruments()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Upstox instrument catalogue unavailable ({type(exc).__name__}).",
+        ) from exc
+    return UpstoxResearchSnapshotService(
+        HttpUpstoxCandleClient(token_source),
+        instruments,
+    )
+
+
+@router.post("/symbol-report", response_model=SymbolResearchResponse)
+def analyze_symbol_research(
+    value: SymbolResearchRequest,
+    service: ResearchSnapshotService = Depends(get_research_snapshot_service),
+) -> SymbolResearchResponse:
+    """Acquire raw Upstox candles and run only the clean-room Research v2 engines."""
+
+    as_of = datetime.now(tz=UTC)
+    try:
+        calendar = build_nse_capital_market_calendar(
+            as_of.astimezone(ZoneInfo("Asia/Kolkata")).year
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="A verified NSE Capital Market calendar is unavailable for the current year.",
+        ) from exc
+    try:
+        acquisition = service.acquire(
+            symbol=value.symbol,
+            as_of=as_of,
+            calendar=calendar,
+        )
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"NSE equity symbol {value.symbol} was not found.",
+        ) from exc
+    report = build_canonical_research_report(
+        ResearchOrchestrationRequest(
+            snapshot=acquisition.snapshot,
+            market_session_state=acquisition.market_session_state,
+        )
+    )
+    return SymbolResearchResponse(
+        report=report,
+        acquisitions=acquisition.acquisitions,
+    )

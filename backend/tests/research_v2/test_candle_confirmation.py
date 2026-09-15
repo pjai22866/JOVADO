@@ -2,6 +2,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+import app.domains.research_v2.candle_confirmation as confirmation_module
 from fastapi.testclient import TestClient
 
 from app.domains.research_v2.candle_confirmation import (
@@ -122,6 +123,23 @@ def test_confirmed_close_below_mother_invalidation_fails_setup() -> None:
     assert setup.status == ConfirmationStatus.FAILED
     assert setup.failed_at is not None
     assert setup.activated_at is None
+
+
+def test_price_cross_without_required_context_does_not_claim_activation(monkeypatch) -> None:
+    monkeypatch.setattr(
+        confirmation_module,
+        "detect_rsi_divergences",
+        lambda _frame, _config: (),
+    )
+
+    report = analyze_candle_confirmation(
+        _support_compression_snapshot(breakout="97")
+    )
+    setup = _hourly_setup(report)
+
+    assert setup.status == ConfirmationStatus.CONTEXT_ALIGNED
+    assert setup.activated_at is None
+    assert "no_aligned_regular_bullish_rsi_divergence" in setup.missing_requirements
 
 
 def test_mismatched_formation_report_is_rejected() -> None:
