@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="a" data-font="1">
+<html lang="en" data-theme="a2" data-font="1">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -55,6 +55,52 @@
       --monthly: #c084fc;
       --grid: #172c48;
       --shadow: 0 22px 60px rgb(0 0 0 / 34%);
+    }
+
+    html[data-theme="a2"] {
+      color-scheme: dark;
+      --bg: #071814;
+      --surface: #0d2822;
+      --surface-2: #113129;
+      --surface-3: #163b32;
+      --text: #edf8f5;
+      --muted: #b2cec7;
+      --subtle: #83aaa0;
+      --border: #2a564c;
+      --border-strong: #3b7466;
+      --accent: #39deb1;
+      --accent-soft: #184b3e;
+      --accent-ink: #031610;
+      --positive: #34d399;
+      --negative: #fb7185;
+      --warning: #fbbf24;
+      --info: #60a5fa;
+      --monthly: #a78bfa;
+      --grid: #20493f;
+      --shadow: 0 20px 52px rgb(0 0 0 / 24%);
+    }
+
+    html[data-theme="a3"] {
+      color-scheme: dark;
+      --bg: #0b211b;
+      --surface: #123329;
+      --surface-2: #173c31;
+      --surface-3: #1d4639;
+      --text: #f0faf6;
+      --muted: #bdd7cf;
+      --subtle: #8fb3a9;
+      --border: #35665a;
+      --border-strong: #4d7e71;
+      --accent: #4addb6;
+      --accent-soft: #205345;
+      --accent-ink: #041711;
+      --positive: #34d399;
+      --negative: #fb7185;
+      --warning: #fbbf24;
+      --info: #60a5fa;
+      --monthly: #a78bfa;
+      --grid: #2a564b;
+      --shadow: 0 18px 44px rgb(0 0 0 / 20%);
     }
 
     html[data-theme="c"] {
@@ -396,7 +442,9 @@
       <div class="selectors">
         <div class="selector-group" role="group" aria-label="Choose color theme">
           <span>Theme</span>
-          <button class="select-button theme-button" data-theme-choice="a" aria-pressed="true">A · Deep teal</button>
+          <button class="select-button theme-button" data-theme-choice="a" aria-pressed="false">A1 · Original dark</button>
+          <button class="select-button theme-button" data-theme-choice="a2" aria-pressed="true">A2 · Balanced teal</button>
+          <button class="select-button theme-button" data-theme-choice="a3" aria-pressed="false">A3 · Soft jade</button>
           <button class="select-button theme-button" data-theme-choice="b" aria-pressed="false">B · Midnight blue</button>
           <button class="select-button theme-button" data-theme-choice="c" aria-pressed="false">C · Light premium</button>
         </div>
@@ -408,7 +456,7 @@
         </div>
       </div>
       <div class="selection-state" aria-live="polite">
-        <b id="selection-label">Theme A · Font 1</b>
+        <b id="selection-label">Theme A2 · Font 1</b>
         <span>Preview selection only — not saved to JOVADO</span>
       </div>
     </div>
@@ -496,7 +544,7 @@
     </article>
 
     <footer class="decision-footer">
-      <span><b>Recommended starting point:</b> Theme A · Font 1 — Deep Teal with Archivo, IBM Plex Sans and IBM Plex Mono.</span>
+      <span><b>Recommended starting point:</b> Theme A2 · Font 1 — Balanced Teal with Archivo, IBM Plex Sans and IBM Plex Mono.</span>
       <span class="font-note">Gujarati UI later: add Noto Sans Gujarati as a locale fallback; this comparison intentionally keeps the product UI in English.</span>
     </footer>
   </main>
@@ -504,7 +552,7 @@
   <script>
     const root = document.documentElement;
     const selectionLabel = document.getElementById("selection-label");
-    const themeNames = { a: "Theme A", b: "Theme B", c: "Theme C" };
+    const themeNames = { a: "Theme A1", a2: "Theme A2", a3: "Theme A3", b: "Theme B", c: "Theme C" };
     const fontNames = { 1: "Font 1", 2: "Font 2", 3: "Font 3" };
 
     function updateSelection() {
