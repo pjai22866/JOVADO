@@ -98,6 +98,7 @@ export function QuickLookChart({
   statLabel,
   statValue,
   srLevels,
+  initialData,
 }: {
   kind: QuickLookKind;
   name: string;
@@ -115,6 +116,10 @@ export function QuickLookChart({
   // `confluent` (cross-timeframe S/R confluence, 2026-08-22) renders that
   // one zone's line thicker -- thickness only, no separate badge/label.
   srLevels?: Partial<Record<QuicklookTimeframe, { support: { price: number; confluent: boolean }[]; resistance: { price: number; confluent: boolean }[] }>>;
+  // Research v2 can seed the chart from the exact canonical OHLCV
+  // snapshot used by its engines. Other callers omit this and retain the
+  // existing endpoint-driven behavior.
+  initialData?: Partial<Record<QuicklookTimeframe, QuicklookChartResponse>>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -126,7 +131,7 @@ export function QuickLookChart({
   const requestKeyRef = useRef("");
 
   const [timeframe, setTimeframe] = useState<QuicklookTimeframe>("1d");
-  const [results, setResults] = useState<Partial<Record<QuicklookTimeframe, QuicklookChartResponse>>>({});
+  const [results, setResults] = useState<Partial<Record<QuicklookTimeframe, QuicklookChartResponse>>>(initialData ?? {});
   const [latestBar, setLatestBar] = useState<QuicklookBar | null>(null);
   const [hoverLogical, setHoverLogical] = useState<number | null>(null);
   const [atLeftEdge, setAtLeftEdge] = useState(false);
@@ -177,10 +182,15 @@ export function QuickLookChart({
   // PriceChart itself never clears overlays on a symbol change.
   const targetKey = `${kind}:${name}`;
   const [prevTargetKey, setPrevTargetKey] = useState(targetKey);
+  const [prevInitialData, setPrevInitialData] = useState(initialData);
   if (targetKey !== prevTargetKey) {
     setPrevTargetKey(targetKey);
-    setResults({});
+    setPrevInitialData(initialData);
+    setResults(initialData ?? {});
     setTimeframe("1d");
+  } else if (initialData !== prevInitialData) {
+    setPrevInitialData(initialData);
+    setResults(initialData ?? {});
   }
 
   const fetchCurrent = useCallback(

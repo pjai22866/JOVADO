@@ -216,3 +216,8 @@ def test_symbol_report_endpoint_keeps_live_quote_separate_and_setup_locked() -> 
     assert payload["report"]["trade_setup"]["state"] == "LOCKED"
     assert payload["confirmed_candle_analysis_only"] is True
     assert payload["live_quote_included"] is False
+    assert [chart["timeframe"] for chart in payload["charts"]] == ["M", "W", "D", "1H", "15m"]
+    daily_chart = next(chart for chart in payload["charts"] if chart["timeframe"] == "D")
+    assert daily_chart["available"] is True
+    assert daily_chart["bars"][-1]["state"] in {"CONFIRMED", "DEVELOPING"}
+    assert set(daily_chart["bars"][-1]) == {"date", "open", "high", "low", "close", "volume", "state"}

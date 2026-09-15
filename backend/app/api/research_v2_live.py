@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -10,7 +11,13 @@ from sqlalchemy.orm import Session
 
 from app.api.chart_intelligence import _access_token_source, _nse_equity_instruments
 from app.db.base import get_db
-from app.domains.research_v2.contracts import ContractModel
+from app.domains.research_v2.contracts import (
+    CanonicalMarketSnapshot,
+    ContractModel,
+    DataStatus,
+    MarketTimeframe,
+    TIMEFRAME_ORDER,
+)
 from app.domains.research_v2.calendar import ExchangeCalendar
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.domains.research_v2.orchestrator import (
@@ -32,11 +39,66 @@ class SymbolResearchRequest(ContractModel):
     symbol: str = Field(min_length=1, max_length=64, pattern=r"^[A-Z0-9&.-]+$")
 
 
+class ResearchChartBar(ContractModel):
+    date: str = Field(min_length=10, max_length=64)
+    open: Decimal = Field(gt=0)
+    high: Decimal = Field(gt=0)
+    low: Decimal = Field(gt=0)
+    close: Decimal = Field(gt=0)
+    volume: int | None = Field(default=None, ge=0)
+    state: Literal["CONFIRMED", "DEVELOPING"]
+
+
+class ResearchTimeframeChart(ContractModel):
+    timeframe: MarketTimeframe
+    status: DataStatus
+    available: bool
+    bars: tuple[ResearchChartBar, ...] = ()
+    reason: str | None = None
+
+
 class SymbolResearchResponse(ContractModel):
     report: CanonicalResearchReport
     acquisitions: tuple[ResearchTimeframeAcquisition, ...]
+    charts: tuple[ResearchTimeframeChart, ...]
     confirmed_candle_analysis_only: Literal[True] = True
     live_quote_included: Literal[False] = False
+
+
+def _chart_projection(snapshot: CanonicalMarketSnapshot) -> tuple[ResearchTimeframeChart, ...]:
+    """Expose the acquired OHLCV snapshot without importing legacy analysis."""
+
+    output: list[ResearchTimeframeChart] = []
+    for frame in snapshot.timeframes:
+        candles = (*frame.confirmed_candles, *(() if frame.developing_candle is None else (frame.developing_candle,)))
+        bars = tuple(
+            ResearchChartBar(
+                date=(
+                    candle.start_at.isoformat()
+                    if frame.timeframe in {MarketTimeframe.HOURLY, MarketTimeframe.FIFTEEN_MINUTES}
+                    else candle.trading_date.isoformat()
+                ),
+                open=candle.open,
+                high=candle.high,
+                low=candle.low,
+                close=candle.close,
+                volume=candle.volume,
+                state=candle.state.value,
+            )
+            for candle in candles
+        )
+        output.append(
+            ResearchTimeframeChart(
+                timeframe=frame.timeframe,
+                status=frame.status,
+                available=bool(bars),
+                bars=bars,
+                reason=frame.reason,
+            )
+        )
+    if tuple(item.timeframe for item in output) != TIMEFRAME_ORDER:
+        raise ValueError("chart projection must use canonical timeframe order")
+    return tuple(output)
 
 
 class ResearchSnapshotService(Protocol):
@@ -107,4 +169,5 @@ def analyze_symbol_research(
     return SymbolResearchResponse(
         report=report,
         acquisitions=acquisition.acquisitions,
+        charts=_chart_projection(acquisition.snapshot),
     )

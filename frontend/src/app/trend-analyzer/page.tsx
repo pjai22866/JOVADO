@@ -1,22 +1,32 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
 import { QuickLookChart } from "@/components/indices/QuickLookChart";
 import { TrendAnalyzerGrid } from "@/components/trend-analyzer/TrendAnalyzerGrid";
 import { TopDownSummaryBanner } from "@/components/trend-analyzer/TopDownSummaryBanner";
+import {
+  CanonicalCoveragePanel,
+  CanonicalLevelSummary,
+  CanonicalTechnicalGrid,
+  CanonicalTopDownBanner,
+  canonicalChartData,
+  canonicalChartLevels,
+} from "@/components/trend-analyzer/CanonicalTechnicalWorkspace";
 import { GlassCard } from "@/components/ui/GlassCard";
 import {
   ApiError,
   getIndexOverview,
   getIndexTrendAnalysis,
   getStockProfileOverview,
-  getTrendAnalysis,
+  getSymbolResearchReport,
   type IndexValue,
 } from "@/lib/api";
 import type { QuicklookTimeframe } from "@/types/all-index";
 import type { StockProfileOverview } from "@/types/stock-profile";
 import type { TrendAnalysisResponse, TrendTimeframe } from "@/types/trend-analyzer";
+import type { SymbolResearchResponse } from "@/types/research-v2";
 
 // QuickLookChart's own candle sizes now match Trend Analyzer's own
 // timeframes 1:1 (15m/1h/1d/1w/1m -- "5m" was replaced by "15m" as the
@@ -77,10 +87,12 @@ function deriveHeader(overview: StockProfileOverview | IndexValue | null, market
 }
 
 export default function TrendAnalyzerPage() {
+  const router = useRouter();
   const [symbol, setSymbol] = useState<string | null>(null);
   const [market, setMarket] = useState<Market>("stock");
   const [overview, setOverview] = useState<StockProfileOverview | IndexValue | null>(null);
-  const [data, setData] = useState<TrendAnalysisResponse | null>(null);
+  const [legacyData, setLegacyData] = useState<TrendAnalysisResponse | null>(null);
+  const [canonicalData, setCanonicalData] = useState<SymbolResearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -88,39 +100,70 @@ export default function TrendAnalyzerPage() {
     setSymbol(picked);
     setMarket(type);
     setOverview(null);
-    setData(null);
+    setLegacyData(null);
+    setCanonicalData(null);
     setError(null);
     setLoading(true);
-    const trendFetch = type === "index" ? getIndexTrendAnalysis(picked) : getTrendAnalysis(picked);
-    const overviewFetch = type === "index" ? getIndexOverview(picked) : getStockProfileOverview(picked);
-    Promise.all([trendFetch, overviewFetch])
-      .then(([trend, ov]) => {
-        setData(trend);
-        setOverview(ov);
-        setLoading(false);
-      })
-      .catch((e) => {
-        setError(e instanceof ApiError ? e.message : "Couldn't load trend analysis.");
+    router.replace(`/trend-analyzer?symbol=${encodeURIComponent(picked)}${type === "index" ? "&market=index" : ""}`, { scroll: false });
+    if (type === "index") {
+      Promise.all([getIndexTrendAnalysis(picked), getIndexOverview(picked)])
+        .then(([trend, ov]) => {
+          setLegacyData(trend);
+          setOverview(ov);
+          setLoading(false);
+        })
+        .catch((e) => {
+          setError(e instanceof ApiError ? e.message : "Couldn't load index analysis.");
+          setLoading(false);
+        });
+      return;
+    }
+
+    Promise.allSettled([getSymbolResearchReport(picked), getStockProfileOverview(picked)])
+      .then(([researchResult, overviewResult]) => {
+        if (researchResult.status === "rejected") {
+          const cause = researchResult.reason;
+          setError(cause instanceof ApiError ? cause.message : "Couldn't load technical analysis.");
+          setLoading(false);
+          return;
+        }
+        setCanonicalData(researchResult.value);
+        if (overviewResult.status === "fulfilled") setOverview(overviewResult.value);
         setLoading(false);
       });
-  }, []);
+  }, [router]);
 
   useEffect(() => {
-    const requestedSymbol = new URLSearchParams(window.location.search).get("symbol")?.trim().toUpperCase();
+    const params = new URLSearchParams(window.location.search);
+    const requestedSymbol = params.get("symbol")?.trim().toUpperCase();
     if (!requestedSymbol) return;
-    const timer = window.setTimeout(() => handleSelect(requestedSymbol, "stock"), 0);
+    const requestedMarket: Market = params.get("market") === "index" ? "index" : "stock";
+    const timer = window.setTimeout(() => handleSelect(requestedSymbol, requestedMarket), 0);
     return () => window.clearTimeout(timer);
   }, [handleSelect]);
 
-  const header = deriveHeader(overview, market);
-  const srLevels = buildSrLevels(data);
+  const header = deriveHeader(overview, market) ?? (market === "stock" && canonicalData
+    ? {
+        name: canonicalData.report.symbol,
+        close: canonicalData.report.reports.support_resistance.spot === null
+          ? null
+          : Number(canonicalData.report.reports.support_resistance.spot),
+        chgPct: null,
+        statLabel: "Confirmed",
+        statValue: canonicalData.report.reports.support_resistance.spot_timeframe ?? "—",
+      }
+    : null);
+  const srLevels = market === "stock" && canonicalData
+    ? canonicalChartLevels(canonicalData.report)
+    : buildSrLevels(legacyData);
+  const chartData = useMemo(() => canonicalData ? canonicalChartData(canonicalData) : undefined, [canonicalData]);
 
   return (
     <div className="mx-auto max-w-[1800px] space-y-6 px-6 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-3">
           <h1 className="font-[family-name:var(--font-heading)] text-2xl font-bold" style={{ color: "var(--text-primary)" }}>
-            Trend Analyzer
+            Technical Analyzer
           </h1>
           {header && (
             <div className="flex items-baseline gap-2">
@@ -146,34 +189,52 @@ export default function TrendAnalyzerPage() {
 
       {!symbol && (
         <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-          Search a stock or index to see its 15m / 1H / 1D / 1W / 1M trend status.
+          Search a stock to open its canonical M / W / D / 1H / 15m technical report, or search an index for the existing index view.
         </p>
       )}
 
       {loading && (
-        <>
+        <div aria-busy="true" aria-live="polite" className="space-y-4">
+          <span className="sr-only">Loading technical analysis.</span>
           <div className="animate-pulse rounded-2xl" style={{ height: 340, backgroundColor: "var(--surface)" }} />
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
             {[0, 1, 2, 3, 4].map((i) => (
               <div key={i} className="animate-pulse rounded-2xl" style={{ height: 260, backgroundColor: "var(--surface)" }} />
             ))}
           </div>
-        </>
+        </div>
       )}
 
       {error && (
-        <p className="text-sm" style={{ color: "var(--down-text)" }}>
-          {error}
-        </p>
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3" style={{ borderColor: "var(--down)", backgroundColor: "var(--down-tint-bg)" }}>
+          <p className="text-sm" style={{ color: "var(--down-text)" }}>{error}</p>
+          {symbol && (
+            <button type="button" onClick={() => handleSelect(symbol, market)} className="rounded-full border px-4 py-2 text-xs font-semibold" style={{ borderColor: "var(--down)", color: "var(--text-primary)" }}>
+              Try again
+            </button>
+          )}
+        </div>
       )}
 
-      {data && header && !loading && (
+      {market === "stock" && canonicalData && header && !loading && (
         <>
-          <TopDownSummaryBanner summary={data.top_down_summary} />
+          <CanonicalTopDownBanner report={canonicalData.report} />
+          <GlassCard className="p-3">
+            <QuickLookChart kind="stock" name={header.name} statLabel={header.statLabel} statValue={header.statValue} srLevels={srLevels} initialData={chartData} />
+          </GlassCard>
+          <CanonicalLevelSummary report={canonicalData.report} />
+          <CanonicalTechnicalGrid report={canonicalData.report} />
+          <CanonicalCoveragePanel report={canonicalData.report} />
+        </>
+      )}
+
+      {market === "index" && legacyData && header && !loading && (
+        <>
+          <TopDownSummaryBanner summary={legacyData.top_down_summary} />
           <GlassCard>
             <QuickLookChart kind={market} name={header.name} statLabel={header.statLabel} statValue={header.statValue} srLevels={srLevels} />
           </GlassCard>
-          <TrendAnalyzerGrid data={data} />
+          <TrendAnalyzerGrid data={legacyData} />
         </>
       )}
     </div>

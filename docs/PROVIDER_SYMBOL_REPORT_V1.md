@@ -11,8 +11,10 @@ runs the canonical Research orchestrator. The inherited Chart Intelligence acqui
 only as a provider transport/normalization boundary; none of its trend, verdict, level, setup or
 scoring logic is executed.
 
-The response includes the canonical report and every provider-attempt status. This lets the UI show
-whether Upstox was ready or unavailable per timeframe instead of silently substituting data.
+The response includes the canonical report, every provider-attempt status, and a chart-only OHLCV
+projection of the exact same M/W/D/1H/15m snapshot. This lets the UI show whether Upstox was ready
+or unavailable per timeframe instead of silently substituting data, and prevents the chart from
+drifting onto a different database or candle history than the engines used.
 
 ## Higher-timeframe finality
 
@@ -27,8 +29,9 @@ are aggregated from observed confirmed sessions and are not represented as calen
 
 ## Deliberate boundaries
 
-- The endpoint does not return or blend a live quote. Existing live quote and developing-candle
-  endpoints remain separate display context.
+- The endpoint does not return or blend a live quote. A developing candle may appear in the chart
+  projection as visibly non-decision context, but confirmed engine verdicts remain based only on
+  closed candles.
 - Delivery, benchmarks, breadth/VIX, F&O, seasonality and official corporate events are not
   fabricated when their raw inputs are absent. Their report sections remain partial or not provided.
 - Trade Setup remains locked and `trade_authorization` remains false.
@@ -37,10 +40,9 @@ are aggregated from observed confirmed sessions and are not represented as calen
 
 ## Next step
 
-Connect the Technical page to this one response and render section states before wiring individual
-evidence details. Provider-backed supplemental context can then be attached to the same orchestration
-request without changing the engine contracts. Theme, font and global colors remain deferred to the
-final presentation pass.
+Attach provider-backed supplemental context (Delivery, benchmarks, breadth/VIX, F&O, seasonality
+and official corporate events) to this same orchestration request without changing the engine
+contracts. Theme, font and global colors remain deferred to the final presentation pass.
 
 ## Credentialed validation
 

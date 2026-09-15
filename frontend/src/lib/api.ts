@@ -55,6 +55,7 @@ import type {
   ChartIntelligenceConfig,
   FrozenAnalysisInput,
 } from "@/types/chart-intelligence";
+import type { SymbolResearchResponse } from "@/types/research-v2";
 
 const PUBLIC_API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8020";
 const API_BASE_URL = typeof window === "undefined"
@@ -416,4 +417,13 @@ export function getIndexTrendAnalysis(indexName: string): Promise<TrendAnalysisR
 
 export function getTrendAnalysis(symbol: string): Promise<TrendAnalysisResponse> {
   return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/trend-analysis`);
+}
+
+export function getSymbolResearchReport(symbol: string): Promise<SymbolResearchResponse> {
+  return apiFetch("/api/v1/research-v2/symbol-report", {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ symbol: symbol.trim().toUpperCase() }),
+  });
 }
