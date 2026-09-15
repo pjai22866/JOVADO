@@ -28,13 +28,15 @@ class ChartDrawingUpdate(BaseModel):
 
 
 @router.get("")
-def get_drawings(symbol: str, timeframe: str, chart_context: ChartContext):
-    return list_drawings(symbol.upper(), timeframe, chart_context)
+def get_drawings(symbol: str, timeframe: str, chart_context: ChartContext | None = None):
+    # chart_context remains accepted so old frontends do not break. It is
+    # source metadata only; a saved drawing is shared across chart pages.
+    return list_drawings(symbol, timeframe, chart_context)
 
 
 @router.post("")
 def post_drawing(body: ChartDrawingCreate):
-    return create_drawing(body.id, body.symbol.upper(), body.timeframe, body.chart_context, body.tool_type, body.data)
+    return create_drawing(body.id, body.symbol, body.timeframe, body.chart_context, body.tool_type, body.data)
 
 
 @router.patch("/{drawing_id}")

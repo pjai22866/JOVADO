@@ -21,18 +21,13 @@ class ChartDrawing(Base):
     not an app user). Single-user app, same as every other per-symbol
     cache table here.
 
-    chart_context separates the two genuinely different chart surfaces
-    a drawing can live on. "quicklook" is shared across all
-    QuickLookChart call sites (Indices drilldown, Trend Analyzer, Scan
-    Hub inline row chart) since they're one component/data source --
-    a drawing made from any of the three shows up in the others for the
-    same symbol+timeframe. "stock_profile" is PriceChart's own bucket,
-    kept separate since it's a different data source and pane layout
-    (approved 2026-09-03)."""
+    chart_context records where a drawing was created. Visibility is
+    canonical by normalized symbol + timeframe, so the same drawing is
+    available from Research, Trend and Chart Intelligence."""
 
     __tablename__ = "chart_drawings"
     __table_args__ = (
-        Index("ix_chart_drawings_lookup", "symbol", "timeframe", "chart_context"),
+        Index("ix_chart_drawings_lookup", "symbol", "timeframe"),
         {"schema": "india"},
     )
 

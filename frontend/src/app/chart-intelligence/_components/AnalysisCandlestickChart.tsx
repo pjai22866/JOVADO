@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   CandlestickSeries,
   ColorType,
@@ -15,6 +15,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { DrawingToolbar } from "@/components/charts/DrawingToolbar";
+import { DrawingPersistenceStatus } from "@/components/charts/DrawingPersistenceStatus";
 import { useDrawingTools } from "@/components/charts/useDrawingTools";
 import type {
   ChartCandle,
@@ -229,13 +230,19 @@ export function AnalysisCandlestickChart({
   const displayedCandle = hoveredCandle ?? developingCandle ?? candles.at(-1)!;
   const displayedState = displayedCandle.state ?? "CONFIRMED";
   const candleDirection = displayedCandle.close >= displayedCandle.open ? "bullish" : "bearish";
-  const { activeTool, setActiveTool, selectedId, deleteSelected } = useDrawingTools({
+  const drawingTimestampForDate = useCallback((date: string) => {
+    const matchingCandle = candles.find((candle) => candle.time.slice(0, 10) === date);
+    return matchingCandle ? Number(toTimestamp(matchingCandle.time)) : null;
+  }, [candles]);
+  const { activeTool, setActiveTool, selectedId, deleteSelected, persistence } = useDrawingTools({
     chart: chartApi,
     series: seriesApi,
     container: drawingContainer,
     symbol,
     timeframe: label,
     chartContext: "chart_intelligence",
+    timeEncoding: "timestamp",
+    timestampForBusinessDate: drawingTimestampForDate,
   });
   const activeIndicatorCount = INDICATOR_LAYERS.filter((layer) => layers[layer]).length;
   const isPlainChart = INDICATOR_LAYERS.every((layer) => !layers[layer]) && levelMode === "off";
@@ -919,6 +926,7 @@ export function AnalysisCandlestickChart({
           <button type="button" title="Open chart fullscreen" onClick={toggleFullscreen}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H3v4M13 3h4v4M7 17H3v-4M13 17h4v-4" /></svg><span>Fullscreen</span></button>
         </div>
         {toolbarStatus}
+        <DrawingPersistenceStatus persistence={persistence} />
       </div>
       {(activeTool || isPlainChart) && (
         <p className={styles.drawingHint} role="status">

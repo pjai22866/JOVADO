@@ -1,53 +1,38 @@
 import { GlassCard } from "@/components/ui/GlassCard";
-import { Badge, toneForSignal } from "@/components/ui/Badge";
+import { Badge } from "@/components/ui/Badge";
 import { MarketStatus } from "./MarketStatus";
 import { StatStrip } from "./StatStrip";
-import type { FundamentalsInfo, PriceInfo, SectorInfo, Verdict } from "@/types/stock-profile";
-
-const SIGNAL_LABEL: Record<string, string> = {
-  STRONG_BUY: "Strong Buy",
-  BUY: "Buy",
-  HOLD: "Hold",
-  SELL: "Sell",
-  STRONG_SELL: "Strong Sell",
-};
+import type { FundamentalsInfo, PriceInfo, SectorInfo } from "@/types/stock-profile";
 
 export function HeroCard({
   symbol,
+  name,
   price,
   sector,
   fundamentals,
-  verdict,
 }: {
   symbol: string;
+  name: string | null;
   price: PriceInfo;
   sector: SectorInfo;
   fundamentals: FundamentalsInfo;
-  verdict: Verdict | null;
 }) {
   const up = (price.change_pct ?? 0) >= 0;
-  const isBullish = verdict?.signal === "STRONG_BUY" || verdict?.signal === "BUY";
-  const isBearish = verdict?.signal === "SELL" || verdict?.signal === "STRONG_SELL";
-  const glow =
-    verdict && (verdict.confidence_band === "VERY_HIGH" || verdict.confidence_band === "HIGH")
-      ? isBullish
-        ? "teal"
-        : isBearish
-          ? "red"
-          : "none"
-      : "none";
 
   return (
-    <GlassCard glow={glow} className="relative">
+    <GlassCard className="relative">
       <div className="flex flex-wrap items-start justify-between gap-6">
         {/* Left: symbol, tags, price */}
         <div>
           <div className="flex items-center gap-2">
             <h1 className="font-[family-name:var(--font-heading)] text-3xl font-bold" style={{ color: "var(--text-primary)" }}>
-              {symbol}
+              {name ?? symbol}
             </h1>
             <Badge tone="dim">NSE</Badge>
             <MarketStatus />
+          </div>
+          <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+            {symbol} · {[sector.sector, sector.industry].filter(Boolean).join(" / ") || "Industry unavailable"}
           </div>
           <div className="mt-2 flex items-baseline gap-3">
             <span className="font-[family-name:var(--font-heading)] text-2xl font-semibold" style={{ color: "var(--text-primary)" }}>
@@ -64,28 +49,16 @@ export function HeroCard({
           </div>
         </div>
 
-        {/* Right: Smart Engine score */}
-        <div>
-          {verdict ? (
-            <>
-              <div className="flex items-baseline gap-2">
-                <span
-                  className="font-[family-name:var(--font-heading)] text-2xl font-bold"
-                  style={{ color: isBullish ? "var(--accent-peak)" : isBearish ? "var(--down-text)" : "var(--text-primary)" }}
-                >
-                  {verdict.confidence}%
-                </span>
-                <Badge tone={toneForSignal(verdict.signal)}>{SIGNAL_LABEL[verdict.signal] ?? verdict.signal}</Badge>
-              </div>
-              <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-                {verdict.confidence_band.replace("_", " ")} confidence
-              </div>
-            </>
-          ) : (
-            <div className="text-xs" style={{ color: "var(--text-secondary)" }}>
-              Verdict unavailable — insufficient price history
-            </div>
-          )}
+        <div className="max-w-72 border-l pl-6" style={{ borderColor: "var(--border)" }}>
+          <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
+            JOVADO analysis status
+          </div>
+          <div className="mt-1 font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
+            Decision pending
+          </div>
+          <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
+            Clean-room analysis engines are not wired to this Research view yet.
+          </p>
         </div>
       </div>
 

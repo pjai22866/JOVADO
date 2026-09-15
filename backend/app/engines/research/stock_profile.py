@@ -89,6 +89,20 @@ def _sector_info(symbol: str) -> dict:
     return {"sector": row.sector, "industry": row.industry}
 
 
+def _company_name(symbol: str) -> str | None:
+    """Display name from JOVADO's local NSE catalogue.
+
+    This is identity metadata only; returning ``None`` keeps the profile
+    usable while a fresh database is still building its instrument master.
+    """
+    with engine.connect() as con:
+        row = con.execute(
+            text("SELECT name FROM india.nse_symbols WHERE symbol=:symbol"),
+            {"symbol": symbol},
+        ).fetchone()
+    return str(row.name).strip() if row is not None and row.name else None
+
+
 def _volume_info(df: pd.DataFrame) -> dict:
     vol = df["volume"].dropna()
     if len(vol) == 0:
@@ -120,6 +134,7 @@ def get_overview(symbol: str) -> dict:
 
     return {
         "symbol": symbol,
+        "name": _company_name(symbol),
         "price": {
             "close": close,
             "date": fmt_date(last["DATE"]),
@@ -130,6 +145,7 @@ def get_overview(symbol: str) -> dict:
             "prev_close": prev_close,
             "high_52w": high_52w,
             "low_52w": low_52w,
+            "history_sessions": len(df),
         },
         "volume": _volume_info(df),
         "sector": _sector_info(symbol),

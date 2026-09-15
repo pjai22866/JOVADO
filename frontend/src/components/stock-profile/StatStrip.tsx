@@ -8,15 +8,15 @@ function fmtRupee(value: number | null): string {
 // marker shows where price currently sits between the two, values
 // labeled at each end, all still inline so it matches the other single-
 // line fields in the strip.
-function RangeField({ low, high, price }: { low: number; high: number; price: number }) {
+function RangeField({ low, high, price, sessions }: { low: number; high: number; price: number; sessions?: number }) {
   const pct = high > low ? Math.min(1, Math.max(0, (price - low) / (high - low))) * 100 : 50;
   return (
     <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap pl-3" style={{ borderLeft: "1px solid var(--border)" }}>
       <span className="text-[9px] font-medium uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
-        52W Range
+        {sessions !== undefined && sessions < 252 ? "Since listing" : "52W Range"}
       </span>
       <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-        ₹{low.toFixed(0)}
+        ₹{low.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
       </span>
       <div className="relative h-1 w-14 rounded-full" style={{ backgroundColor: "var(--border)" }}>
         <div
@@ -25,7 +25,7 @@ function RangeField({ low, high, price }: { low: number; high: number; price: nu
         />
       </div>
       <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-        ₹{high.toFixed(0)}
+        ₹{high.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
       </span>
     </div>
   );
@@ -75,10 +75,10 @@ export function StatStrip({
       <Field first label="Open" value={fmtRupee(price.open)} />
       <Field label="High" value={fmtRupee(price.high)} />
       <Field label="Low" value={fmtRupee(price.low)} />
+      <Field label="Close" value={fmtRupee(price.close)} />
       <Field label="Prev Close" value={fmtRupee(price.prev_close)} />
-      <RangeField low={price.low_52w} high={price.high_52w} price={price.close} />
+      <RangeField low={price.low_52w} high={price.high_52w} price={price.close} sessions={price.history_sessions} />
       <Field label="Sector" value={sector.sector ?? "—"} truncate />
-      <Field label="Industry" value={sector.industry ?? "—"} truncate />
       <Field label="Mkt Cap" value={fundamentals.market_cap_str ?? "—"} />
       <Field label="P/E" value={fundamentals.pe_ratio !== null ? fundamentals.pe_ratio.toFixed(2) : "—"} />
     </div>

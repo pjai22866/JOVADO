@@ -113,8 +113,8 @@ export class DrawingManager {
 
   private handleClick = (param: MouseEventParams<Time>): void => {
     if (!this.activeTool || param.point === undefined || param.point === null) return;
-    const time = param.time;
-    if (time === undefined) return;
+    const time = param.time ?? this.chart.timeScale().coordinateToTime(param.point.x);
+    if (time === undefined || time === null) return;
     const price = this.series.coordinateToPrice(param.point.y);
     if (price === null) return;
 
@@ -131,6 +131,7 @@ export class DrawingManager {
     const primitive = this.createPrimitive(id, toolType, points);
     this.primitives.set(id, primitive);
     this.series.attachPrimitive(primitive);
+    primitive.triggerUpdate();
     this.callbacks.onCreate(id, toolType, points);
   };
 

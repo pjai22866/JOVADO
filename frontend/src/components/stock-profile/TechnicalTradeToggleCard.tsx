@@ -15,11 +15,14 @@ export function TechnicalTradeToggleCard({ technical, tradeSetup }: { technical:
   const [tab, setTab] = useState<Tab>("technical");
 
   return (
-    <GlassCard className="flex h-[684px] flex-col">
-      <div className="mb-3 flex shrink-0 gap-1">
+    <GlassCard className="flex flex-col">
+      <div className="mb-3 flex shrink-0 gap-1" role="tablist" aria-label="Research review">
         <button
           type="button"
           onClick={() => setTab("technical")}
+          role="tab"
+          aria-selected={tab === "technical"}
+          aria-controls="research-technical-panel"
           className="rounded-full px-3.5 py-1.5 text-xs font-medium"
           style={{
             backgroundColor: tab === "technical" ? "var(--accent-dim)" : "transparent",
@@ -31,6 +34,9 @@ export function TechnicalTradeToggleCard({ technical, tradeSetup }: { technical:
         <button
           type="button"
           onClick={() => setTab("trade-setup")}
+          role="tab"
+          aria-selected={tab === "trade-setup"}
+          aria-controls="research-trade-setup-panel"
           className="rounded-full px-3.5 py-1.5 text-xs font-medium"
           style={{
             backgroundColor: tab === "trade-setup" ? "var(--accent-dim)" : "transparent",
@@ -40,12 +46,13 @@ export function TechnicalTradeToggleCard({ technical, tradeSetup }: { technical:
           Trade setup
         </button>
       </div>
-      {/* Fixed to match PriceChart's own rendered height (toolbar + 520px
-          chart + zoom row + padding) so the two cards' tops AND bottoms
-          line up as one visual row — a taller Trade Setup tab scrolls
-          internally here instead of stretching this card past the
-          chart's height. */}
-      <div className="min-h-0 flex-1 overflow-y-auto">{tab === "technical" ? technical : tradeSetup}</div>
+      <div
+        id={tab === "technical" ? "research-technical-panel" : "research-trade-setup-panel"}
+        role="tabpanel"
+        className="min-h-0 flex-1"
+      >
+        {tab === "technical" ? technical : tradeSetup}
+      </div>
     </GlassCard>
   );
 }

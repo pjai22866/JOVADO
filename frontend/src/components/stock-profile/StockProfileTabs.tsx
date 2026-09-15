@@ -5,8 +5,8 @@ import { useSearchParams } from "next/navigation";
 import { SubTabs, TAB_LABELS, type TabLabel } from "./SubTabs";
 import { ChartRow } from "./ChartRow";
 import { PriceChart } from "./PriceChart";
-import { TechnicalSummaryCard } from "./TechnicalSummaryCard";
-import { TradeSetupCard } from "./TradeSetupCard";
+import { ResearchTechnicalPanel } from "./ResearchTechnicalPanel";
+import { ResearchTradeSetupPanel } from "./ResearchTradeSetupPanel";
 import { TechnicalTradeToggleCard } from "./TechnicalTradeToggleCard";
 import { MiniCardRow } from "./MiniCardRow";
 import { DeliveryVolumeTab } from "./delivery/DeliveryVolumeTab";
@@ -16,35 +16,19 @@ import { CorpActionTab } from "./corp-action/CorpActionTab";
 import type {
   ChartJumpTarget,
   DeliveryInfo,
-  IntradayActionLevels,
   OiSummary,
-  PriceInfo,
   SeasonalityMonth,
-  TrendInfo,
-  Verdict,
 } from "@/types/stock-profile";
 
 export function StockProfileTabs({
   symbol,
   hasIntraday,
-  verdict,
-  price,
-  intradayActionLevels,
-  dailyTrend,
-  weeklySmaTrend,
-  hourlyTrend,
   delivery,
   seasonality,
   oiSummary,
 }: {
   symbol: string;
   hasIntraday: boolean;
-  verdict: Verdict | null;
-  price: PriceInfo;
-  intradayActionLevels: IntradayActionLevels;
-  dailyTrend: TrendInfo;
-  weeklySmaTrend: TrendInfo | null;
-  hourlyTrend: TrendInfo | null;
   delivery: DeliveryInfo;
   seasonality: SeasonalityMonth[];
   oiSummary: OiSummary;
@@ -70,7 +54,7 @@ export function StockProfileTabs({
 
   return (
     <>
-      <SubTabs activeTab={activeTab} onTabChange={setActiveTab} />
+      <SubTabs symbol={symbol} activeTab={activeTab} onTabChange={setActiveTab} />
 
       {activeTab === "Overview" && (
         <div className="mt-6 space-y-6">
@@ -85,17 +69,8 @@ export function StockProfileTabs({
             }
             sidebar={
               <TechnicalTradeToggleCard
-                technical={
-                  <TechnicalSummaryCard
-                    verdict={verdict}
-                    price={price.close}
-                    dailyTrend={dailyTrend}
-                    weeklySmaTrend={weeklySmaTrend}
-                    hourlyTrend={hourlyTrend}
-                    intradayActionLevels={intradayActionLevels}
-                  />
-                }
-                tradeSetup={<TradeSetupCard verdict={verdict} price={price.close} intradayLevels={intradayActionLevels} />}
+                technical={<ResearchTechnicalPanel symbol={symbol} />}
+                tradeSetup={<ResearchTradeSetupPanel />}
               />
             }
           />

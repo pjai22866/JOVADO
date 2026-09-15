@@ -16,6 +16,7 @@ import {
 import { getIndexQuicklookChart, getStockQuicklookChart } from "@/lib/api";
 import { IndicatorCheckbox } from "@/components/ui/IndicatorCheckbox";
 import { DrawingToolbar } from "@/components/charts/DrawingToolbar";
+import { DrawingPersistenceStatus } from "@/components/charts/DrawingPersistenceStatus";
 import { useDrawingTools } from "@/components/charts/useDrawingTools";
 import type { QuicklookBar, QuicklookChartResponse, QuicklookTimeframe } from "@/types/all-index";
 import type { QuickLookKind } from "./useQuickLookHover";
@@ -148,13 +149,14 @@ export function QuickLookChart({
   const [chartApi, setChartApi] = useState<IChartApi | null>(null);
   const [seriesApi, setSeriesApi] = useState<ISeriesApi<"Candlestick"> | null>(null);
   const [drawingContainer, setDrawingContainer] = useState<HTMLDivElement | null>(null);
-  const { activeTool, setActiveTool, selectedId, deleteSelected } = useDrawingTools({
+  const { activeTool, setActiveTool, selectedId, deleteSelected, persistence } = useDrawingTools({
     chart: chartApi,
     series: seriesApi,
     container: drawingContainer,
     symbol: name,
     timeframe,
     chartContext: "quicklook",
+    timeEncoding: timeframe === "15m" || timeframe === "1h" ? "timestamp" : "business-day",
   });
 
   useEffect(() => {
@@ -620,6 +622,7 @@ export function QuickLookChart({
           )}
 
           <DrawingToolbar activeTool={activeTool} onSetActiveTool={setActiveTool} selectedId={selectedId} onDeleteSelected={deleteSelected} />
+          <DrawingPersistenceStatus persistence={persistence} />
         </div>
       </div>
 

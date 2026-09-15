@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
 import { QuickLookChart } from "@/components/indices/QuickLookChart";
 import { TrendAnalyzerGrid } from "@/components/trend-analyzer/TrendAnalyzerGrid";
@@ -84,7 +84,7 @@ export default function TrendAnalyzerPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  function handleSelect(picked: string, type: Market) {
+  const handleSelect = useCallback((picked: string, type: Market) => {
     setSymbol(picked);
     setMarket(type);
     setOverview(null);
@@ -103,7 +103,14 @@ export default function TrendAnalyzerPage() {
         setError(e instanceof ApiError ? e.message : "Couldn't load trend analysis.");
         setLoading(false);
       });
-  }
+  }, []);
+
+  useEffect(() => {
+    const requestedSymbol = new URLSearchParams(window.location.search).get("symbol")?.trim().toUpperCase();
+    if (!requestedSymbol) return;
+    const timer = window.setTimeout(() => handleSelect(requestedSymbol, "stock"), 0);
+    return () => window.clearTimeout(timer);
+  }, [handleSelect]);
 
   const header = deriveHeader(overview, market);
   const srLevels = buildSrLevels(data);

@@ -6,6 +6,7 @@ import {
   CandlestickSeries,
   HistogramSeries,
   LineSeries,
+  LineStyle,
   type IChartApi,
   type ISeriesApi,
   type MouseEventParams,
@@ -14,6 +15,7 @@ import { getStockProfileChart } from "@/lib/api";
 import { ComparisonPane } from "./ComparisonPane";
 import { IndicatorCheckbox } from "@/components/ui/IndicatorCheckbox";
 import { DrawingToolbar } from "@/components/charts/DrawingToolbar";
+import { DrawingPersistenceStatus } from "@/components/charts/DrawingPersistenceStatus";
 import { useDrawingTools } from "@/components/charts/useDrawingTools";
 import type { ChartBar, ChartJumpTarget, ChartTimeframe } from "@/types/stock-profile";
 
@@ -36,6 +38,8 @@ const OVERLAY_TOGGLES: { key: OverlayKey; label: string }[] = [
   { key: "bb", label: "Bollinger" },
 ];
 
+const CHART_PREFERENCES_KEY = "jovado:stock-profile-chart-preferences:v1";
+
 function readThemeColors() {
   const style = getComputedStyle(document.documentElement);
   const v = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
@@ -46,6 +50,11 @@ function readThemeColors() {
     down: v("--down", "#F87171"),
     accentPeak: v("--accent-peak", "#5CFFDA"),
     accent: v("--accent", "#0F766E"),
+    rsi: v("--chart-rsi", "#2563EB"),
+    rsiBand: v("--chart-rsi-upper", "#94A3B8"),
+    volumeUp: v("--chart-volume-up", "#22D3EE"),
+    volumeDown: v("--chart-volume-down", "#FB923C"),
+    volumeAverage: v("--chart-volume-ma", "#E2E8F0"),
     // Dimmer than accentPeak (vwap) and distinct from accent (ema_20) so
     // a fast 9-period EMA doesn't visually collide with either.
     ema9: "color-mix(in srgb, var(--accent-peak) 50%, var(--text-secondary))",
@@ -83,7 +92,7 @@ export function PriceChart({
   const [timeframe, setTimeframe] = useState<ChartTimeframe>("1d");
   const [bars, setBars] = useState<ChartBar[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showRsi, setShowRsi] = useState(false);
+  const [showRsi, setShowRsi] = useState(true);
   const [overlays, setOverlays] = useState<Record<OverlayKey, boolean>>({
     ema_9: false,
     ema_20: false,
@@ -98,6 +107,36 @@ export function PriceChart({
 
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const indicatorsRef = useRef<HTMLDivElement>(null);
+  const [preferencesReady, setPreferencesReady] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const saved = window.localStorage.getItem(CHART_PREFERENCES_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved) as {
+            timeframe?: ChartTimeframe;
+            showRsi?: boolean;
+            overlays?: Partial<Record<OverlayKey, boolean>>;
+          };
+          if (TIMEFRAMES.some((item) => item.value === parsed.timeframe)) setTimeframe(parsed.timeframe!);
+          if (typeof parsed.showRsi === "boolean") setShowRsi(parsed.showRsi);
+          if (parsed.overlays) setOverlays((current) => ({ ...current, ...parsed.overlays }));
+        }
+      } catch {
+        // Invalid browser-local data falls back to the safe defaults; the
+        // next valid preference change replaces it.
+      } finally {
+        setPreferencesReady(true);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!preferencesReady) return;
+    window.localStorage.setItem(CHART_PREFERENCES_KEY, JSON.stringify({ timeframe, showRsi, overlays }));
+  }, [preferencesReady, timeframe, showRsi, overlays]);
 
   // Mirrors of chartRef/candlesRef as state, purely so useDrawingTools'
   // effect re-runs once they're actually created -- refs alone don't
@@ -105,13 +144,14 @@ export function PriceChart({
   const [chartApi, setChartApi] = useState<IChartApi | null>(null);
   const [seriesApi, setSeriesApi] = useState<ISeriesApi<"Candlestick"> | null>(null);
   const [drawingContainer, setDrawingContainer] = useState<HTMLDivElement | null>(null);
-  const { activeTool, setActiveTool, selectedId, deleteSelected } = useDrawingTools({
+  const { activeTool, setActiveTool, selectedId, deleteSelected, persistence } = useDrawingTools({
     chart: chartApi,
     series: seriesApi,
     container: drawingContainer,
     symbol,
     timeframe,
     chartContext: "stock_profile",
+    timeEncoding: timeframe === "15m" || timeframe === "1h" ? "timestamp" : "business-day",
   });
 
   useEffect(() => {
@@ -211,40 +251,25 @@ export function PriceChart({
     setDrawingContainer(containerRef.current);
 
     if (showRsi) {
-      const rsiSeries = chart.addSeries(LineSeries, { color: colors.accentPeak, lineWidth: 2, priceLineVisible: false }, 1);
+      const rsiSeries = chart.addSeries(LineSeries, { color: colors.rsi, lineWidth: 2, priceLineVisible: false }, 1);
       rsiSeries.setData(
         bars
           .filter((b) => b.rsi !== null)
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           .map((b) => ({ time: b.date, value: b.rsi as number })) as any
       );
-      chart.panes()[1]?.setHeight(90);
+      rsiSeries.createPriceLine({ price: 60, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI UPPER 60" });
+      rsiSeries.createPriceLine({ price: 40, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI LOWER 40" });
+      chart.panes()[1]?.setHeight(100);
       chart.priceScale("right", 1).applyOptions({ scaleMargins: { top: 0.15, bottom: 0.15 } });
       rsiRef.current = rsiSeries;
     } else {
       rsiRef.current = null;
     }
 
-    const hasDeliv = bars.some((b) => b.deliv_pct !== null);
-    if (hasDeliv) {
-      const deliveryPaneIndex = showRsi ? 2 : 1;
-      const deliverySeries = chart.addSeries(HistogramSeries, { color: colors.up, priceLineVisible: false }, deliveryPaneIndex);
-      deliverySeries.setData(
-        bars
-          .filter((b) => b.deliv_pct !== null)
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          .map((b) => ({ time: b.date, value: b.deliv_pct as number })) as any
-      );
-      chart.panes()[deliveryPaneIndex]?.setHeight(70);
-      chart.priceScale("right", deliveryPaneIndex).applyOptions({ scaleMargins: { top: 0.1, bottom: 0 } });
-    }
-
     const hasVolume = bars.some((b) => b.volume !== null);
     if (hasVolume) {
-      // Real traded volume — distinct from the delivery-% histogram
-      // above. Each bar colored by its own close-vs-open direction,
-      // not a single flat series color.
-      const volumePaneIndex = (showRsi ? 1 : 0) + (hasDeliv ? 1 : 0) + 1;
+      const volumePaneIndex = showRsi ? 2 : 1;
       const volumeSeries = chart.addSeries(HistogramSeries, { color: colors.up, priceLineVisible: false }, volumePaneIndex);
       volumeSeries.setData(
         bars
@@ -252,11 +277,26 @@ export function PriceChart({
           .map((b) => ({
             time: b.date,
             value: b.volume as number,
-            color: b.close >= b.open ? colors.up : colors.down,
+            color: b.close >= b.open ? colors.volumeUp : colors.volumeDown,
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
           })) as any
       );
-      chart.panes()[volumePaneIndex]?.setHeight(70);
+      const movingWindow: number[] = [];
+      const volumeAverageData = bars.flatMap((bar) => {
+        if (bar.volume === null) return [];
+        movingWindow.push(bar.volume);
+        if (movingWindow.length > 20) movingWindow.shift();
+        if (movingWindow.length < 20) return [];
+        return [{ time: bar.date, value: movingWindow.reduce((sum, value) => sum + value, 0) / 20 }];
+      });
+      const volumeAverage = chart.addSeries(
+        LineSeries,
+        { color: colors.volumeAverage, lineWidth: 2, priceLineVisible: false, title: "VOL SMA 20" },
+        volumePaneIndex,
+      );
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      volumeAverage.setData(volumeAverageData as any);
+      chart.panes()[volumePaneIndex]?.setHeight(95);
       chart.priceScale("right", volumePaneIndex).applyOptions({ scaleMargins: { top: 0.1, bottom: 0 } });
       volumeRef.current = volumeSeries;
     }
@@ -283,8 +323,8 @@ export function PriceChart({
   }, [bars, showRsi]);
 
   // Overlay toggles (EMA/VWAP/Bollinger): add/remove individual lines on
-  // the existing chart instance, without recreating candles/RSI/delivery/
-  // volume. Safe to do incrementally — every overlay targets pane 0,
+  // the existing chart instance, without recreating candles/RSI/volume.
+  // Safe to do incrementally — every overlay targets pane 0,
   // which always exists, so there's no pane-clamping risk here (see the
   // effect above for why RSI can't be managed this same lightweight way).
   useEffect(() => {
@@ -495,6 +535,12 @@ export function PriceChart({
               </div>
 
               <DrawingToolbar activeTool={activeTool} onSetActiveTool={setActiveTool} selectedId={selectedId} onDeleteSelected={deleteSelected} />
+              <DrawingPersistenceStatus persistence={persistence} />
+              {preferencesReady && (
+                <span className="text-[11px]" style={{ color: "var(--text-secondary)" }} role="status">
+                  Chart view saved on this browser
+                </span>
+              )}
 
               <div className="flex gap-1 text-xs">
                 <button onClick={handleScreenshot} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)}>

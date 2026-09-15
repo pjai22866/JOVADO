@@ -8,6 +8,7 @@ export interface PriceInfo {
   prev_close: number | null;
   high_52w: number;
   low_52w: number;
+  history_sessions?: number;
 }
 
 export interface VolumeInfo {
@@ -272,6 +273,7 @@ export interface CachedVerdict {
 
 export interface StockProfileOverview {
   symbol: string;
+  name: string | null;
   price: PriceInfo;
   volume: VolumeInfo;
   sector: SectorInfo;

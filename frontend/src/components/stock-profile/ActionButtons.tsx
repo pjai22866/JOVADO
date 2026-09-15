@@ -1,8 +1,8 @@
 "use client";
 
-const ACTIONS = ["Watchlist", "Alert", "Compare", "AI Report"];
+const ACTIONS = ["Watchlist", "Alert", "Compare"];
 
-// No-op for now — Watchlist/Alerts/Compare/AI Report are all future
+// No-op for now — Watchlist, Alert and Compare are future
 // builds with their own backend work; these buttons exist so the hero
 // row's layout is final now instead of shifting later.
 export function ActionButtons() {
@@ -12,6 +12,8 @@ export function ActionButtons() {
         <button
           key={action}
           type="button"
+          disabled
+          title={`${action} wiring is coming in a later phase`}
           className="rounded-full border px-3.5 py-1.5 text-xs font-medium"
           style={{ borderColor: "var(--border)", color: "var(--text-secondary)", backgroundColor: "var(--surface)" }}
         >

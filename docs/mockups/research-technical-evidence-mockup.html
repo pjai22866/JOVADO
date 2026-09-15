@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JOVADO — Technical Review Mockup</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #04100e; --nav: #020806; --surface: #0a211d; --raised: #102b25;
+      --border: #14342e; --border-strong: #3f6d63; --text: #e8f5f2; --muted: #a8c6c0;
+      --subtle: #83afa6; --brand: #34e6b8; --positive: #34e6b8; --negative: #f87171;
+      --warning: #fbbf24; --info: #60a5fa; --cyan: #38bdf8; --violet: #a78bfa;
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --canvas: #e3f1ec; --nav: #d6e9e3; --surface: #fff; --raised: #f4faf8;
+      --border: #94b8ad; --border-strong: #4f8272; --text: #083e38; --muted: #315f56;
+      --subtle: #4d766c; --brand: #0f766e; --positive: #0b7a70; --negative: #b91c1c;
+      --warning: #a85b06; --info: #1d4ed8; --cyan: #0369a1; --violet: #7c3aed;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; }
+    body { min-width: 320px; margin: 0; background: var(--canvas); color: var(--text); font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    a { color: inherit; text-decoration: none; }
+    button { color: inherit; font: inherit; cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+    .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-variant-numeric: tabular-nums; }
+    .top { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 18px; min-height: 60px; padding: 8px 25px; background: color-mix(in srgb, var(--nav) 94%, transparent); border-bottom: 1px solid var(--border); backdrop-filter: blur(14px); }
+    .logo { font-size: 17px; font-weight: 850; letter-spacing: .08em; }
+    .logo i { display: inline-grid; place-items: center; width: 25px; height: 25px; margin-right: 8px; border-radius: 7px; background: var(--brand); color: #020806; font-style: normal; letter-spacing: -.08em; }
+    .return { padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 8px; color: var(--brand); font-weight: 750; }
+    .topnav { display: flex; align-items: center; gap: 6px; }
+    .topnav a { padding: 8px 11px; border-radius: 7px; color: var(--muted); font-size: 12px; font-weight: 750; }
+    .topnav a.active { background: var(--raised); color: var(--brand); }
+    .theme { margin-left: auto; min-height: 36px; padding: 0 12px; background: transparent; border: 1px solid var(--border-strong); border-radius: 8px; }
+    main { width: min(calc(100% - 36px), 1480px); margin: 0 auto; padding: 26px 0 50px; }
+    .demo { padding: 10px 13px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border)); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); color: var(--muted); font-size: 12px; }
+    .demo strong { color: var(--warning); }
+    .intro { display: flex; justify-content: space-between; gap: 20px; align-items: end; margin: 24px 2px 16px; }
+    .eyebrow { margin: 0 0 5px; color: var(--brand); font-size: 10px; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { margin-bottom: 7px; font-size: clamp(28px, 3vw, 42px); line-height: 1.08; letter-spacing: -.035em; }
+    h2 { margin-bottom: 0; font-size: 19px; }
+    h3 { margin-bottom: 0; font-size: 14px; }
+    .muted { color: var(--muted); }
+    .subtle { color: var(--subtle); }
+    .small { font-size: 11px; }
+    .positive { color: var(--positive); }
+    .warning { color: var(--warning); }
+    .info { color: var(--info); }
+    .negative { color: var(--negative); }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; }
+    .control-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 12px; }
+    .search-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; align-items: end; margin: 14px 0; }
+    .search-row label { display: block; margin-bottom: 5px; color: var(--subtle); font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    .search-row input { width: 100%; min-height: 42px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); color: var(--text); }
+    .search-row button { min-height: 42px; padding: 0 16px; border: 1px solid var(--brand); border-radius: 8px; background: var(--brand); color: #020806; font-weight: 800; }
+    .empty { margin-top: 18px; padding: 26px; }
+    .empty h2 { margin-bottom: 8px; }
+    .tf-buttons { display: flex; flex-wrap: wrap; gap: 5px; }
+    .tf-buttons button { min-width: 58px; min-height: 37px; border: 1px solid var(--border-strong); border-radius: 7px; background: transparent; font-size: 12px; font-weight: 800; }
+    .tf-buttons button.selected { background: var(--brand); border-color: var(--brand); color: #020806; }
+    .status { display: inline-flex; align-items: center; min-height: 25px; padding: 3px 9px; border: 1px solid currentColor; border-radius: 99px; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+    .statuses { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .section { margin-top: 20px; }
+    .section-head { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin: 0 2px 10px; }
+    .grid2 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+    .card { padding: 18px; min-width: 0; }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 13px; border-bottom: 1px solid var(--border); }
+    .row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 12px; }
+    .row:last-child { border-bottom: 0; }
+    .row span { color: var(--muted); }
+    .row b { text-align: right; }
+    .lead { display: grid; grid-template-columns: 1.2fr 1fr 1fr; overflow: hidden; }
+    .lead > div { padding: 18px; border-right: 1px solid var(--border); }
+    .lead > div:last-child { border-right: 0; }
+    .lead strong { display: block; margin-top: 5px; font-size: 18px; }
+    .lead p { margin: 7px 0 0; font-size: 12px; color: var(--muted); }
+    .chart-panel { padding: 16px; }
+    .mini-title { font-size: 10px; color: var(--subtle); font-weight: 800; text-transform: uppercase; letter-spacing: .1em; }
+    .rsi-chart { display: block; width: 100%; height: 170px; margin-top: 8px; }
+    .band-key { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 4px; font-size: 11px; color: var(--muted); }
+    .key { display: inline-block; width: 14px; height: 3px; margin-right: 5px; vertical-align: 3px; background: var(--info); }
+    .key.band { background: var(--subtle); }
+    .ma-list { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 13px; }
+    .ma { padding: 11px; background: var(--raised); border-radius: 8px; }
+    .ma span { color: var(--subtle); font-size: 10px; }
+    .ma b { display: block; margin-top: 4px; }
+    .context-note { padding: 11px 12px; margin-top: 11px; border-left: 3px solid var(--warning); border-radius: 7px; background: color-mix(in srgb, var(--warning) 8%, var(--surface)); color: var(--muted); font-size: 11px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th { padding: 10px; text-align: left; color: var(--subtle); font-size: 10px; text-transform: uppercase; border-bottom: 1px solid var(--border-strong); }
+    td { padding: 10px; border-bottom: 1px solid var(--border); }
+    td:last-child, th:last-child { text-align: right; }
+    .table-wrap { overflow-x: auto; }
+    .footer { display: flex; justify-content: space-between; gap: 14px; padding: 18px 0; margin-top: 22px; border-top: 1px solid var(--border); color: var(--subtle); font-size: 11px; }
+    @media (max-width: 860px) { .lead { grid-template-columns: 1fr; } .lead > div { border-right: 0; border-bottom: 1px solid var(--border); } .grid2, .grid3 { grid-template-columns: 1fr; } }
+    @media (max-width: 540px) { .top { flex-wrap: wrap; padding: 8px 12px; } .logo { width: 100%; } .topnav { order: 3; width: 100%; } .theme { margin-left: auto; } main { width: min(calc(100% - 22px),1480px); } .intro, .section-head, .footer { flex-direction: column; align-items: start; } .ma-list { grid-template-columns: 1fr; } .tf-buttons button { min-height: 44px; } .search-row { grid-template-columns: 1fr; } }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+  <header class="top"><a class="logo" href="research-unified-longform-mockup.html"><i>J</i>JOVADO</a><nav class="topnav" aria-label="Research and Trend mockup destinations"><a id="researchNavLink" href="research-unified-longform-mockup.html?symbol=RADHIKAJWE&amp;tf=D#technical">Research</a><a class="active" href="#technicalContent" aria-current="page">Trend · Technical</a></nav><a class="return" id="backLink" href="research-unified-longform-mockup.html?symbol=RADHIKAJWE&amp;tf=D#technical">← Back to stock research</a><button class="theme" id="themeToggle" aria-label="Switch to light theme">Light theme</button></header>
+  <main>
+    <div class="demo"><strong>SEEDED DEMO</strong> · Technical readings and values are illustrative only. The timeframe selector previews the summary above; the detailed cards below remain a labeled Daily example. No stock data or decision engine is connected.</div>
+    <div class="intro"><div><p class="eyebrow" id="entryContext">JOVADO / Trend / Shared technical review</p><h1><span id="selectedName">Radhika Jeweltech</span> <span class="muted">/ Technical</span></h1><p class="muted">One technical destination for Trend search and Research drill-down. No trade recommendation, score or setup is released here.</p></div><span class="status warning">Analysis only · setup pending</span></div>
+    <form class="search-row" id="trendSearchForm"><div><label for="trendSymbol">Search stock in Trend</label><input id="trendSymbol" value="RADHIKAJWE" autocomplete="off" spellcheck="false" aria-describedby="searchHelp"><span class="small subtle" id="searchHelp">Enter RADHIKAJWE to preview the seeded dossier. Other symbols show an honest no-demo-data state.</span></div><button type="submit">Open technical</button></form>
+    <section class="panel control-row" aria-label="Technical timeframe selector"><div class="tf-buttons" id="tfButtons"><button data-tf="M">1M</button><button data-tf="W">1W</button><button data-tf="D" class="selected">1D</button><button data-tf="1H">1H</button><button data-tf="15m">15m</button></div><div class="statuses"><span class="status positive" id="confirmationState">Daily confirmed</span><span class="status info" id="snapshotState">Snapshot complete · 5/5 TF</span></div></section>
+
+    <section class="panel empty" id="noSeededData" hidden><p class="eyebrow">No seeded sample</p><h2>Technical preview unavailable for <span id="emptySymbol"></span></h2><p class="muted">This is a static design mockup. The production Trend page will fetch the selected stock’s own technical reports; this preview never reuses Radhika readings for another symbol.</p></section>
+    <div id="technicalContent">
+
+    <section class="section" aria-labelledby="reading-title"><div class="section-head"><div><p class="eyebrow">Selected timeframe</p><h2 id="reading-title">Daily technical reading</h2></div><span class="subtle small" id="asOf">Confirmed through 04 Sep 2026 · 15:30 IST</span></div><div class="panel lead"><div><span class="mini-title">Trend and phase</span><strong class="positive" id="trend">Bullish · Impulse</strong><p>Trend state and health come from confirmed candles, not a weighted signal.</p></div><div><span class="mini-title">Momentum and path</span><strong class="positive" id="momentum">Positive expanding</strong><p>RSI wave, MACD and velocity are shown independently.</p></div><div><span class="mini-title">Structure and participation</span><strong class="info" id="structure">Bullish BOS</strong><p>Volume and delivery are supporting observations, not trade triggers.</p></div></div></section>
+
+    <section class="section" aria-labelledby="rsi-title"><div class="section-head"><div><p class="eyebrow">Momentum / 01 · Daily example</p><h2 id="rsi-title">RSI · 60 / 40 control bands</h2></div><span class="subtle small">Middle guide deliberately omitted</span></div><div class="grid2"><article class="panel chart-panel"><span class="mini-title">RSI 14 · illustrative Daily wave</span><svg class="rsi-chart" viewBox="0 0 800 170" role="img" aria-labelledby="rsi-svg-title"><title id="rsi-svg-title">Seeded Daily RSI wave with upper 60 and lower 40 lines</title><g stroke="var(--border)" stroke-width="1"><path d="M20 25H780M20 145H780"/></g><g stroke="var(--subtle)" stroke-width="1.5" stroke-dasharray="4 6"><path d="M20 66H780M20 116H780"/></g><g fill="var(--subtle)" font-size="12"><text x="746" y="60">60</text><text x="746" y="110">40</text></g><path d="M20 112 C75 104 94 122 136 118 S193 92 238 98 S296 73 336 80 S389 52 429 72 S492 120 535 100 S585 70 620 77 S680 57 715 74 S758 69 780 61" fill="none" stroke="var(--info)" stroke-width="3"/></svg><div class="band-key"><span><i class="key"></i>RSI line · blue</span><span><i class="key band"></i>Upper 60 / lower 40 · same colour</span></div></article><article class="panel card"><div class="card-head"><h3>RSI interpretation · Daily example</h3><span class="status positive">Confirmed</span></div><div class="row"><span>RSI 14</span><b class="mono">62.8</b></div><div class="row"><span>Control regime</span><b>BULLISH_CONTROL</b></div><div class="row"><span>Direction</span><b>RISING</b></div><div class="row"><span>Wave character</span><b>SMOOTH_WAVE</b></div><div class="row"><span>40 / 60 boundary event</span><b>RECLAIMED_60</b></div><div class="row"><span>Divergence</span><b>NONE_CONFIRMED</b></div><div class="context-note">A developing RSI pulse may be shown separately but cannot replace the last confirmed timeframe reading.</div></article></div></section>
+
+    <section class="section" aria-labelledby="ma-title"><div class="section-head"><div><p class="eyebrow">Trend / 02</p><h2 id="ma-title">Moving averages and market structure</h2></div><span class="subtle small">Detailed rows illustrate the Daily sample; only the selected summary above changes in this mockup</span></div><div class="grid2"><article class="panel card"><div class="card-head"><h3>Moving averages · Daily example</h3><span class="status info">Price context</span></div><div class="ma-list"><div class="ma"><span style="color:var(--cyan)">EMA 12</span><b class="mono">₹79.84 · Rising</b></div><div class="ma"><span style="color:var(--cyan)">EMA 20</span><b class="mono">₹77.42 · Rising</b></div><div class="ma"><span style="color:var(--info)">EMA 50</span><b class="mono">₹71.60 · Rising</b></div><div class="ma"><span style="color:var(--violet)">EMA 200</span><b class="mono">₹67.90 · Flat</b></div></div><div class="context-note">Moving-average alignment is context, not an unconditional Buy label. A future full chart may reveal each line independently.</div></article><article class="panel card"><div class="card-head"><h3>Confirmed structure · Daily example</h3><span class="status positive">Ready</span></div><div class="row"><span>External swings</span><b>BULLISH</b></div><div class="row"><span>Internal swings</span><b>TRANSITION</b></div><div class="row"><span>Last closed event</span><b>BOS · 02 Sep</b></div><div class="row"><span>Potential event</span><b class="warning">CLOSE_ABOVE_PENDING</b></div><div class="row"><span>Support state</span><b>ESTABLISHED</b></div><div class="row"><span>Resistance state</span><b>TESTING</b></div></article></div></section>
+
+    <section class="section" aria-labelledby="osc-title"><div class="section-head"><div><p class="eyebrow">Participation / 03</p><h2 id="osc-title">MACD, DI / ADX, velocity and volume</h2></div><span class="subtle small">Independent readings; no summed score</span></div><div class="grid3"><article class="panel card"><div class="card-head"><h3>MACD and trend strength</h3><span class="status positive">Positive</span></div><div class="row"><span>MACD (12,26,9)</span><b>Positive expansion</b></div><div class="row"><span>Histogram</span><b>Rising</b></div><div class="row"><span>ADX 14</span><b class="mono">24.3</b></div><div class="row"><span>Directional movement</span><b>+DI leads −DI</b></div><div class="context-note">MACD and DI/ADX are displayed as separate evidence. Divergent inputs remain visibly divergent.</div></article><article class="panel card"><div class="card-head"><h3>Velocity and path</h3><span class="status info">Efficient</span></div><div class="row"><span>Velocity</span><b>FAST</b></div><div class="row"><span>Acceleration</span><b>ACCELERATING</b></div><div class="row"><span>Path quality</span><b>EFFICIENT</b></div><div class="row"><span>ATR per bar</span><b class="mono">0.44</b></div><div class="context-note">Fast movement can be extended; it does not mean a late entry is favorable.</div></article><article class="panel card"><div class="card-head"><h3>Volume and delivery</h3><span class="status positive">Complete</span></div><div class="row"><span>Volume vs 20-period</span><b class="mono">1.42×</b></div><div class="row"><span>Volume MA 20</span><b>RISING</b></div><div class="row"><span>Delivery</span><b class="mono">58.2%</b></div><div class="row"><span>Partial-period comparison</span><b>Time-normalized</b></div><div class="context-note">For forming Weekly/Monthly/Daily candles, partial volume never gets compared directly with full-period averages.</div></article></div></section>
+
+    <section class="section" aria-labelledby="candle-title"><div class="section-head"><div><p class="eyebrow">Event evidence / 04</p><h2 id="candle-title">Candle formation and confirmation</h2></div><span class="subtle small">Pattern names require a closed-candle timestamp</span></div><div class="grid2"><article class="panel card"><div class="card-head"><h3>Formation</h3><span class="status info">Observed</span></div><div class="row"><span>Inside-bar sequence</span><b>2 candles · demo</b></div><div class="row"><span>Support proximity</span><b>Weekly zone nearby</b></div><div class="row"><span>RSI divergence</span><b>Not confirmed</b></div><div class="row"><span>Pattern date</span><b>04 Sep · Daily close</b></div></article><article class="panel card"><div class="card-head"><h3>Confirmation boundary</h3><span class="status warning">No setup</span></div><div class="row"><span>Confirmed candle</span><b>Daily close recorded</b></div><div class="row"><span>Developing 1H probe</span><b class="warning">Close above pending</b></div><div class="row"><span>Trade authorization</span><b>No</b></div><div class="row"><span>Entry / SL / targets</span><b>Awaiting setup engine</b></div><div class="context-note">The future setup module—not this technical page—must evaluate strategy gates and release trade fields.</div></article></div></section>
+
+    <section class="section" aria-labelledby="audit-title"><div class="section-head"><div><p class="eyebrow">Traceability</p><h2 id="audit-title">Timeframe audit and source status</h2></div><span class="subtle small">Confirmed and developing data never collapse into one value</span></div><div class="panel card table-wrap"><table><thead><tr><th>Timeframe</th><th>Confirmed through</th><th>Trend</th><th>RSI regime</th><th>Developing pulse</th><th>Data status</th></tr></thead><tbody><tr><td>Monthly</td><td>31 Aug · final session</td><td>Bullish</td><td>Transition</td><td>Forming September</td><td>READY</td></tr><tr><td>Weekly</td><td>04 Sep · final session</td><td>Bullish</td><td>Bullish control</td><td>Next week forming</td><td>READY</td></tr><tr><td>Daily</td><td>04 Sep · 15:30</td><td>Bullish</td><td>Bullish control</td><td>Next session pending</td><td>READY</td></tr><tr><td>1H</td><td>04 Sep · 14:30</td><td>Transition</td><td>Transition</td><td>Close above pending</td><td>READY</td></tr><tr><td>15m</td><td>04 Sep · 15:15</td><td>Bullish</td><td>Bullish control</td><td>Close confirmed</td><td>READY</td></tr></tbody></table></div></section>
+    </div>
+    <footer class="footer"><span>Seeded data · mockup only · not connected to providers or trading.</span><span>Intended sources: canonical market snapshot, JOVADO engine reports, NSE/Upstox as available.</span></footer>
+  </main>
+  <script>
+    const root = document.documentElement;
+    const themeButton = document.getElementById('themeToggle');
+    themeButton.addEventListener('click', () => {
+      const light = root.dataset.theme !== 'light';
+      root.dataset.theme = light ? 'light' : 'dark';
+      themeButton.textContent = light ? 'Dark theme' : 'Light theme';
+      themeButton.setAttribute('aria-label', light ? 'Switch to dark theme' : 'Switch to light theme');
+    });
+    const query = new URLSearchParams(location.search);
+    const selected = query.get('tf');
+    const valid = ['M','W','D','1H','15m'].includes(selected) ? selected : 'D';
+    let activeSymbol = (query.get('symbol') || 'RADHIKAJWE').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24) || 'RADHIKAJWE';
+    document.getElementById('entryContext').textContent = query.get('from') === 'research' ? 'JOVADO / Research → Trend / Shared technical review' : 'JOVADO / Trend / Shared technical review';
+    const names = { M:'Monthly', W:'Weekly', D:'Daily', '1H':'One-hour', '15m':'15-minute' };
+    const confirmedThrough = { M:'Confirmed through 31 Aug 2026 · final session', W:'Confirmed through 04 Sep 2026 · final session', D:'Confirmed through 04 Sep 2026 · 15:30 IST', '1H':'Confirmed through 04 Sep 2026 · 14:30 IST', '15m':'Confirmed through 04 Sep 2026 · 15:15 IST' };
+    const demo = {
+      M: ['Bullish · Pullback','Positive','Bullish','58.2','TRANSITION','RISING','SMOOTH_WAVE'],
+      W: ['Bullish · Emerging','Positive expanding','Transition','61.0','BULLISH_CONTROL','RISING','SMOOTH_WAVE'],
+      D: ['Bullish · Impulse','Positive expanding','Bullish BOS','62.8','BULLISH_CONTROL','RISING','SMOOTH_WAVE'],
+      '1H': ['Transition · Emerging','Mixed','Internal range','57.3','TRANSITION','FLAT','MIXED_WAVE'],
+      '15m': ['Bullish · Impulse','Positive expanding','Bullish BOS','68.7','BULLISH_CONTROL','RISING','HARD_WAVE']
+    };
+    function select(tf) {
+      document.querySelectorAll('#tfButtons button').forEach(button => {
+        const active = button.dataset.tf === tf;
+        button.classList.toggle('selected', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+      document.getElementById('reading-title').textContent = names[tf] + ' technical reading';
+      document.getElementById('confirmationState').textContent = activeSymbol === 'RADHIKAJWE' ? names[tf] + ' confirmed' : 'No seeded sample';
+      document.getElementById('snapshotState').textContent = activeSymbol === 'RADHIKAJWE' ? 'Snapshot complete · 5/5 TF' : 'Production wiring pending';
+      document.getElementById('asOf').textContent = confirmedThrough[tf];
+      document.getElementById('trend').textContent = demo[tf][0];
+      document.getElementById('momentum').textContent = demo[tf][1];
+      document.getElementById('structure').textContent = demo[tf][2];
+      const url = new URL(location.href); url.searchParams.set('tf',tf); url.searchParams.set('symbol',activeSymbol);
+      try { history.replaceState(null,'',url); } catch { /* Some local file previews restrict history changes. */ }
+      const researchUrl = 'research-unified-longform-mockup.html?symbol=RADHIKAJWE&tf=' + encodeURIComponent(tf) + '#technical';
+      document.getElementById('researchNavLink').href = researchUrl;
+      document.getElementById('backLink').href = researchUrl;
+    }
+    function showSymbol(symbol) {
+      activeSymbol = symbol;
+      document.getElementById('trendSymbol').value = symbol;
+      document.getElementById('selectedName').textContent = symbol === 'RADHIKAJWE' ? 'Radhika Jeweltech' : symbol;
+      document.getElementById('technicalContent').hidden = symbol !== 'RADHIKAJWE';
+      document.getElementById('noSeededData').hidden = symbol === 'RADHIKAJWE';
+      document.getElementById('emptySymbol').textContent = symbol;
+      document.getElementById('backLink').textContent = '← Back to Research sample';
+      const current = document.querySelector('#tfButtons button.selected')?.dataset.tf || valid;
+      select(current);
+    }
+    document.getElementById('trendSearchForm').addEventListener('submit', event => {
+      event.preventDefault();
+      const next = document.getElementById('trendSymbol').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24);
+      if (next) showSymbol(next);
+    });
+    document.querySelectorAll('#tfButtons button').forEach(button => button.addEventListener('click', () => select(button.dataset.tf)));
+    select(valid);
+    showSymbol(activeSymbol);
+  </script>
+</body>
+</html>
