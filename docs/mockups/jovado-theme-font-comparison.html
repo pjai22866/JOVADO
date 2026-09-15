@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="a2" data-font="1">
+<html lang="en" data-theme="a4" data-font="1">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -101,6 +101,29 @@
       --monthly: #a78bfa;
       --grid: #2a564b;
       --shadow: 0 18px 44px rgb(0 0 0 / 20%);
+    }
+
+    html[data-theme="a4"] {
+      color-scheme: dark;
+      --bg: #061a17;
+      --surface: #0a2924;
+      --surface-2: #0e342e;
+      --surface-3: #12443c;
+      --text: #f2fbf9;
+      --muted: #b8d5cf;
+      --subtle: #86aca4;
+      --border: #2c5b52;
+      --border-strong: #447b70;
+      --accent: #30d0c0;
+      --accent-soft: #15564f;
+      --accent-ink: #031614;
+      --positive: #30d0c0;
+      --negative: #f45b61;
+      --warning: #8ce8df;
+      --info: #51b7c4;
+      --monthly: #62afa8;
+      --grid: #245048;
+      --shadow: 0 18px 48px rgb(0 0 0 / 22%);
     }
 
     html[data-theme="c"] {
@@ -218,6 +241,13 @@
       border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
       background: var(--accent-soft);
       color: var(--accent);
+    }
+    html[data-theme="a4"] .select-button[aria-pressed="true"],
+    html[data-theme="a4"] .chip.live,
+    html[data-theme="a4"] .tf.active {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: var(--accent-ink);
     }
     .selection-state { text-align: right; }
     .selection-state b { display: block; color: var(--accent); font-size: 12px; }
@@ -443,8 +473,9 @@
         <div class="selector-group" role="group" aria-label="Choose color theme">
           <span>Theme</span>
           <button class="select-button theme-button" data-theme-choice="a" aria-pressed="false">A1 · Original dark</button>
-          <button class="select-button theme-button" data-theme-choice="a2" aria-pressed="true">A2 · Balanced teal</button>
+          <button class="select-button theme-button" data-theme-choice="a2" aria-pressed="false">A2 · Balanced teal</button>
           <button class="select-button theme-button" data-theme-choice="a3" aria-pressed="false">A3 · Soft jade</button>
+          <button class="select-button theme-button" data-theme-choice="a4" aria-pressed="true">A4 · Screenshot aqua</button>
           <button class="select-button theme-button" data-theme-choice="b" aria-pressed="false">B · Midnight blue</button>
           <button class="select-button theme-button" data-theme-choice="c" aria-pressed="false">C · Light premium</button>
         </div>
@@ -456,7 +487,7 @@
         </div>
       </div>
       <div class="selection-state" aria-live="polite">
-        <b id="selection-label">Theme A2 · Font 1</b>
+        <b id="selection-label">Theme A4 · Font 1</b>
         <span>Preview selection only — not saved to JOVADO</span>
       </div>
     </div>
@@ -544,7 +575,7 @@
     </article>
 
     <footer class="decision-footer">
-      <span><b>Recommended starting point:</b> Theme A2 · Font 1 — Balanced Teal with Archivo, IBM Plex Sans and IBM Plex Mono.</span>
+      <span><b>Screenshot-matched direction:</b> Theme A4 · Font 1 — Aqua Teal UI, neutral text and red reserved for loss / invalid states.</span>
       <span class="font-note">Gujarati UI later: add Noto Sans Gujarati as a locale fallback; this comparison intentionally keeps the product UI in English.</span>
     </footer>
   </main>
@@ -552,7 +583,7 @@
   <script>
     const root = document.documentElement;
     const selectionLabel = document.getElementById("selection-label");
-    const themeNames = { a: "Theme A1", a2: "Theme A2", a3: "Theme A3", b: "Theme B", c: "Theme C" };
+    const themeNames = { a: "Theme A1", a2: "Theme A2", a3: "Theme A3", a4: "Theme A4", b: "Theme B", c: "Theme C" };
     const fontNames = { 1: "Font 1", 2: "Font 2", 3: "Font 3" };
 
     function updateSelection() {
