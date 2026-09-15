@@ -221,3 +221,32 @@ def test_symbol_report_endpoint_keeps_live_quote_separate_and_setup_locked() -> 
     assert daily_chart["available"] is True
     assert daily_chart["bars"][-1]["state"] in {"CONFIRMED", "DEVELOPING"}
     assert set(daily_chart["bars"][-1]) == {"date", "open", "high", "low", "close", "volume", "state"}
+
+
+def test_symbol_report_can_omit_chart_projection_for_compact_research_summary() -> None:
+    calendar = build_nse_capital_market_calendar(2026)
+    snapshot = convert_raw_acquisition_snapshot(
+        _frozen_source(),
+        instrument_key=INSTRUMENT_KEY,
+        calendar=calendar,
+    )
+    acquisition = AcquiredResearchSnapshot(
+        snapshot=snapshot,
+        market_session_state=MarketSessionState.CLOSED,
+        acquisitions=(),
+    )
+    app.dependency_overrides[get_research_snapshot_service] = lambda: FakeResearchSnapshotService(
+        acquisition
+    )
+    try:
+        response = TestClient(app).post(
+            "/api/v1/research-v2/symbol-report",
+            json={"symbol": "RADHIKAJWE", "include_charts": False},
+        )
+    finally:
+        app.dependency_overrides.pop(get_research_snapshot_service, None)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["charts"] == []
+    assert payload["report"]["symbol"] == "RADHIKAJWE"

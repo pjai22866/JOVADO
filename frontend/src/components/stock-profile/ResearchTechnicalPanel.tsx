@@ -18,7 +18,7 @@ export function ResearchTechnicalPanel({ symbol }: { symbol: string }) {
             Technical evidence
           </h3>
           <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-            Research summary shell. Clean-room engine results will replace these connection states.
+            Full clean-room evidence stays in the separate Technical Analyzer, so the Research page remains focused and readable.
           </p>
         </div>
         <Link
@@ -36,7 +36,7 @@ export function ResearchTechnicalPanel({ symbol }: { symbol: string }) {
             <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>{label}</div>
             <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{detail}</div>
             <div className="mt-3 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
-              Engine connection pending
+              Available in Technical Analyzer
             </div>
           </div>
         ))}

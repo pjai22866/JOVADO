@@ -16,6 +16,9 @@ projection of the exact same M/W/D/1H/15m snapshot. This lets the UI show whethe
 or unavailable per timeframe instead of silently substituting data, and prevents the chart from
 drifting onto a different database or candle history than the engines used.
 
+Callers that only need a compact summary can send `include_charts: false`. The analysis and
+provenance are unchanged, while the large OHLCV projection is omitted from that response.
+
 ## Higher-timeframe finality
 
 Weekly and Monthly candles are rebuilt from confirmed Daily candles. The current Weekly or Monthly

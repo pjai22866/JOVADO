@@ -37,6 +37,7 @@ router = APIRouter(prefix="/api/v1/research-v2", tags=["research-v2"])
 
 class SymbolResearchRequest(ContractModel):
     symbol: str = Field(min_length=1, max_length=64, pattern=r"^[A-Z0-9&.-]+$")
+    include_charts: bool = True
 
 
 class ResearchChartBar(ContractModel):
@@ -169,5 +170,5 @@ def analyze_symbol_research(
     return SymbolResearchResponse(
         report=report,
         acquisitions=acquisition.acquisitions,
-        charts=_chart_projection(acquisition.snapshot),
+        charts=_chart_projection(acquisition.snapshot) if value.include_charts else (),
     )

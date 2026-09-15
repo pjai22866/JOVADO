@@ -1,6 +1,13 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { ApiError, getStockProfileOverview } from "@/lib/api";
+import { ApiError, getStockProfileOverview, getSymbolResearchReport } from "@/lib/api";
+import {
+  buildCanonicalChartSeries,
+  buildResearchPageOverview,
+  type CanonicalChartSeries,
+  type ResearchPageOverview,
+} from "@/lib/research-v2-adapter";
+import type { CanonicalResearchReport } from "@/types/research-v2";
 import { Breadcrumb } from "@/components/stock-profile/Breadcrumb";
 import { ActionButtons } from "@/components/stock-profile/ActionButtons";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
@@ -12,12 +19,21 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
   const { symbol } = await props.params;
   const upperSymbol = symbol.toUpperCase();
 
-  let overview;
+  let overview: ResearchPageOverview;
+  let initialChartSeries: CanonicalChartSeries | undefined;
+  let initialReport: CanonicalResearchReport | undefined;
   try {
     overview = await getStockProfileOverview(upperSymbol);
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 404) notFound();
-    throw e;
+  } catch {
+    try {
+      const canonical = await getSymbolResearchReport(upperSymbol);
+      overview = buildResearchPageOverview(canonical);
+      initialChartSeries = buildCanonicalChartSeries(canonical);
+      initialReport = canonical.report;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) notFound();
+      throw e;
+    }
   }
 
   return (
@@ -38,7 +54,7 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
         fundamentals={overview.fundamentals}
       />
 
-      <TechnicalOverviewCard />
+      <TechnicalOverviewCard symbol={overview.symbol} initialReport={initialReport} />
 
       <Suspense fallback={null}>
         <StockProfileTabs
@@ -47,6 +63,7 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
           delivery={overview.delivery}
           seasonality={overview.seasonality}
           oiSummary={overview.oi_summary}
+          initialChartSeries={initialChartSeries}
         />
       </Suspense>
     </div>

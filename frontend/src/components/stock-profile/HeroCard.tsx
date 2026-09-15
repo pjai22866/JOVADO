@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { Badge } from "@/components/ui/Badge";
 import { MarketStatus } from "./MarketStatus";
@@ -51,14 +52,17 @@ export function HeroCard({
 
         <div className="max-w-72 border-l pl-6" style={{ borderColor: "var(--border)" }}>
           <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
-            JOVADO analysis status
+            JOVADO workspace
           </div>
           <div className="mt-1 font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
-            Decision pending
+            Research + Technical
           </div>
           <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
-            Clean-room analysis engines are not wired to this Research view yet.
+            Research facts stay on this page. Confirmed trend, RSI, structure and levels open in the separate Technical Analyzer.
           </p>
+          <Link href={`/trend-analyzer?symbol=${encodeURIComponent(symbol)}`} className="mt-2 inline-flex min-h-11 items-center text-xs font-semibold" style={{ color: "var(--accent-up-text)" }}>
+            Open Technical Analyzer →
+          </Link>
         </div>
       </div>
 

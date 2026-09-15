@@ -18,6 +18,7 @@ import { DrawingToolbar } from "@/components/charts/DrawingToolbar";
 import { DrawingPersistenceStatus } from "@/components/charts/DrawingPersistenceStatus";
 import { useDrawingTools } from "@/components/charts/useDrawingTools";
 import type { ChartBar, ChartJumpTarget, ChartTimeframe } from "@/types/stock-profile";
+import type { CanonicalChartSeries } from "@/lib/research-v2-adapter";
 
 const TIMEFRAMES: { value: ChartTimeframe; label: string }[] = [
   { value: "1d", label: "1D" },
@@ -75,11 +76,13 @@ export function PriceChart({
   hasIntraday,
   jumpTarget,
   onExitComparison,
+  initialSeries,
 }: {
   symbol: string;
   hasIntraday: boolean;
   jumpTarget?: ChartJumpTarget | null;
   onExitComparison?: () => void;
+  initialSeries?: CanonicalChartSeries;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -90,8 +93,7 @@ export function PriceChart({
   const overlayRefs = useRef<Partial<Record<string, ISeriesApi<"Line">>>>({});
 
   const [timeframe, setTimeframe] = useState<ChartTimeframe>("1d");
-  const [bars, setBars] = useState<ChartBar[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [fetched, setFetched] = useState<{ key: string; bars: ChartBar[] | null; error: string | null }>({ key: "", bars: null, error: null });
   const [showRsi, setShowRsi] = useState(true);
   const [overlays, setOverlays] = useState<Record<OverlayKey, boolean>>({
     ema_9: false,
@@ -170,22 +172,26 @@ export function PriceChart({
   // the top of the effect (old chart just stays visible until the new
   // one is ready, no flash back to the loading skeleton on every toggle).
   const requestKeyRef = useRef("");
+  const requestKey = `${symbol}:${timeframe}`;
+  const seededBars = initialSeries?.[timeframe];
 
   useEffect(() => {
-    const key = `${symbol}:${timeframe}`;
+    const key = requestKey;
     requestKeyRef.current = key;
+    if (seededBars) return;
     getStockProfileChart(symbol, timeframe)
       .then((res) => {
         if (requestKeyRef.current !== key) return;
-        setBars(res.series);
-        setError(null);
+        setFetched({ key, bars: res.series, error: null });
       })
       .catch((e) => {
         if (requestKeyRef.current !== key) return;
-        setError(e instanceof Error ? e.message : "Couldn't load chart data.");
-        setBars(null);
+        setFetched({ key, bars: null, error: e instanceof Error ? e.message : "Couldn't load chart data." });
       });
-  }, [symbol, timeframe]);
+  }, [requestKey, seededBars, symbol, timeframe]);
+
+  const bars = seededBars ?? (fetched.key === requestKey ? fetched.bars : null);
+  const error = seededBars ? null : fetched.key === requestKey ? fetched.error : null;
 
   // Matches are computed from daily data only — weekly/monthly/intraday
   // resampling could shift or lack the exact matched date, so a jump

@@ -419,11 +419,18 @@ export function getTrendAnalysis(symbol: string): Promise<TrendAnalysisResponse>
   return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/trend-analysis`);
 }
 
-export function getSymbolResearchReport(symbol: string): Promise<SymbolResearchResponse> {
+export function getSymbolResearchReport(
+  symbol: string,
+  options: { includeCharts?: boolean; signal?: AbortSignal } = {}
+): Promise<SymbolResearchResponse> {
   return apiFetch("/api/v1/research-v2/symbol-report", {
     method: "POST",
     cache: "no-store",
+    signal: options.signal,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ symbol: symbol.trim().toUpperCase() }),
+    body: JSON.stringify({
+      symbol: symbol.trim().toUpperCase(),
+      include_charts: options.includeCharts ?? true,
+    }),
   });
 }

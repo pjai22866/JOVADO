@@ -19,6 +19,7 @@ import type {
   OiSummary,
   SeasonalityMonth,
 } from "@/types/stock-profile";
+import type { CanonicalChartSeries } from "@/lib/research-v2-adapter";
 
 export function StockProfileTabs({
   symbol,
@@ -26,12 +27,14 @@ export function StockProfileTabs({
   delivery,
   seasonality,
   oiSummary,
+  initialChartSeries,
 }: {
   symbol: string;
   hasIntraday: boolean;
   delivery: DeliveryInfo;
   seasonality: SeasonalityMonth[];
   oiSummary: OiSummary;
+  initialChartSeries?: CanonicalChartSeries;
 }) {
   const searchParams = useSearchParams();
   // Deep-link support for "jump straight to a specific tab" from another
@@ -65,6 +68,7 @@ export function StockProfileTabs({
                 hasIntraday={hasIntraday}
                 jumpTarget={jumpTarget}
                 onExitComparison={() => setJumpTarget(null)}
+                initialSeries={initialChartSeries}
               />
             }
             sidebar={
