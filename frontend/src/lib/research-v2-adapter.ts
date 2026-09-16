@@ -20,6 +20,17 @@ function numeric(value: NumericValue): number {
   return typeof value === "number" ? value : Number(value);
 }
 
+function optionalNumeric(value: NumericValue | null): number | null {
+  return value === null ? null : numeric(value);
+}
+
+function formatMarketCap(value: number | null): string | null {
+  if (value === null) return null;
+  const crore = value / 10_000_000;
+  if (crore >= 100_000) return `₹${(crore / 100_000).toFixed(2)}L Cr`;
+  return `₹${crore.toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr`;
+}
+
 function ema(values: number[], period: number): Array<number | null> {
   const result: Array<number | null> = Array(values.length).fill(null);
   if (values.length < period) return result;
@@ -129,10 +140,19 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
   const previousClose = previous ? numeric(previous.close) : null;
   const high52w = Math.max(...recent.map((bar) => numeric(bar.high)));
   const low52w = Math.min(...recent.map((bar) => numeric(bar.low)));
+  const company = response.supplemental.company;
+  const delivery = response.report.reports.delivery_volume.delivery;
+  const deliverySource = response.supplemental.sources.find((source) => source.name === "DELIVERY");
+  const seasonality = response.report.reports.seasonality;
+  const fno = response.report.reports.fno_context;
+  const fnoSource = response.supplemental.sources.find((source) => source.name === "FNO");
+  const expiryOpenInterest = fno?.status === "READY"
+    ? fno.futures.expiries.reduce((sum, expiry) => sum + expiry.open_interest, 0)
+    : null;
 
   return {
     symbol: response.report.symbol,
-    name: null,
+    name: company.name,
     price: {
       close,
       date: response.report.exchange_session_date,
@@ -145,20 +165,23 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
       low_52w: low52w,
       history_sessions: daily.length,
     },
-    sector: { sector: null, industry: null },
+    sector: { sector: company.sector, industry: company.industry },
     fundamentals: {
-      market_cap: null,
-      market_cap_str: null,
-      pe_ratio: null,
-      pb_ratio: null,
-      dividend_yield: null,
-      beta: null,
+      market_cap: company.market_cap,
+      market_cap_str: formatMarketCap(company.market_cap),
+      pe_ratio: optionalNumeric(company.trailing_pe),
+      pb_ratio: optionalNumeric(company.price_to_book),
+      dividend_yield: optionalNumeric(company.dividend_yield),
+      beta: optionalNumeric(company.beta),
     },
     has_intraday: response.charts.some((frame) => (frame.timeframe === "1H" || frame.timeframe === "15m") && frame.available),
     delivery: {
-      today_pct: null,
-      avg_5d: null,
-      avg_20d: null,
+      status: delivery.status,
+      reason: delivery.reason,
+      data_through: deliverySource?.data_through ?? null,
+      today_pct: optionalNumeric(delivery.current_delivery_pct),
+      avg_5d: optionalNumeric(delivery.recent_delivery_pct),
+      avg_20d: optionalNumeric(delivery.baseline_delivery_pct),
       shock: false,
       sparkline: [],
       institutional: {
@@ -169,7 +192,28 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
         factors: [],
       },
     },
-    seasonality: [],
-    oi_summary: { available: false },
+    seasonality: (seasonality?.profiles ?? []).flatMap((profile) => {
+      if (
+        profile.mean_return_pct === null ||
+        profile.median_return_pct === null ||
+        profile.positive_frequency_pct === null
+      ) return [];
+      return [{
+        month: profile.month,
+        avg_return: numeric(profile.mean_return_pct),
+        median_return: numeric(profile.median_return_pct),
+        win_rate: numeric(profile.positive_frequency_pct),
+        years: profile.sample_size,
+        month_name: profile.month_name,
+      }];
+    }),
+    oi_summary: {
+      available: expiryOpenInterest !== null,
+      status: fno?.status ?? "UNAVAILABLE",
+      eligibility: fno?.eligibility ?? "UNKNOWN",
+      reason: fno?.reason ?? fno?.futures.reason ?? "F&O context was not provided",
+      as_of: fno?.futures.confirmed_date ?? fnoSource?.data_through ?? undefined,
+      latest_oi: expiryOpenInterest ?? undefined,
+    },
   };
 }

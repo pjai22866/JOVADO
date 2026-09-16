@@ -128,6 +128,74 @@ export interface VolatilityTimeframe {
   reason: string | null;
 }
 
+export interface SupplementalCompanyFacts {
+  status: DataStatus;
+  provider: string | null;
+  provider_symbol: string | null;
+  retrieved_at: string | null;
+  name: string | null;
+  sector: string | null;
+  industry: string | null;
+  market_cap: number | null;
+  trailing_pe: NumericValue | null;
+  price_to_book: NumericValue | null;
+  dividend_yield: NumericValue | null;
+  beta: NumericValue | null;
+  reason: string | null;
+  quality_flags: string[];
+}
+
+export interface SupplementalSourceStatus {
+  name: string;
+  status: DataStatus;
+  provider: string | null;
+  data_through: string | null;
+  retrieved_at: string | null;
+  source_detail: string;
+  reason: string | null;
+  quality_flags: string[];
+}
+
+export interface DeliveryVolumeReport {
+  status: SnapshotStatus;
+  delivery: {
+    status: DataStatus;
+    confirmed_through: string | null;
+    current_delivery_pct: NumericValue | null;
+    baseline_delivery_pct: NumericValue | null;
+    recent_delivery_pct: NumericValue | null;
+    trend: string | null;
+    participation: string | null;
+    reason: string | null;
+  };
+}
+
+export interface SeasonalityReport {
+  status: DataStatus;
+  reason: string | null;
+  profiles: Array<{
+    month: number;
+    month_name: string;
+    status: DataStatus;
+    sample_size: number;
+    mean_return_pct: NumericValue | null;
+    median_return_pct: NumericValue | null;
+    positive_frequency_pct: NumericValue | null;
+  }>;
+}
+
+export interface FnoContextReport {
+  eligibility: "ELIGIBLE" | "NOT_ELIGIBLE" | "UNKNOWN";
+  status: DataStatus;
+  reason: string | null;
+  futures: {
+    status: DataStatus;
+    confirmed_date: string | null;
+    expiries: Array<{ expiry: string; open_interest: number }>;
+    reason: string | null;
+  };
+}
+
 export interface CanonicalResearchReport {
   schema_version: string;
   report_id: string;
@@ -156,6 +224,9 @@ export interface CanonicalResearchReport {
     velocity: { status: SnapshotStatus; timeframes: VelocityTimeframe[] };
     market_structure: { status: SnapshotStatus; timeframes: StructureTimeframe[] };
     support_resistance: SupportResistanceReport;
+    delivery_volume: DeliveryVolumeReport;
+    fno_context: FnoContextReport | null;
+    seasonality: SeasonalityReport | null;
     volatility_risk: { status: SnapshotStatus; timeframes: VolatilityTimeframe[] };
   };
   trade_setup: { state: "LOCKED"; reason: string; trade_authorization: false };
@@ -186,6 +257,10 @@ export interface ResearchTimeframeChart {
 
 export interface SymbolResearchResponse {
   report: CanonicalResearchReport;
+  supplemental: {
+    company: SupplementalCompanyFacts;
+    sources: SupplementalSourceStatus[];
+  };
   acquisitions: ResearchTimeframeAcquisition[];
   charts: ResearchTimeframeChart[];
   confirmed_candle_analysis_only: true;

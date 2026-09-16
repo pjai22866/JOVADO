@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { ApiError, getStockProfileOverview, getSymbolResearchReport } from "@/lib/api";
+import { ApiError, getSymbolResearchReport } from "@/lib/api";
 import {
   buildCanonicalChartSeries,
   buildResearchPageOverview,
@@ -20,20 +20,16 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
   const upperSymbol = symbol.toUpperCase();
 
   let overview: ResearchPageOverview;
-  let initialChartSeries: CanonicalChartSeries | undefined;
-  let initialReport: CanonicalResearchReport | undefined;
+  let initialChartSeries: CanonicalChartSeries;
+  let initialReport: CanonicalResearchReport;
   try {
-    overview = await getStockProfileOverview(upperSymbol);
-  } catch {
-    try {
-      const canonical = await getSymbolResearchReport(upperSymbol);
-      overview = buildResearchPageOverview(canonical);
-      initialChartSeries = buildCanonicalChartSeries(canonical);
-      initialReport = canonical.report;
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 404) notFound();
-      throw e;
-    }
+    const canonical = await getSymbolResearchReport(upperSymbol);
+    overview = buildResearchPageOverview(canonical);
+    initialChartSeries = buildCanonicalChartSeries(canonical);
+    initialReport = canonical.report;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) notFound();
+    throw e;
   }
 
   return (

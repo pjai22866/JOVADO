@@ -257,7 +257,11 @@ export function PriceChart({
     setDrawingContainer(containerRef.current);
 
     if (showRsi) {
-      const rsiSeries = chart.addSeries(LineSeries, { color: colors.rsi, lineWidth: 2, priceLineVisible: false }, 1);
+      const rsiSeries = chart.addSeries(
+        LineSeries,
+        { color: colors.rsi, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "RSI 14" },
+        1,
+      );
       rsiSeries.setData(
         bars
           .filter((b) => b.rsi !== null)
@@ -266,8 +270,7 @@ export function PriceChart({
       );
       rsiSeries.createPriceLine({ price: 60, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI UPPER 60" });
       rsiSeries.createPriceLine({ price: 40, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI LOWER 40" });
-      chart.panes()[1]?.setHeight(100);
-      chart.priceScale("right", 1).applyOptions({ scaleMargins: { top: 0.15, bottom: 0.15 } });
+      chart.priceScale("right", 1).applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
       rsiRef.current = rsiSeries;
     } else {
       rsiRef.current = null;
@@ -276,7 +279,11 @@ export function PriceChart({
     const hasVolume = bars.some((b) => b.volume !== null);
     if (hasVolume) {
       const volumePaneIndex = showRsi ? 2 : 1;
-      const volumeSeries = chart.addSeries(HistogramSeries, { color: colors.up, priceLineVisible: false }, volumePaneIndex);
+      const volumeSeries = chart.addSeries(
+        HistogramSeries,
+        { color: colors.up, priceLineVisible: false, lastValueVisible: true, title: "VOLUME" },
+        volumePaneIndex,
+      );
       volumeSeries.setData(
         bars
           .filter((b) => b.volume !== null)
@@ -302,10 +309,18 @@ export function PriceChart({
       );
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       volumeAverage.setData(volumeAverageData as any);
-      chart.panes()[volumePaneIndex]?.setHeight(95);
-      chart.priceScale("right", volumePaneIndex).applyOptions({ scaleMargins: { top: 0.1, bottom: 0 } });
+      chart.priceScale("right", volumePaneIndex).applyOptions({ scaleMargins: { top: 0.12, bottom: 0 } });
       volumeRef.current = volumeSeries;
     }
+
+    // Stable pane proportions are more reliable than pixel heights because
+    // lightweight-charts redistributes existing panes whenever a new pane is
+    // appended. Keep price dominant while giving RSI and Volume enough room
+    // for their line/value labels to remain legible on a laptop.
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(4.2);
+    if (showRsi) panes[1]?.setStretchFactor(1.6);
+    panes[showRsi ? 2 : 1]?.setStretchFactor(1.5);
 
     chart.timeScale().fitContent();
 
@@ -466,7 +481,7 @@ export function PriceChart({
   return (
     <div
       ref={wrapperRef}
-      className="flex h-[684px] flex-col rounded-2xl border p-5 backdrop-blur-xl backdrop-saturate-150"
+      className="flex h-[760px] flex-col rounded-2xl border p-5 lg:h-[820px] backdrop-blur-xl backdrop-saturate-150"
       style={{
         borderColor: "color-mix(in srgb, var(--accent-up) 22%, var(--border))",
         backgroundColor: "color-mix(in srgb, var(--surface) 55%, transparent)",

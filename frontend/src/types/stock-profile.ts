@@ -38,6 +38,9 @@ export interface OiSparklinePoint {
 
 export interface OiSummary {
   available: boolean;
+  status?: string;
+  eligibility?: "ELIGIBLE" | "NOT_ELIGIBLE" | "UNKNOWN";
+  reason?: string | null;
   as_of?: string;
   latest_oi?: number;
   change_5d_pct?: number | null;
@@ -65,6 +68,9 @@ export interface DeliverySparklinePoint {
 }
 
 export interface DeliveryInfo {
+  status?: string;
+  reason?: string | null;
+  data_through?: string | null;
   today_pct: number | null;
   avg_5d: number | null;
   avg_20d: number | null;

@@ -16,9 +16,13 @@ function CardTitle({ children }: { children: React.ReactNode }) {
 }
 
 function DeliveryCard({ delivery }: { delivery: DeliveryInfo }) {
+  const isReady = !delivery.status || delivery.status === "READY";
   return (
     <GlassCard>
-      <CardTitle>Delivery</CardTitle>
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle>Delivery</CardTitle>
+        {!isReady && <Badge tone={delivery.status === "STALE" ? "warning" : "dim"}>{delivery.status}</Badge>}
+      </div>
       <div className="mt-3 grid grid-cols-3 gap-2 text-center">
         <div>
           <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
@@ -48,6 +52,16 @@ function DeliveryCard({ delivery }: { delivery: DeliveryInfo }) {
       {delivery.shock && (
         <div className="mt-3">
           <Badge tone="up">Delivery shock</Badge>
+        </div>
+      )}
+      {!isReady && delivery.reason && (
+        <div className="mt-2 text-[10px] leading-4" style={{ color: "var(--text-secondary)" }}>
+          {delivery.reason}
+        </div>
+      )}
+      {delivery.data_through && (
+        <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+          data through {delivery.data_through}
         </div>
       )}
       {delivery.sparkline.length > 1 && <Sparkline points={delivery.sparkline.map((p) => p.deliv_pct)} />}
@@ -124,15 +138,26 @@ function Sparkline({ points }: { points: number[] }) {
 
 function FoOiCard({ oi }: { oi: OiSummary }) {
   if (!oi.available) {
+    const notEligible = oi.eligibility === "NOT_ELIGIBLE";
     return (
       <GlassCard>
-        <CardTitle>F&amp;O · OI</CardTitle>
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle>F&amp;O · OI</CardTitle>
+          <Badge tone={oi.status === "STALE" ? "warning" : "dim"}>
+            {notEligible ? "NOT F&O" : oi.status ?? "UNAVAILABLE"}
+          </Badge>
+        </div>
         <div className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>
-          — not available
+          {notEligible ? "Not in the current NSE F&O universe" : "No current F&O context"}
         </div>
         <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
-          F&amp;O-eligible symbols only
+          {oi.reason ?? "F&O-eligible symbols only"}
         </div>
+        {oi.as_of && (
+          <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+            data through {oi.as_of}
+          </div>
+        )}
       </GlassCard>
     );
   }
