@@ -38,6 +38,24 @@ def fetch_nse_equity_instruments() -> dict[str, str]:
     }
 
 
+def fetch_nse_fno_underlying_symbols() -> set[str]:
+    """Current NSE F&O equity underlyings from Upstox's BOD JSON master.
+
+    This is an eligibility/reference lookup only.  It does not fetch quotes,
+    option chains, OI, signals, or inherited Quantora calculations.
+    """
+    response = httpx.get(NSE_INSTRUMENTS_URL, timeout=60.0)
+    response.raise_for_status()
+    records = json.loads(gzip.decompress(response.content))
+    return {
+        str(record["underlying_symbol"]).strip().upper()
+        for record in records
+        if record.get("segment") == "NSE_FO"
+        and record.get("underlying_type") == "EQUITY"
+        and record.get("underlying_symbol")
+    }
+
+
 def map_instrument_keys() -> dict:
     instruments = fetch_nse_equity_instruments()
 

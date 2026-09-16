@@ -4,7 +4,10 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
-from app.api.research_v2_live import get_research_snapshot_service
+from app.api.research_v2_live import (
+    get_research_snapshot_service,
+    get_supplemental_research_service,
+)
 from app.domains.chart_intelligence.contracts import (
     AdjustmentMode as SourceAdjustmentMode,
     CandleSeries,
@@ -16,13 +19,21 @@ from app.domains.chart_intelligence.contracts import (
     Timeframe as SourceTimeframe,
     TIMEFRAME_ORDER as SOURCE_TIMEFRAME_ORDER,
 )
-from app.domains.research_v2.contracts import MarketTimeframe
+from app.domains.research_v2.contracts import DataStatus, MarketTimeframe, ProviderKind
+from app.domains.research_v2.delivery_volume import DeliverySeries
+from app.domains.research_v2.fno_context import FnoEligibility, FnoRawSeries
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.domains.research_v2.orchestrator import MarketSessionState
 from app.integrations.market_data.research_v2_bridge import (
     AcquiredResearchSnapshot,
     convert_raw_acquisition_snapshot,
     market_session_state,
+)
+from app.integrations.market_data.research_v2_supplemental import (
+    AcquiredSupplementalContext,
+    CompanyFacts,
+    SupplementalSourceStatus,
+    _build_seasonality,
 )
 from app.main import app
 
@@ -187,6 +198,49 @@ class FakeResearchSnapshotService:
         return self.acquisition
 
 
+class FakeSupplementalResearchService:
+    def acquire(self, *, snapshot) -> AcquiredSupplementalContext:
+        delivery = DeliverySeries(
+            instrument_id=snapshot.instrument.instrument_id,
+            status=DataStatus.UNAVAILABLE,
+            retrieved_at=snapshot.as_of,
+            reason="fixture has no delivery rows",
+        )
+        derivatives = FnoRawSeries(
+            underlying_instrument_id=snapshot.instrument.instrument_id,
+            eligibility=FnoEligibility.NOT_ELIGIBLE,
+            status=DataStatus.UNAVAILABLE,
+            provider=ProviderKind.NSE,
+            retrieved_at=snapshot.as_of,
+            reason="fixture symbol is not F&O eligible",
+        )
+        company = CompanyFacts(
+            status=DataStatus.READY,
+            provider=ProviderKind.YAHOO,
+            provider_symbol="RADHIKAJWE.NS",
+            retrieved_at=snapshot.as_of,
+            name="Radhika Jeweltech Limited",
+            sector="Consumer Cyclical",
+            industry="Luxury Goods",
+        )
+        sources = (
+            SupplementalSourceStatus(
+                name="COMPANY_FACTS",
+                status=DataStatus.READY,
+                provider=ProviderKind.YAHOO,
+                retrieved_at=snapshot.as_of,
+                source_detail="test fixture",
+            ),
+        )
+        return AcquiredSupplementalContext(
+            company=company,
+            delivery=delivery,
+            seasonality=_build_seasonality(snapshot),
+            derivatives=derivatives,
+            sources=sources,
+        )
+
+
 def test_symbol_report_endpoint_keeps_live_quote_separate_and_setup_locked() -> None:
     calendar = build_nse_capital_market_calendar(2026)
     snapshot = convert_raw_acquisition_snapshot(
@@ -202,6 +256,7 @@ def test_symbol_report_endpoint_keeps_live_quote_separate_and_setup_locked() -> 
     app.dependency_overrides[get_research_snapshot_service] = lambda: FakeResearchSnapshotService(
         acquisition
     )
+    app.dependency_overrides[get_supplemental_research_service] = FakeSupplementalResearchService
     try:
         response = TestClient(app).post(
             "/api/v1/research-v2/symbol-report",
@@ -209,10 +264,13 @@ def test_symbol_report_endpoint_keeps_live_quote_separate_and_setup_locked() -> 
         )
     finally:
         app.dependency_overrides.pop(get_research_snapshot_service, None)
+        app.dependency_overrides.pop(get_supplemental_research_service, None)
 
     assert response.status_code == 200
     payload = response.json()
     assert payload["report"]["symbol"] == "RADHIKAJWE"
+    assert payload["supplemental"]["company"]["sector"] == "Consumer Cyclical"
+    assert payload["report"]["reports"]["fno_context"]["eligibility"] == "NOT_ELIGIBLE"
     assert payload["report"]["trade_setup"]["state"] == "LOCKED"
     assert payload["confirmed_candle_analysis_only"] is True
     assert payload["live_quote_included"] is False
@@ -238,6 +296,7 @@ def test_symbol_report_can_omit_chart_projection_for_compact_research_summary() 
     app.dependency_overrides[get_research_snapshot_service] = lambda: FakeResearchSnapshotService(
         acquisition
     )
+    app.dependency_overrides[get_supplemental_research_service] = FakeSupplementalResearchService
     try:
         response = TestClient(app).post(
             "/api/v1/research-v2/symbol-report",
@@ -245,6 +304,7 @@ def test_symbol_report_can_omit_chart_projection_for_compact_research_summary() 
         )
     finally:
         app.dependency_overrides.pop(get_research_snapshot_service, None)
+        app.dependency_overrides.pop(get_supplemental_research_service, None)
 
     assert response.status_code == 200
     payload = response.json()
