@@ -21,6 +21,8 @@ from app.domains.research_v2.support_resistance import (
     LiveLevelState,
     ReactionKind,
     _atr_series,
+    _candidates,
+    _cluster_candidates,
     _reactions,
     _weakening,
     analyze_support_resistance,
@@ -97,15 +99,48 @@ def test_matching_prices_form_auditable_cross_timeframe_confluence() -> None:
     assert all(zone.confluence_timeframes == TIMEFRAME_ORDER for zone in linked)
 
 
-def test_zone_width_respects_atr_and_price_caps() -> None:
+def test_swing_zones_follow_source_candle_geometry_and_never_mix_highs_lows() -> None:
+    canonical = snapshot({tf: BULLISH for tf in TIMEFRAME_ORDER})
+    structure = analyze_market_structure(canonical)
+    daily = next(item for item in canonical.timeframes if item.timeframe == MarketTimeframe.DAILY)
+    daily_structure = next(item for item in structure.timeframes if item.timeframe == MarketTimeframe.DAILY)
+    candidates = _candidates(daily, daily_structure, _atr_series(daily, 14), DEFAULT_SUPPORT_RESISTANCE_CONFIG)
+
+    for candidate in candidates:
+        candle = daily.confirmed_candles[candidate.evidence.origin_index]
+        if candidate.evidence.swing_kind == "LOW":
+            assert candidate.seed_lower == float(candle.low)
+            assert candidate.seed_upper == min(float(candle.open), float(candle.close))
+        else:
+            assert candidate.seed_lower == max(float(candle.open), float(candle.close))
+            assert candidate.seed_upper == float(candle.high)
+    assert all(
+        len({candidate.evidence.swing_kind for candidate in group}) == 1
+        for group in _cluster_candidates(candidates, DEFAULT_SUPPORT_RESISTANCE_CONFIG)
+    )
+
+    report = analyze_support_resistance(canonical, structure=structure)
+    for item in report.timeframes:
+        for zone in item.zones:
+            assert len({source.swing_kind for source in zone.sources}) == 1
+            for source in (entry for entry in zone.sources if entry.kind in {LevelSourceKind.PRIOR_PERIOD_HIGH, LevelSourceKind.PRIOR_PERIOD_LOW}):
+                frame_for_source = next(frame for frame in canonical.timeframes if frame.timeframe == source.timeframe)
+                assert source.origin_candle_id == frame_for_source.confirmed_candles[-2].candle_id
+
+
+def test_each_timeframe_exposes_near_execution_and_next_major_references() -> None:
     report = analyze_support_resistance(snapshot({tf: BULLISH for tf in TIMEFRAME_ORDER}))
 
     for item in report.timeframes:
-        for zone in item.zones:
-            source_atr = sorted(float(source.atr14) for source in zone.sources)[len(zone.sources) // 2]
-            width = float(zone.upper - zone.lower)
-            assert width <= source_atr * 0.60 + 0.0002
-            assert width <= float(zone.center) * 0.015 + 0.0002
+        selected = item.selected
+        assert selected.nearest_support is not None
+        assert selected.nearest_resistance is not None
+        assert selected.nearest_support.timeframe == item.timeframe
+        assert selected.nearest_resistance.timeframe == item.timeframe
+        if selected.next_major_support is not None:
+            assert selected.next_major_support.hierarchy != LevelHierarchy.TACTICAL
+        if selected.next_major_resistance is not None:
+            assert selected.next_major_resistance.hierarchy != LevelHierarchy.TACTICAL
 
 
 def test_consecutive_candles_inside_zone_count_as_one_reaction_episode() -> None:
@@ -196,7 +231,7 @@ def test_nearest_and_structurally_strongest_are_selected_independently() -> None
     assert report.selected.nearest_support.zone_id != report.selected.strongest_support.zone_id
 
 
-def test_confirmed_break_requires_retest_before_role_flip_is_confirmed() -> None:
+def test_role_flip_requires_a_close_beyond_the_wide_zone_then_a_retest() -> None:
     report = analyze_support_resistance(snapshot({tf: BULLISH for tf in TIMEFRAME_ORDER}))
     daily = next(item for item in report.timeframes if item.timeframe == MarketTimeframe.DAILY)
 
@@ -205,6 +240,8 @@ def test_confirmed_break_requires_retest_before_role_flip_is_confirmed() -> None
     assert pending.origin_role == LevelRole.RESISTANCE
     assert pending.current_role == LevelRole.SUPPORT
     assert pending.breaks
+    # Its breakout was confirmed, but the structural role flip still needs an
+    # opposite-side retest; source-candle zone geometry does not waive that rule.
     assert pending.lifecycle == LevelLifecycle.ROLE_FLIP_PENDING
     assert flipped.lifecycle == LevelLifecycle.FLIPPED_SUPPORT
     assert any(
@@ -335,8 +372,9 @@ def test_api_is_deterministic_and_contains_no_score_or_confidence() -> None:
     assert first == second
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-support-resistance-3.0.0"
+    assert payload["engine_version"] == "jovado-support-resistance-3.2.0"
     assert payload["report_id"] == first.report_id
+    assert all("selected" in item for item in payload["timeframes"])
     serialized = str(payload).lower()
     assert "score" not in serialized
     assert "confidence" not in serialized

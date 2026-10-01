@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { getChartIntelligenceConfig, getUpstoxStatus, upstoxLoginUrl, type UpstoxStatus } from "@/lib/api";
+import { usePageVisibility } from "@/hooks/usePageVisibility";
 
 // Upstox tokens always expire at 3:30 AM IST the next day (no refresh
 // flow), so a session left open overnight needs to notice the flip from
@@ -19,8 +20,10 @@ function formatExpiry(iso?: string | null) {
 
 export function UpstoxStatusBadge() {
   const [status, setStatus] = useState<(UpstoxStatus & { configured_unverified?: boolean }) | null>(null);
+  const isPageVisible = usePageVisibility();
 
   useEffect(() => {
+    if (!isPageVisible) return;
     let cancelled = false;
     function poll() {
       Promise.allSettled([getUpstoxStatus(), getChartIntelligenceConfig()]).then(([oauth, chart]) => {
@@ -44,7 +47,7 @@ export function UpstoxStatusBadge() {
       clearInterval(id);
       window.removeEventListener("focus", poll);
     };
-  }, []);
+  }, [isPageVisible]);
 
   const connected = status?.connected ?? false;
   const configuredUnverified = status?.configured_unverified ?? false;

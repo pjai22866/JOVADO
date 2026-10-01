@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { ApiError, getDeliveryVolume } from "@/lib/api";
-import type { ChartJumpTarget, DeliveryVolumeResponse } from "@/types/stock-profile";
+import type { ChartJumpTarget, DailyCandleContextInfo, DeliveryVolumeResponse } from "@/types/stock-profile";
+import type { ContextVerdictInfo } from "@/types/stock-profile";
 import { DeliveryVolumeKpiRow } from "./DeliveryVolumeKpiRow";
 import { DeliverySummaryCard } from "./DeliverySummaryCard";
 import { AccumulationDistributionCalendar } from "./AccumulationDistributionCalendar";
@@ -13,6 +14,8 @@ import { DeliveryHistoryHeader, WeeklyDeliverySpark, MonthlyDeliverySpark } from
 import { VolumeActivityChart } from "./VolumeActivityChart";
 import { BreakoutRetracementCard } from "./BreakoutRetracementCard";
 import { CandleSnapshotSection } from "./CandleSnapshotSection";
+import { ContextVerdictCard } from "../ContextVerdictCard";
+import { DailyCandleContextCard } from "./DailyCandleContextCard";
 
 function SectionCard({
   title,
@@ -38,9 +41,13 @@ function SectionCard({
 
 export function DeliveryVolumeTab({
   symbol,
+  verdict,
+  dailyCandleContext,
   onJumpToChart,
 }: {
   symbol: string;
+  verdict?: ContextVerdictInfo;
+  dailyCandleContext?: DailyCandleContextInfo | null;
   onJumpToChart?: (target: ChartJumpTarget) => void;
 }) {
   const [data, setData] = useState<DeliveryVolumeResponse | null>(null);
@@ -86,7 +93,18 @@ export function DeliveryVolumeTab({
 
   return (
     <div className="space-y-6">
-      <DeliverySummaryCard summary={data.summary} />
+      {verdict
+        ? <ContextVerdictCard title="Delivery · canonical verdict" verdict={verdict} />
+        : <DeliverySummaryCard summary={data.summary} />}
+
+      {verdict && (
+        <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
+          Supporting history below is imported detail. The canonical verdict above owns freshness and trend alignment
+          {verdict.confirmed_through ? ` through ${verdict.confirmed_through}` : ""}.
+        </p>
+      )}
+
+      {dailyCandleContext && <DailyCandleContextCard context={dailyCandleContext} />}
 
       <GlassCard>
         <DeliveryVolumeKpiRow data={data.kpi_row} />

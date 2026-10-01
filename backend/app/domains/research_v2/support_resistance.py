@@ -82,11 +82,7 @@ class LiveLevelState(StrEnum):
 
 class SupportResistanceConfig(ContractModel):
     atr_period: int = Field(default=14, ge=2)
-    seed_half_width_atr: Decimal = Field(default=Decimal("0.10"), gt=0)
-    cluster_distance_atr: Decimal = Field(default=Decimal("0.30"), gt=0)
-    maximum_zone_width_atr: Decimal = Field(default=Decimal("0.60"), gt=0)
-    seed_half_width_price_cap: Decimal = Field(default=Decimal("0.0025"), gt=0)
-    maximum_zone_width_price_cap: Decimal = Field(default=Decimal("0.015"), gt=0)
+    cluster_distance_atr: Decimal = Field(default=Decimal("0.35"), gt=0)
     confluence_distance_pct: Decimal = Field(default=Decimal("0.0035"), ge=0)
     invalidation_buffer_atr: Decimal = Field(default=Decimal("0.15"), ge=0)
     valid_reaction_atr: Decimal = Field(default=Decimal("0.75"), gt=0)
@@ -101,8 +97,6 @@ class SupportResistanceConfig(ContractModel):
     def validate_thresholds(self) -> SupportResistanceConfig:
         if self.strong_reaction_atr <= self.valid_reaction_atr:
             raise ValueError("strong reaction threshold must exceed valid threshold")
-        if self.maximum_zone_width_atr < self.seed_half_width_atr * 2:
-            raise ValueError("maximum zone width must contain a full seed band")
         if self.weakening_inside_closes > self.weakening_inside_lookback:
             raise ValueError("inside-close threshold cannot exceed its lookback")
         return self
@@ -220,11 +214,21 @@ class LevelZone(ContractModel):
         return self
 
 
+class TimeframeSelectedLevels(ContractModel):
+    """Two different answers for a single timeframe: execution proximity and structure."""
+
+    nearest_support: LevelZone | None = None
+    nearest_resistance: LevelZone | None = None
+    next_major_support: LevelZone | None = None
+    next_major_resistance: LevelZone | None = None
+
+
 class TimeframeLevelMap(ContractModel):
     timeframe: MarketTimeframe
     status: DataStatus
     confirmed_through: datetime | None = None
     zones: tuple[LevelZone, ...] = ()
+    selected: TimeframeSelectedLevels = Field(default_factory=TimeframeSelectedLevels)
     reason: str | None = None
 
     @model_validator(mode="after")
@@ -327,10 +331,12 @@ def _source_from_swing(point: SwingPoint) -> LevelSourceEvidence | None:
 
 
 def _prior_period_source(frame: TimeframeSnapshot, atrs: list[float | None], kind: SwingKind) -> LevelSourceEvidence | None:
-    if frame.timeframe not in {MarketTimeframe.MONTHLY, MarketTimeframe.WEEKLY, MarketTimeframe.DAILY}:
+    if frame.timeframe not in {MarketTimeframe.MONTHLY, MarketTimeframe.WEEKLY, MarketTimeframe.DAILY} or len(frame.confirmed_candles) < 2:
         return None
-    candle = frame.confirmed_candles[-1]
-    atr = atrs[-1]
+    # The latest confirmed candle is the current completed period. A prior
+    # period reference must use the preceding completed period instead.
+    candle = frame.confirmed_candles[-2]
+    atr = atrs[-2]
     if atr is None or atr <= 0:
         return None
     source_kind = LevelSourceKind.PRIOR_PERIOD_HIGH if kind == SwingKind.HIGH else LevelSourceKind.PRIOR_PERIOD_LOW
@@ -345,8 +351,8 @@ def _prior_period_source(frame: TimeframeSnapshot, atrs: list[float | None], kin
         confirmation_candle_id=candle.candle_id,
         occurred_at=candle.end_at,
         confirmed_at=candle.end_at,
-        origin_index=len(frame.confirmed_candles) - 1,
-        confirmed_index=len(frame.confirmed_candles) - 1,
+        origin_index=len(frame.confirmed_candles) - 2,
+        confirmed_index=len(frame.confirmed_candles) - 2,
         atr14=rounded(atr),
     )
 
@@ -368,38 +374,40 @@ def _candidates(frame: TimeframeSnapshot, structure: TimeframeMarketStructure, a
             sources.append(source)
     result: list[_Candidate] = []
     for source in sources:
-        price, atr = float(source.price), float(source.atr14)
-        half = min(atr * float(config.seed_half_width_atr), price * float(config.seed_half_width_price_cap))
-        half = max(half, price * 0.00005)
-        result.append(_Candidate(source, max(price - half, price * 0.0001), price + half))
+        origin = frame.confirmed_candles[source.origin_index]
+        # Preserve the true wick-to-body reaction area of the pivot candle.
+        # A structural level is never widened to a fixed percentage band.
+        if source.swing_kind == SwingKind.LOW:
+            lower, upper = float(origin.low), min(float(origin.open), float(origin.close))
+        else:
+            lower, upper = max(float(origin.open), float(origin.close)), float(origin.high)
+        result.append(_Candidate(source, lower, upper))
     return result
 
 
 def _cluster_candidates(candidates: list[_Candidate], config: SupportResistanceConfig) -> list[list[_Candidate]]:
     groups: list[list[_Candidate]] = []
-    for candidate in sorted(candidates, key=lambda item: float(item.evidence.price)):
-        if not groups:
-            groups.append([candidate])
-            continue
-        combined = [*groups[-1], candidate]
-        prices = [float(item.evidence.price) for item in combined]
-        atrs = [float(item.evidence.atr14) for item in combined]
-        center = median(prices)
-        span = min(median(atrs) * float(config.cluster_distance_atr), center * float(config.maximum_zone_width_price_cap))
-        if max(prices) - min(prices) <= span:
-            groups[-1].append(candidate)
-        else:
-            groups.append([candidate])
+    # Swing highs and lows are opposite structural claims. Never merge them
+    # merely because their prices happen to be close together.
+    for kind in (SwingKind.LOW, SwingKind.HIGH):
+        same_side = sorted((item for item in candidates if item.evidence.swing_kind == kind), key=lambda item: float(item.evidence.price))
+        for candidate in same_side:
+            if not groups or groups[-1][0].evidence.swing_kind != kind:
+                groups.append([candidate])
+                continue
+            combined = [*groups[-1], candidate]
+            prices = [float(item.evidence.price) for item in combined]
+            atrs = [float(item.evidence.atr14) for item in combined]
+            if max(prices) - min(prices) <= median(atrs) * float(config.cluster_distance_atr):
+                groups[-1].append(candidate)
+            else:
+                groups.append([candidate])
     return groups
 
 
 def _zone_bounds(group: list[_Candidate], config: SupportResistanceConfig) -> tuple[float, float, float]:
     lower, upper = min(item.seed_lower for item in group), max(item.seed_upper for item in group)
     center = median([float(item.evidence.price) for item in group])
-    atr = median([float(item.evidence.atr14) for item in group])
-    maximum = min(atr * float(config.maximum_zone_width_atr), center * float(config.maximum_zone_width_price_cap))
-    if upper - lower > maximum:
-        lower, upper = center - maximum / 2, center + maximum / 2
     return max(lower, center * 0.0001), upper, center
 
 
@@ -805,6 +813,36 @@ def _active(zone: LevelZone) -> bool:
     return zone.lifecycle not in {LevelLifecycle.BROKEN, LevelLifecycle.ROLE_FLIP_PENDING, LevelLifecycle.RETIRED}
 
 
+def _timeframe_selected(zones: tuple[LevelZone, ...]) -> TimeframeSelectedLevels:
+    """Keep a close execution reference separate from the next structural one.
+
+    A close support/resistance is useful when price is testing it; it should
+    not overwrite the next confirmed major swing just because it is closer to
+    spot.  When a timeframe has only one active major zone, both references
+    may intentionally point to that same audited zone.
+    """
+    def select(role: LevelRole) -> tuple[LevelZone | None, LevelZone | None]:
+        active = [zone for zone in zones if zone.current_role == role and _active(zone)]
+        nearest = min(active, key=lambda zone: zone.distance_from_spot_pct, default=None)
+        major = [zone for zone in active if zone.hierarchy != LevelHierarchy.TACTICAL]
+        distinct_major = [zone for zone in major if nearest is None or zone.zone_id != nearest.zone_id]
+        next_major = min(distinct_major or major, key=lambda zone: zone.distance_from_spot_pct, default=None)
+        return nearest, next_major
+
+    nearest_support, next_major_support = select(LevelRole.SUPPORT)
+    nearest_resistance, next_major_resistance = select(LevelRole.RESISTANCE)
+    return TimeframeSelectedLevels(
+        nearest_support=nearest_support,
+        nearest_resistance=nearest_resistance,
+        next_major_support=next_major_support,
+        next_major_resistance=next_major_resistance,
+    )
+
+
+def _attach_timeframe_selection(maps: list[TimeframeLevelMap]) -> list[TimeframeLevelMap]:
+    return [item.model_copy(update={"selected": _timeframe_selected(item.zones)}) for item in maps]
+
+
 def _structural_rank(zone: LevelZone) -> tuple[int, int, int, int, int, Decimal]:
     lifecycle_order = {
         LevelLifecycle.ESTABLISHED: 0,
@@ -874,6 +912,7 @@ def analyze_support_resistance(
         maps = [_timeframe_map(frame, structures[frame.timeframe], spot, config) for frame in snapshot.timeframes]
     confluences, membership = _confluences([zone for item in maps for zone in item.zones], config)
     maps = _attach_confluence(maps, membership)
+    maps = _attach_timeframe_selection(maps)
     zones = [zone for item in maps for zone in item.zones]
     ready_count = sum(item.status == DataStatus.READY for item in maps)
     status = (

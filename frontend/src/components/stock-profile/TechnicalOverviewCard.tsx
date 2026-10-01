@@ -59,9 +59,10 @@ function SnapshotSummary({ report }: { report: CanonicalResearchReport }) {
 export function TechnicalOverviewCard({ symbol, initialReport }: { symbol: string; initialReport?: CanonicalResearchReport }) {
   const [report, setReport] = useState<CanonicalResearchReport | null>(initialReport ?? null);
   const [error, setError] = useState<{ symbol: string; message: string } | null>(null);
+  const initialReportId = initialReport?.report_id ?? null;
 
   useEffect(() => {
-    if (initialReport?.symbol === symbol) return;
+    if (initialReportId) return;
     const controller = new AbortController();
     getSymbolResearchReport(symbol, { includeCharts: false, signal: controller.signal })
       .then((response) => {
@@ -76,7 +77,7 @@ export function TechnicalOverviewCard({ symbol, initialReport }: { symbol: strin
         });
       });
     return () => controller.abort();
-  }, [initialReport, symbol]);
+  }, [initialReportId, symbol]);
 
   const currentReport = report?.symbol === symbol ? report : null;
   const currentError = error?.symbol === symbol ? error.message : null;

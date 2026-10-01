@@ -17,6 +17,8 @@ from app.db.models.inside_bar_alert import InsideBarAlert
 from app.db.models.intraday_candle import IntradayCandle
 from app.db.models.ipo_alert import IpoAlert
 from app.db.models.monthly_returns import MonthlyReturn
+from app.db.models.market_refresh_run import MarketRefreshRun
+from app.db.models.market_report import MarketReport
 from app.db.models.nse_symbols import NseSymbol
 from app.db.models.pattern_alert import PatternAlert
 from app.db.models.ppc_alert import PpcAlert
@@ -37,12 +39,24 @@ from app.db.models.upstox_token import UpstoxToken
 from app.db.models.vcp_daily_alert import VcpDailyAlert
 from app.db.models.vcp_weekly_alert import VcpWeeklyAlert
 from app.db.models.verdict_cache import VerdictCache
+from app.db.models.setup_monitor import SetupMonitorEvent, SetupMonitorState
+from app.db.models.scanner_workspace import (
+    ManualWatchlistFlag,
+    ManualWatchlistItem,
+    PersonalFilter,
+    ScannerMembership,
+    ScannerRun,
+    StrategyMembership,
+    StrategyMembershipEvent,
+)
 
 __all__ = [
     "NseSymbol",
     "Price",
     "BtPrice",
     "MonthlyReturn",
+    "MarketRefreshRun",
+    "MarketReport",
     "Sector",
     "FoOi",
     "FoCandle",
@@ -82,4 +96,13 @@ __all__ = [
     "FootprintCandle",
     "FootprintLevel",
     "ChartDrawing",
+    "SetupMonitorState",
+    "SetupMonitorEvent",
+    "ScannerRun",
+    "ScannerMembership",
+    "StrategyMembership",
+    "StrategyMembershipEvent",
+    "PersonalFilter",
+    "ManualWatchlistItem",
+    "ManualWatchlistFlag",
 ]

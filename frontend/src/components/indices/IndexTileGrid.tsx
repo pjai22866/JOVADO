@@ -4,6 +4,11 @@ import { useEffect, useMemo, useState } from "react";
 import { ApiError, getIndices, type IndexValue } from "@/lib/api";
 import { IndexTile } from "./IndexTile";
 import { IndexDrilldownPanel } from "./IndexDrilldownPanel";
+import { SectorRotationRadar } from "./SectorRotationRadar";
+import { OverallSectorLeaderboard } from "./OverallSectorLeaderboard";
+import { MarketReports } from "./MarketReports";
+import { SectorStockActionDesk } from "./SectorStockActionDesk";
+import { AllIndexGfsRadar } from "./AllIndexGfsRadar";
 import { useQuickLookHover } from "./useQuickLookHover";
 import { HoverPreview } from "./HoverPreview";
 
@@ -29,7 +34,9 @@ export function IndexTileGrid() {
   const [panel, setPanel] = useState<DrilldownTarget | null>(null);
   const { hover, start, move, clear } = useQuickLookHover();
 
-  useEffect(() => {
+  function loadIndices() {
+    setError(null);
+    setIndices(null);
     getIndices()
       .then((res) => {
         setIndices(res.indices);
@@ -39,6 +46,24 @@ export function IndexTileGrid() {
         setError(e instanceof ApiError ? e.message : "Couldn't load indices.");
         setIndices(null);
       });
+  }
+
+  useEffect(() => {
+    let active = true;
+    getIndices()
+      .then((res) => {
+        if (!active) return;
+        setIndices(res.indices);
+        setError(null);
+      })
+      .catch((e) => {
+        if (!active) return;
+        setError(e instanceof ApiError ? e.message : "Couldn't load indices.");
+        setIndices(null);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const byCategory = useMemo(() => {
@@ -67,10 +92,34 @@ export function IndexTileGrid() {
 
   if (!indices) {
     return (
-      <div className="mt-6 space-y-4">
+      <div className="mt-6 space-y-4" aria-busy="true" aria-live="polite">
+        <p className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>Loading latest index data…</p>
         <div className="animate-pulse rounded-2xl" style={{ height: 120, backgroundColor: "var(--surface)" }} />
         <div className="animate-pulse rounded-2xl" style={{ height: 120, backgroundColor: "var(--surface)" }} />
       </div>
+    );
+  }
+
+  if (indices.length === 0) {
+    return (
+      <section
+        className="mt-6 rounded-2xl border p-6"
+        style={{ borderColor: "var(--border-default)", backgroundColor: "var(--surface)" }}
+        aria-live="polite"
+      >
+        <p className="font-medium" style={{ color: "var(--text-primary)" }}>Index data is not available yet.</p>
+        <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
+          JOVADO has not received an index snapshot for this session. You can try the refresh now; the page will stay clear instead of appearing blank.
+        </p>
+        <button
+          type="button"
+          onClick={loadIndices}
+          className="mt-4 rounded-lg px-4 py-2 text-sm font-semibold"
+          style={{ backgroundColor: "var(--accent)", color: "var(--accent-contrast)" }}
+        >
+          Refresh index data
+        </button>
+      </section>
     );
   }
 
@@ -82,8 +131,32 @@ export function IndexTileGrid() {
     );
   }
 
+  function selectSectorFromRadar(indexName: string) {
+    const sector = indices?.find((index) => index.index_name === indexName && index.category === "Sector");
+    if (sector) toggleTile(sector, "Sector");
+  }
+
   return (
     <div className="mt-6 space-y-6">
+      <MarketReports onSelectIndex={selectSectorFromRadar} />
+      <SectorStockActionDesk />
+      <OverallSectorLeaderboard indices={indices} onSelectIndex={selectSectorFromRadar} />
+      <SectorRotationRadar
+        selectedIndexName={panel?.category === "Sector" ? panel.indexName : null}
+        onSelectIndex={selectSectorFromRadar}
+        fallbackIndices={indices}
+      />
+
+      {panel?.category === "Sector" && (
+        <IndexDrilldownPanel
+          key={panel.indexName}
+          indexName={panel.indexName}
+          advancingCount={panel.advancingCount}
+          constituentCount={panel.constituentCount}
+          isSector
+        />
+      )}
+
       {CATEGORIES.map((cat) => {
         const rows = byCategory.get(cat) ?? [];
         if (rows.length === 0) return null;
@@ -135,7 +208,7 @@ export function IndexTileGrid() {
               )}
             </div>
 
-            {panel && panel.category === cat && (
+            {panel && panel.category === cat && cat !== "Sector" && (
               <IndexDrilldownPanel
                 key={panel.indexName}
                 indexName={panel.indexName}
@@ -146,6 +219,8 @@ export function IndexTileGrid() {
           </div>
         );
       })}
+
+      <AllIndexGfsRadar />
 
       {hover && <HoverPreview hover={hover} />}
     </div>

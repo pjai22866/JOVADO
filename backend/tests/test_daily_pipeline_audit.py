@@ -1,0 +1,123 @@
+from datetime import datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+from unittest.mock import Mock
+
+import pytest
+
+from app.engines.data.jobs import daily_pipeline
+
+
+_PIPELINE_STEPS = (
+    "recompute_all_verdicts",
+    "run_pattern_alert_detection",
+    "run_staircase_alert_detection",
+    "run_symbol_heat_computation",
+    "run_inside_bar_scan",
+    "run_daily_breakout_scan",
+    "run_ema20_scan",
+    "run_ipo_scan",
+    "run_shoot_demand_scan",
+    "run_cup_pattern_scan",
+    "run_big_movers_scan",
+    "run_consolidation_21d_scan",
+    "run_vcp_weekly_scan",
+    "run_vcp_daily_scan",
+    "run_ema20_chartink_scan",
+    "run_tight_close_3w_scan",
+    "run_ppc_scan",
+    "run_bullish_swing_scan",
+    "run_rvb_breakout_scan",
+    "run_tight_base_3w_scan",
+    "run_setup_scan",
+    "run_shortlist_scan",
+    "run_css_scan",
+    "run_ind_strong_scan",
+    "run_sr_swave_scan",
+    "run_scan_hub_context_computation",
+    "run_user_formula_scanners",
+)
+
+
+def _make_pipeline_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        daily_pipeline.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="synced", stderr=""),
+    )
+    for name in _PIPELINE_STEPS:
+        monkeypatch.setattr(daily_pipeline, name, lambda: {"ok": True})
+    monkeypatch.setattr(daily_pipeline, "generate_market_report", lambda *_args, **_kwargs: {"status": "COMPLETED"})
+    monkeypatch.setattr(daily_pipeline, "_market_source_freshness", lambda: {"fresh": True, "reason": None})
+    monkeypatch.setattr(daily_pipeline, "run_fno_candle_refresh", lambda: {"status": "ALREADY_FRESH"})
+
+
+def test_daily_pipeline_records_a_completed_fresh_run(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    finished = Mock()
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-1")
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", finished)
+
+    summary = daily_pipeline.run_daily_pipeline()
+
+    assert summary["sync_ok"] is True
+    assert finished.call_args.kwargs["status"] == "COMPLETED"
+    assert finished.call_args.kwargs["summary"]["user_formula_scanners"] == {"ok": True}
+    assert finished.call_args.kwargs["summary"]["daily_market_report"]["status"] == "COMPLETED"
+
+
+def test_daily_pipeline_marks_stale_source_without_discarding_existing_data(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    monkeypatch.setattr(
+        daily_pipeline.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stdout="", stderr="source unavailable"),
+    )
+    finished = Mock()
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-2")
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", finished)
+
+    summary = daily_pipeline.run_daily_pipeline()
+
+    assert summary["sync_ok"] is False
+    assert finished.call_args.kwargs["status"] == "COMPLETED_WITH_STALE_SOURCE"
+
+
+def test_daily_pipeline_records_a_failure_before_reraising(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    finished = Mock()
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-3")
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", finished)
+    monkeypatch.setattr(daily_pipeline, "recompute_all_verdicts", lambda: (_ for _ in ()).throw(RuntimeError("bad step")))
+
+    with pytest.raises(RuntimeError, match="bad step"):
+        daily_pipeline.run_daily_pipeline()
+
+    assert finished.call_args.kwargs == {"status": "FAILED", "error": "bad step"}
+
+
+def test_refresh_summary_is_safe_for_jsonb_storage():
+    encoded = daily_pipeline._safe_json({"value": {1, 2}, "when": object()})
+
+    assert encoded["value"] in ("{1, 2}", "{2, 1}")
+    assert isinstance(encoded["when"], str)
+
+
+def test_completed_market_session_uses_prior_session_before_after_market_window():
+    target, note = daily_pipeline._latest_completed_market_date(
+        datetime(2026, 9, 30, 10, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    )
+
+    assert target is not None
+    assert target.isoformat() == "2026-09-29"
+    assert note is None
+
+
+def test_completed_market_session_uses_today_after_after_market_window():
+    target, note = daily_pipeline._latest_completed_market_date(
+        datetime(2026, 9, 30, 18, 45, tzinfo=ZoneInfo("Asia/Kolkata"))
+    )
+
+    assert target is not None
+    assert target.isoformat() == "2026-09-30"
+    assert note is None

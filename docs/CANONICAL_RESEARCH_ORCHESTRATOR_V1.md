@@ -1,14 +1,15 @@
 # JOVADO Canonical Research Orchestrator v1
 
-Date: 2026-09-15  
-Engine: `jovado-research-orchestrator-1.0.0`  
-Schema: `jovado-research-report-v1`
+Date: 2026-09-16
+Engine: `jovado-research-orchestrator-1.4.0`
+Schema: `jovado-research-report-v5`
 
 ## Purpose
 
 The orchestrator composes one auditable Research report from one immutable canonical market
 snapshot. It owns dependency order and lineage only. It does not fetch provider data, invent
-missing context, calculate a strategy/setup, or authorize a trade.
+missing context, or authorize an order. The approved setup engine runs after all evidence and
+context reports have been frozen.
 
 `POST /api/v1/research-v2/report` accepts the canonical target snapshot plus optional provider
 observations and returns one deterministic report ID. Every target-stock calculation uses the same
@@ -24,6 +25,15 @@ symbol, as-of timestamp, exchange-session date and M/1W/1D/1H/15m snapshot.
 5. Candle Confirmation consumes those exact Formation, Structure, Level, Liquidity, FVG and Order
    Block reports.
 6. Delivery/Volume consumes the same Market Structure report.
+7. Supplemental Context Verdicts translate Delivery and F&O evidence without recomputing it.
+8. Multi-Timeframe Context consumes the exact reports above and applies non-scored hard gates for
+   direction, structure, location, momentum, trigger, participation, market context, seasonality,
+   and risk.
+9. HTF Sweep Pullback consumes the exact Trend, Levels, Liquidity, Volatility and Multi-Timeframe
+   Context report IDs and applies the approved non-scored setup state machine.
+10. Multi-Strategy Registry consumes the exact Trend, RSI, Velocity, Structure, Levels, Liquidity,
+    Candle Formation, Candle Confirmation and Volatility report IDs and evaluates the Daily, 1H and
+    15m execution lanes independently.
 
 The response validates these report IDs before it can be returned. This prevents hidden
 recalculation from mixing different snapshots or dependency versions.
@@ -42,9 +52,16 @@ reason and engine version.
 
 ## Trade boundary
 
-The response contains a visible `TradeSetupGate` with state `LOCKED` and
-`trade_authorization=false`. Entry, stop-loss, target, reward/risk and strategy eligibility remain
-outside this orchestrator until the user's setup definitions and readiness contract are approved.
+The response contains a visible `TradeSetupGate` with `WATCH`, `ARMED`, `TRIGGER_PENDING`,
+`ENTRY_READY`, `BLOCKED`, `INVALIDATED`, `EXPIRED`, or `UNAVAILABLE`. Entry, buffered stop,
+conservative target and reward/risk are released only in `ENTRY_READY`. The response always keeps
+`trade_authorization=false`; it is decision support and never an order instruction. See
+[`HTF_SWEEP_PULLBACK_SETUP_V1.md`](HTF_SWEEP_PULLBACK_SETUP_V1.md).
+
+The response also contains `strategy_registry`, which preserves all nine setup families in each
+lane, selects a preferred setup only from directionally consistent `ENTRY_READY` candidates, and
+keeps price geometry locked for every other state. See
+[`MULTI_STRATEGY_REGISTRY_V1.md`](MULTI_STRATEGY_REGISTRY_V1.md).
 
 ## Next integration boundary
 

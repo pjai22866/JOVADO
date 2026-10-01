@@ -18,17 +18,18 @@ This is a **safe standalone copy with a live, read-only Chart Intelligence verti
 - Chart colors use dedicated semantic tokens instead of sharing the general success/error palette: EMA 20 cyan, EMA 50 violet, EMA 200 amber, RSI magenta, Support emerald, Resistance coral, and differentiated low-opacity volume bars.
 - The copied Trend Analyzer and Smart Engine calculations are shown side by side. The Smart score is explicitly marked partial while delivery, benchmark/sector RS, F&O context, and seasonality inputs are unavailable.
 - Read-only RELIANCE provider/UI verification succeeded through the 2026-09-04 15:30 IST close. No database migration, account endpoint, or order endpoint was used.
-- No Git repository or remote has been created.
+- The project is backed up in the private GitHub repository `pjai22866/JOVADO`; the legacy source remains independent and untouched.
 - Quantora-tagged engine-version strings remain intact intentionally. They identify inherited calculation behavior and must change only with reviewed parity fixtures.
 
-For normal local use, follow the [Docker quick start](docs/DOCKER_QUICK_START.md). The `START_JOVADO.command` and `STOP_JOVADO.command` files in the project root provide a double-click macOS launcher. Docker runs the local frontend and backend in live-update mode: keep `http://localhost:3010` bookmarked and refresh that same page after source changes. For implementation context, start with the [functional inventory](docs/LEGACY_FUNCTIONAL_INVENTORY.md), [migration plan](docs/MIGRATION_PLAN.md), [Chart Intelligence blueprint](docs/CHART_INTELLIGENCE_BLUEPRINT.md), [Quantora level audit and JOVADO v1 design](docs/QUANTORA_LEVELS_AUDIT_AND_JOVADO_V1.md), [Phase 1 milestone](docs/PHASE_1_CHART_INTELLIGENCE.md), and [Upstox setup](docs/UPSTOX_CHART_INTELLIGENCE_SETUP.md). [Migration state](docs/MIGRATION_STATE.md) retains source provenance and safety evidence.
+For normal local use, follow the [Docker quick start](docs/DOCKER_QUICK_START.md). The `JOVADO.command` and `STOP_JOVADO.command` files in the project root provide a double-click macOS launcher, and the `jovado` shell command is configured for one-word startup. The old `START_JOVADO.command` name remains as a compatibility shortcut. The launcher keeps PostgreSQL in Docker but runs the local frontend and backend directly, so it does not require Docker Compose file-sharing access to this project folder. Keep `http://localhost:3010` bookmarked and refresh that same page after source changes. For implementation context, start with the [functional inventory](docs/LEGACY_FUNCTIONAL_INVENTORY.md), [migration plan](docs/MIGRATION_PLAN.md), [Chart Intelligence blueprint](docs/CHART_INTELLIGENCE_BLUEPRINT.md), [Quantora level audit and JOVADO v1 design](docs/QUANTORA_LEVELS_AUDIT_AND_JOVADO_V1.md), [Phase 1 milestone](docs/PHASE_1_CHART_INTELLIGENCE.md), and [Upstox setup](docs/UPSTOX_CHART_INTELLIGENCE_SETUP.md). [Migration state](docs/MIGRATION_STATE.md) retains source provenance and safety evidence.
 
 ## Reserved local identities
 
 These values isolate this copy from the original Quantora development defaults and the earlier JOVADO foundation:
 
 - Web: `http://localhost:3010`
-- API: `http://localhost:8020`
+- API: `http://localhost:8021`
+- Upstox login return listener: `http://localhost:8020` (used only for the registered OAuth callback; the main JOVADO API stays on 8021)
 - PostgreSQL host port: `5440`
 - PostgreSQL container/volume/database identity: `jovado_*` / `jovado`
 
@@ -44,4 +45,4 @@ From this project root:
 
 - Backend: `.venv/bin/python -m pytest -p no:cacheprovider backend/tests`
 - Frontend: run `npm run lint`, `npx tsc --noEmit`, and `npx next build --webpack` inside `frontend/`
-- Complete live-update local stack: `docker compose up --build -d`
+- Recommended local startup: `jovado` (or double-click `JOVADO.command`)

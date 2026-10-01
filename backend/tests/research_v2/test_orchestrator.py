@@ -24,7 +24,7 @@ def canonical_snapshot():
     return snapshot({timeframe: closes for timeframe in TIMEFRAME_ORDER})
 
 
-def test_orchestrator_composes_one_deterministic_report_with_locked_setup() -> None:
+def test_orchestrator_composes_one_deterministic_report_with_hard_gated_setup() -> None:
     canonical = canonical_snapshot()
     request = ResearchOrchestrationRequest(
         snapshot=canonical,
@@ -40,9 +40,20 @@ def test_orchestrator_composes_one_deterministic_report_with_locked_setup() -> N
     assert first.exchange_session_date == canonical.exchange_session_date
     assert tuple(item.timeframe for item in first.timeframe_coverage) == TIMEFRAME_ORDER
     assert tuple(item.name for item in first.sections) == tuple(ResearchSectionName)
-    assert first.trade_setup.state == TradeSetupState.LOCKED
+    assert first.trade_setup.state in TradeSetupState
+    assert first.trade_setup.strategy == "HTF_SUPPORT_1H_SWEEP_15M_RETEST"
+    assert len(first.trade_setup.gates) == 8
+    assert first.trade_setup.entry_ready is False
+    assert "score" not in first.trade_setup.model_dump()
     assert first.trade_setup.trade_authorization is False
     assert first.trade_authorization is False
+    assert first.reports.context_verdicts.snapshot_id == canonical.snapshot_id
+    assert first.reports.context_verdicts.trade_authorization is False
+    assert first.reports.multi_timeframe_context.snapshot_id == canonical.snapshot_id
+    assert first.reports.multi_timeframe_context.trade_authorization is False
+    assert first.strategy_registry.snapshot_id == canonical.snapshot_id
+    assert tuple(lane.timeframe.value for lane in first.strategy_registry.lanes) == ("D", "1H", "15m")
+    assert first.strategy_registry.trade_authorization is False
 
 
 def test_orchestrator_reuses_dependency_reports_and_marks_missing_context() -> None:
@@ -108,5 +119,7 @@ def test_orchestrator_api_returns_the_canonical_report() -> None:
     payload = response.json()
     assert payload["snapshot_id"] == canonical.snapshot_id
     assert payload["exchange_session_date"] == canonical.exchange_session_date.isoformat()
-    assert payload["trade_setup"]["state"] == TradeSetupState.LOCKED.value
+    assert payload["trade_setup"]["state"] in {item.value for item in TradeSetupState}
+    assert payload["trade_setup"]["strategy"] == "HTF_SUPPORT_1H_SWEEP_15M_RETEST"
+    assert payload["trade_setup"]["entry_ready"] is False
     assert payload["trade_authorization"] is False

@@ -30,7 +30,7 @@ function KpiCell({ label, value, sublabel }: { label: string; value: string; sub
 export function DeliveryVolumeKpiRow({ data }: { data: KpiRowData }) {
   return (
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
-      <KpiCell label="Today's Delivery" value={data.today_deliv !== null ? `${data.today_deliv}%` : "—"} />
+      <KpiCell label="Latest Delivery" value={data.today_deliv !== null ? `${data.today_deliv}%` : "—"} />
       <KpiCell label="21d Avg Delivery" value={data.avg_21d_deliv !== null ? `${data.avg_21d_deliv}%` : "—"} />
       <KpiCell
         label="Delivery Shock"

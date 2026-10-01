@@ -271,7 +271,16 @@ def test_symbol_report_endpoint_keeps_live_quote_separate_and_setup_locked() -> 
     assert payload["report"]["symbol"] == "RADHIKAJWE"
     assert payload["supplemental"]["company"]["sector"] == "Consumer Cyclical"
     assert payload["report"]["reports"]["fno_context"]["eligibility"] == "NOT_ELIGIBLE"
-    assert payload["report"]["trade_setup"]["state"] == "LOCKED"
+    assert payload["report"]["trade_setup"]["state"] in {
+        "UNAVAILABLE",
+        "WATCH",
+        "ARMED",
+        "TRIGGER_PENDING",
+        "ENTRY_READY",
+        "BLOCKED",
+        "INVALIDATED",
+        "EXPIRED",
+    }
     assert payload["confirmed_candle_analysis_only"] is True
     assert payload["live_quote_included"] is False
     assert [chart["timeframe"] for chart in payload["charts"]] == ["M", "W", "D", "1H", "15m"]

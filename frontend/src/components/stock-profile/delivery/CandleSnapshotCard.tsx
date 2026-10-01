@@ -47,6 +47,13 @@ export function CandleSnapshotCard({
               {snapshot.target.shock_ratio !== null ? ` · ${snapshot.target.shock_ratio}x` : ""}
             </div>
           )}
+          {(snapshot.target.delivery_percentile !== null || snapshot.target.volume_ratio !== null) && (
+            <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+              {snapshot.target.delivery_percentile !== null ? `P${snapshot.target.delivery_percentile.toFixed(0)} delivery` : ""}
+              {snapshot.target.delivery_percentile !== null && snapshot.target.volume_ratio !== null ? " · " : ""}
+              {snapshot.target.volume_ratio !== null ? `${snapshot.target.volume_ratio.toFixed(2)}x volume` : ""}
+            </div>
+          )}
         </div>
         <div className="text-center">
           <MiniCandlePhoto bars={[snapshot.match]} width={100} height={90} />

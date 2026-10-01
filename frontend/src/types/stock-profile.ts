@@ -46,6 +46,44 @@ export interface OiSummary {
   change_5d_pct?: number | null;
   change_20d_pct?: number | null;
   sparkline?: OiSparklinePoint[];
+  verdict?: ContextVerdictInfo;
+}
+
+export interface ContextVerdictInfo {
+  status: string;
+  timeframe: string;
+  confirmed_through: string | null;
+  headline: string;
+  summary: string;
+  direction: "BULLISH" | "BEARISH" | "NEUTRAL" | "MIXED" | "UNAVAILABLE";
+  trend_alignment: "CONFIRMS" | "CONTRADICTS" | "NEUTRAL" | "UNAVAILABLE";
+  trend_alignment_summary: string;
+  evidence: string[];
+  role: string;
+}
+
+export interface DailyCandleContextInfo {
+  status: string;
+  confirmed_through: string | null;
+  anatomy: {
+    direction: "BULLISH" | "BEARISH" | "NEUTRAL";
+    body_class: string;
+    body_ratio: number;
+    upper_wick_ratio: number;
+    lower_wick_ratio: number;
+    close_location_ratio: number;
+    range_atr: number | null;
+  } | null;
+  primary_pattern: {
+    pattern: string;
+    family: string;
+    direction: "BULLISH" | "BEARISH" | "NEUTRAL";
+    occurred_at: string;
+    confirmed_at: string;
+    evidence: string[];
+  } | null;
+  developing_patterns: string[];
+  reason: string | null;
 }
 
 export interface TrendInfo {
@@ -77,6 +115,7 @@ export interface DeliveryInfo {
   shock: boolean;
   sparkline: DeliverySparklinePoint[];
   institutional: InstitutionalScore;
+  verdict?: ContextVerdictInfo;
 }
 
 export interface SeasonalityMonth {
@@ -86,6 +125,8 @@ export interface SeasonalityMonth {
   win_rate: number;
   years: number;
   month_name: string;
+  status?: string;
+  sample_tier?: "INSUFFICIENT" | "PROVISIONAL" | "ESTABLISHED";
 }
 
 export type Signal = "STRONG_BUY" | "BUY" | "HOLD" | "SELL" | "STRONG_SELL";
@@ -637,7 +678,12 @@ export interface SnapshotOutcome {
 }
 
 export interface SingleDaySnapshot {
-  target: OhlcBar & { delivery_pct: number | null; shock_ratio: number | null };
+  target: OhlcBar & {
+    delivery_pct: number | null;
+    shock_ratio: number | null;
+    delivery_percentile: number | null;
+    volume_ratio: number | null;
+  };
   match: OhlcBar;
   outcome: SnapshotOutcome;
   distance: number;

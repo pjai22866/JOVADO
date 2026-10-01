@@ -57,7 +57,7 @@ export function MonthDetailGrid({ months, currentMonth }: { months: SeasonalityM
               Win Rate {m.win_rate.toFixed(0)}%
             </div>
             <div className="mt-0.5 text-[10px]" style={{ color: "var(--text-secondary)" }}>
-              {m.years} years data
+              {m.years} completed samples{m.sample_tier ? ` · ${m.sample_tier.toLowerCase()}` : ""}
             </div>
           </div>
         );

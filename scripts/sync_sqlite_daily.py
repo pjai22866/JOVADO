@@ -289,10 +289,20 @@ def verify(sconn: sqlite3.Connection, pconn: psycopg.Connection) -> bool:
             p_latest, p_count = cur.fetchone()
 
         s_latest_parsed = spec.watermark_parser(s_latest)
-        dates_match = s_latest_parsed == p_latest
+        # F&O candles have one extra, newer canonical writer: JOVADO's
+        # independent Upstox job. PostgreSQL therefore being *ahead* of the
+        # legacy SQLite cache is expected and correct; being behind is not.
+        dates_match = (
+            p_latest is not None and p_latest >= s_latest_parsed
+            if name == "fo_candles" and s_latest_parsed is not None
+            else s_latest_parsed == p_latest
+        )
         all_dates_match &= dates_match
+        status_label = "OK" if dates_match else "GAP"
+        if name == "fo_candles" and dates_match and p_latest != s_latest_parsed:
+            status_label = "OK (UPSTOX NEWER)"
         print(
-            f"  {name:12s} latest: sqlite={s_latest_parsed}  postgres={p_latest}  [{'OK' if dates_match else 'GAP'}]  "
+            f"  {name:12s} latest: sqlite={s_latest_parsed}  postgres={p_latest}  [{status_label}]  "
             f"| rows: sqlite={s_count:,}  postgres={p_count:,}"
         )
 
@@ -340,6 +350,11 @@ def main() -> None:
              "(for the one-time manual backlog close). Same sync logic either way — "
              "a watermark-based sync closes a 20-day gap exactly the same way it closes a 1-day one.",
     )
+    parser.add_argument(
+        "--verify", action="store_true",
+        help="Run the same source-versus-destination verification after a normal incremental sync. "
+             "Exits non-zero when a source table is still ahead, so an automated refresh cannot be marked fresh.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -350,13 +365,15 @@ def main() -> None:
     try:
         results = sync_all(sconn, pconn)
 
-        if args.catch_up:
-            print("=== Catch-up sync results ===")
+        if args.catch_up or args.verify:
+            print("=== Catch-up sync results ===" if args.catch_up else "=== Daily sync verification ===")
             for r in results:
                 print(f"  {r['table']:12s} {r['rows_synced']:>8,} rows synced "
                       f"(watermark {r['watermark_before']} -> {r['new_watermark']})")
             ok = verify(sconn, pconn)
             print("\n" + ("ALL WATERMARKS CAUGHT UP" if ok else "GAP REMAINS — investigate before relying on this data"))
+            if not ok:
+                raise SystemExit(2)
         else:
             summary = {r["table"]: r["rows_synced"] for r in results}
             logger.info("daily sync complete: %s", summary)

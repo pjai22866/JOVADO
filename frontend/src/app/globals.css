@@ -6,6 +6,14 @@
   --font-body: var(--font-work-sans);
 }
 
+/* Keep local builds deterministic when Google Fonts is unavailable. The
+   semantic variables preserve the existing typography contract and can be
+   switched to bundled font files later without changing components. */
+:root {
+  --font-archivo: "Arial Narrow", "Avenir Next Condensed", Arial, sans-serif;
+  --font-work-sans: "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+}
+
 * {
   border-color: var(--color-border);
 }

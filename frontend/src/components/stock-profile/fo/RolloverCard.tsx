@@ -15,7 +15,7 @@ const SIGNAL_TONE: Record<FoRolloverSignal, BadgeTone> = {
   VERY_WEAK: "down",
 };
 
-export function RolloverCard({ data }: { data: FoRollover }) {
+export function RolloverCard({ data, showSignal = true }: { data: FoRollover; showSignal?: boolean }) {
   if (!data.available || data.rollover_pct === undefined || !data.signal) {
     return (
       <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
@@ -28,13 +28,15 @@ export function RolloverCard({ data }: { data: FoRollover }) {
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
       <div>
         <div className="text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
-          Rollover %
+          {showSignal ? "Rollover %" : "Next-series OI share"}
         </div>
         <div className="mt-1 text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
           {data.rollover_pct.toFixed(1)}%
         </div>
         <div className="mt-1">
-          <Badge tone={SIGNAL_TONE[data.signal]}>{SIGNAL_LABEL[data.signal]}</Badge>
+          {showSignal
+            ? <Badge tone={SIGNAL_TONE[data.signal]}>{SIGNAL_LABEL[data.signal]}</Badge>
+            : <Badge tone="dim">Descriptive only</Badge>}
         </div>
       </div>
       <div>

@@ -1,9 +1,10 @@
-import { ReactNode } from "react";
+import { type CSSProperties, type ReactNode } from "react";
 
 interface GlassCardProps {
   children: ReactNode;
   glow?: "teal" | "red" | "none";
   className?: string;
+  style?: CSSProperties;
 }
 
 /**
@@ -29,7 +30,7 @@ function glowShadow(color: string): string {
   ].join(", ");
 }
 
-export function GlassCard({ children, glow = "none", className = "" }: GlassCardProps) {
+export function GlassCard({ children, glow = "none", className = "", style }: GlassCardProps) {
   const glowStyle =
     glow === "teal"
       ? { boxShadow: glowShadow("var(--accent-peak)") }
@@ -44,6 +45,7 @@ export function GlassCard({ children, glow = "none", className = "" }: GlassCard
         borderColor: "color-mix(in srgb, var(--accent-up) 22%, var(--border))",
         backgroundColor: "color-mix(in srgb, var(--surface) 55%, transparent)",
         ...glowStyle,
+        ...style,
       }}
     >
       {children}

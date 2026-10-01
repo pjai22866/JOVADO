@@ -21,9 +21,11 @@ const DEBOUNCE_MS = 200;
 export function SymbolSearch({
   onSelect,
   scope = "stock",
+  showLabel = false,
 }: {
   onSelect?: (symbol: string, type: "stock" | "index") => void;
   scope?: "stock" | "index" | "all";
+  showLabel?: boolean;
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
@@ -102,7 +104,9 @@ export function SymbolSearch({
 
   return (
     <div ref={containerRef} className="relative w-64">
+      {showLabel && <label htmlFor="jovado-symbol-search" className="mb-1.5 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Search stock or index</label>}
       <input
+        id={showLabel ? "jovado-symbol-search" : undefined}
         value={query}
         onChange={onChange}
         onKeyDown={onKeyDown}

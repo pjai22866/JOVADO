@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { ApiError, getFoSnapshot } from "@/lib/api";
-import type { FoSnapshot } from "@/types/stock-profile";
+import type { ContextVerdictInfo, FoSnapshot } from "@/types/stock-profile";
 import { FoNotEligible } from "./FoNotEligible";
 import { FoSummaryCard } from "./FoSummaryCard";
 import { FuturesOiBuildupCard } from "./FuturesOiBuildupCard";
@@ -13,6 +13,7 @@ import { OiPriceHistoryChart } from "./OiPriceHistoryChart";
 import { PcrHistoryChart } from "./PcrHistoryChart";
 import { OiBuildupHistoryChart } from "./OiBuildupHistoryChart";
 import { StrikeOiChangeChart } from "./StrikeOiChangeChart";
+import { ContextVerdictCard } from "../ContextVerdictCard";
 
 function SectionCard({ title, caption, children }: { title: string; caption?: string; children: React.ReactNode }) {
   return (
@@ -30,7 +31,7 @@ function SectionCard({ title, caption, children }: { title: string; caption?: st
   );
 }
 
-export function FoDataTab({ symbol }: { symbol: string }) {
+export function FoDataTab({ symbol, verdict }: { symbol: string; verdict?: ContextVerdictInfo }) {
   const [snapshot, setSnapshot] = useState<FoSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const requestKeyRef = useRef("");
@@ -71,31 +72,45 @@ export function FoDataTab({ symbol }: { symbol: string }) {
 
   if (!snapshot.available) {
     return (
-      <GlassCard>
-        <FoNotEligible symbol={symbol} />
-      </GlassCard>
+      <div className="space-y-6">
+        {verdict && <ContextVerdictCard title="F&amp;O · canonical verdict" verdict={verdict} />}
+        {!verdict && (
+          <GlassCard>
+            <FoNotEligible symbol={symbol} />
+          </GlassCard>
+        )}
+      </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      {snapshot.summary && <FoSummaryCard summary={snapshot.summary} />}
+      {verdict
+        ? <ContextVerdictCard title="F&amp;O · canonical verdict" verdict={verdict} />
+        : snapshot.summary && <FoSummaryCard summary={snapshot.summary} />}
+
+      {verdict && (
+        <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
+          Supporting derivatives detail below uses the latest imported session. The canonical verdict above owns freshness
+          {verdict.confirmed_through ? ` through ${verdict.confirmed_through}` : ""}.
+        </p>
+      )}
 
       {snapshot.futures_buildup && (
-        <SectionCard title="Futures — OI Buildup">
-          <FuturesOiBuildupCard data={snapshot.futures_buildup} />
+        <SectionCard title="Futures — OI Buildup · latest imported session">
+          <FuturesOiBuildupCard data={snapshot.futures_buildup} showSignal={!verdict} />
         </SectionCard>
       )}
 
       {snapshot.options && (
         <SectionCard title="Options — PCR, Max Pain & Chain">
-          <OptionsSnapshotCard data={snapshot.options} />
+          <OptionsSnapshotCard data={snapshot.options} showInterpretation={!verdict} />
         </SectionCard>
       )}
 
       {snapshot.rollover && (
         <SectionCard title="Rollover">
-          <RolloverCard data={snapshot.rollover} />
+          <RolloverCard data={snapshot.rollover} showSignal={!verdict} />
         </SectionCard>
       )}
 
@@ -103,15 +118,20 @@ export function FoDataTab({ symbol }: { symbol: string }) {
         <OiPriceHistoryChart symbol={symbol} />
       </SectionCard>
 
-      <SectionCard title="PCR History (30 days)" caption="Rising PCR = bearish sentiment building (contrarian bullish) · 1.3+ oversold · 0.7- overbought">
+      <SectionCard title="PCR History (30 days)" caption="Compare PCR with this stock's own history; it is positioning context, not a trigger">
         <PcrHistoryChart symbol={symbol} />
       </SectionCard>
 
-      <SectionCard title="OI Buildup Signal History (30 days)" caption="Daily signal classification — spot trend shifts visually">
+      <SectionCard
+        title={verdict ? "Legacy OI classification history (30 days)" : "OI Buildup Signal History (30 days)"}
+        caption={verdict
+          ? "Mechanical daily labels for historical exploration; they do not override the canonical current verdict above"
+          : "Daily signal classification — spot trend shifts visually"}
+      >
         <OiBuildupHistoryChart symbol={symbol} />
       </SectionCard>
 
-      <SectionCard title="Strike-Wise OI Change (today)" caption="Where positioning is building right now">
+      <SectionCard title="Strike-Wise OI Change · latest imported session" caption="Where positioning changed in the latest confirmed derivatives snapshot">
         <StrikeOiChangeChart symbol={symbol} />
       </SectionCard>
     </div>

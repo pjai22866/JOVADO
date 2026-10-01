@@ -3,15 +3,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import lru_cache
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.api.chart_intelligence import _access_token_source, _nse_equity_instruments
-from app.engines.data.upstox.instruments import fetch_nse_fno_underlying_symbols
+from app.engines.data.upstox.instruments import fetch_nse_fno_underlying_symbols, fetch_nse_index_instruments
+from app.domains.research_v2.relative_strength import BenchmarkSnapshot, BenchmarkKind
+from app.integrations.market_data.research_v2_context import acquire_official_events
 from app.db.base import get_db
 from app.domains.research_v2.contracts import (
     CanonicalMarketSnapshot,
@@ -27,6 +29,8 @@ from app.domains.research_v2.orchestrator import (
     ResearchOrchestrationRequest,
     build_canonical_research_report,
 )
+from app.domains.research_v2.setup_monitor import SetupMonitorResult, SetupMonitorTransition, build_monitor_observation
+from app.domains.research_v2.historical_validation import HistoricalOutcome, evaluate_historical_plan
 from app.integrations.market_data.research_v2_bridge import (
     AcquiredResearchSnapshot,
     ResearchTimeframeAcquisition,
@@ -38,13 +42,42 @@ from app.integrations.market_data.research_v2_supplemental import (
     SupplementalResearchView,
 )
 from app.integrations.market_data.upstox import HttpUpstoxCandleClient
+from app.services.setup_monitor_store import list_recent_events, record_observation
+from app.services.research_comparison import compare_engines as _compare_engines
 
 router = APIRouter(prefix="/api/v1/research-v2", tags=["research-v2"])
+
+
+def _native_json(value: Any) -> Any:
+    """Convert provider/numpy scalar leakage to JSON-native values at the API edge."""
+    if isinstance(value, dict):
+        return {key: _native_json(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_native_json(item) for item in value]
+    item = getattr(value, "item", None)
+    if callable(item):
+        try:
+            return item()
+        except (TypeError, ValueError):
+            pass
+    return value
+
+
+@router.get("/setup-history", response_model=tuple[SetupMonitorTransition, ...])
+def setup_history(
+    symbol: str = Query(pattern=r"^[A-Z0-9&.-]+$", max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
+    """Saved history is readable even when the market-data provider is offline."""
+    return list_recent_events(db, symbol, limit, offset)
 
 
 class SymbolResearchRequest(ContractModel):
     symbol: str = Field(min_length=1, max_length=64, pattern=r"^[A-Z0-9&.-]+$")
     include_charts: bool = True
+    include_comparison: bool = False
 
 
 class ResearchChartBar(ContractModel):
@@ -65,11 +98,30 @@ class ResearchTimeframeChart(ContractModel):
     reason: str | None = None
 
 
+class HistoricalLaneValidation(ContractModel):
+    timeframe: MarketTimeframe
+    family: str | None = None
+    direction: str | None = None
+    outcome: HistoricalOutcome
+    bars_elapsed: int = 0
+    note: str
+
+
 class SymbolResearchResponse(ContractModel):
     report: CanonicalResearchReport
     supplemental: SupplementalResearchView
     acquisitions: tuple[ResearchTimeframeAcquisition, ...]
     charts: tuple[ResearchTimeframeChart, ...]
+    confirmed_candle_analysis_only: Literal[True] = True
+    live_quote_included: Literal[False] = False
+    comparison: dict | None = None
+    context_sources: tuple[dict, ...] = ()
+    historical_validation: tuple[HistoricalLaneValidation, ...] = ()
+
+
+class SymbolMonitorResponse(ContractModel):
+    monitor: SetupMonitorResult
+    recent_events: tuple[SetupMonitorTransition, ...] = ()
     confirmed_candle_analysis_only: Literal[True] = True
     live_quote_included: Literal[False] = False
 
@@ -110,6 +162,32 @@ def _chart_projection(snapshot: CanonicalMarketSnapshot) -> tuple[ResearchTimefr
     return tuple(output)
 
 
+def _historical_validation(report: CanonicalResearchReport, snapshot: CanonicalMarketSnapshot) -> tuple[HistoricalLaneValidation, ...]:
+    """Validate the currently released plan against candles after its entry.
+
+    The live report uses the latest confirmed candle, so this is normally OPEN
+    until later candles arrive; it becomes a concrete outcome on a historical
+    replay or a subsequent refresh.
+    """
+    registry = report.strategy_registry
+    output: list[HistoricalLaneValidation] = []
+    for lane in registry.lanes:
+        candidate_id = lane.preferred_candidate_id or lane.focus_candidate_id
+        candidate = next((item for item in lane.candidates if item.candidate_id == candidate_id), None)
+        frame = next(item for item in snapshot.timeframes if item.timeframe == lane.timeframe)
+        if candidate is None:
+            output.append(HistoricalLaneValidation(timeframe=lane.timeframe, outcome=HistoricalOutcome.NO_PLAN, note="No candidate is available for this lane."))
+            continue
+        result = evaluate_historical_plan(
+            plan=candidate.plan,
+            direction=candidate.direction,
+            candles=frame.confirmed_candles,
+            entry_index=max(0, len(frame.confirmed_candles) - 1),
+        )
+        output.append(HistoricalLaneValidation(timeframe=lane.timeframe, family=candidate.family.value, direction=candidate.direction.value, outcome=result.outcome, bars_elapsed=result.bars_elapsed, note=result.note))
+    return tuple(output)
+
+
 class ResearchSnapshotService(Protocol):
     def acquire(
         self,
@@ -129,6 +207,11 @@ def _nse_fno_underlying_symbols() -> set[str]:
     return fetch_nse_fno_underlying_symbols()
 
 
+@lru_cache(maxsize=1)
+def _index_instruments():
+    return fetch_nse_index_instruments()
+
+
 def get_research_snapshot_service(
     db: Session = Depends(get_db),
 ) -> ResearchSnapshotService:
@@ -138,7 +221,11 @@ def get_research_snapshot_service(
     if not token_source.get_access_token():
         raise HTTPException(status_code=503, detail="Upstox access token is not configured.")
     try:
-        instruments = _nse_equity_instruments()
+        instruments = dict(_nse_equity_instruments())
+        try:
+            instruments.update(_index_instruments())
+        except Exception:
+            pass  # Target-stock analysis remains available without index catalogue.
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -162,8 +249,7 @@ def get_supplemental_research_service(
     return PostgresSupplementalResearchService(db, eligible_symbols=eligible_symbols)
 
 
-@router.post("/symbol-report", response_model=SymbolResearchResponse)
-def analyze_symbol_research(
+def _build_symbol_research(
     value: SymbolResearchRequest,
     service: ResearchSnapshotService = Depends(get_research_snapshot_service),
     supplemental_service: SupplementalResearchService = Depends(get_supplemental_research_service),
@@ -192,6 +278,24 @@ def analyze_symbol_research(
             detail=f"NSE equity symbol {value.symbol} was not found.",
         ) from exc
     supplemental = supplemental_service.acquire(snapshot=acquisition.snapshot)
+    context_sources = []
+    index_snapshots = {}
+    for index_symbol in ("NIFTY", "INDIA VIX"):
+        try:
+            companion = service.acquire(symbol=index_symbol, as_of=acquisition.snapshot.as_of, calendar=calendar)
+            if not companion.snapshot.instrument.instrument_id.startswith("NSE_INDEX|"):
+                raise ValueError("Benchmark did not resolve to an NSE index")
+            index_snapshots[index_symbol] = companion.snapshot
+            context_sources.append({"name": index_symbol, "status": companion.snapshot.status.value if hasattr(companion.snapshot, "status") else "ACQUIRED", "reason": None})
+        except Exception as exc:
+            context_sources.append({"name": index_symbol, "status": "UNAVAILABLE", "reason": f"Provider acquisition failed ({type(exc).__name__})."})
+    market_snapshot = index_snapshots.get("NIFTY")
+    official_events = acquire_official_events(acquisition.snapshot)
+    context_sources.extend([
+        {"name": "Official NSE filings", "status": official_events.status.value, "reason": official_events.reason},
+        {"name": "Sector benchmark", "status": "UNAVAILABLE", "reason": "Verified stock-to-sector-index mapping not supplied."},
+        {"name": "Market breadth", "status": "UNAVAILABLE", "reason": "Synchronized constituent breadth not supplied."},
+    ])
     report = build_canonical_research_report(
         ResearchOrchestrationRequest(
             snapshot=acquisition.snapshot,
@@ -199,11 +303,47 @@ def analyze_symbol_research(
             delivery=supplemental.delivery,
             derivatives=supplemental.derivatives,
             seasonality_history=supplemental.seasonality,
+            market_benchmark=BenchmarkSnapshot(kind=BenchmarkKind.MARKET, snapshot=market_snapshot) if market_snapshot else None,
+            market_snapshot=market_snapshot,
+            india_vix_snapshot=index_snapshots.get("INDIA VIX") if market_snapshot else None,
+            exchange_calendar=calendar,
+            corporate_events=official_events,
         )
     )
+    report = CanonicalResearchReport.model_validate(_native_json(report.model_dump(mode="python")))
     return SymbolResearchResponse(
         report=report,
         supplemental=supplemental.response_view(),
         acquisitions=acquisition.acquisitions,
         charts=_chart_projection(acquisition.snapshot) if value.include_charts else (),
+        comparison=_compare_engines(acquisition.snapshot, report) if value.include_comparison else None,
+        context_sources=tuple(context_sources),
+        historical_validation=_historical_validation(report, acquisition.snapshot),
+    )
+
+
+@router.post("/symbol-report", response_model=SymbolResearchResponse)
+def analyze_symbol_research(
+    value: SymbolResearchRequest,
+    service: ResearchSnapshotService = Depends(get_research_snapshot_service),
+    supplemental_service: SupplementalResearchService = Depends(get_supplemental_research_service),
+) -> SymbolResearchResponse:
+    return _build_symbol_research(value, service, supplemental_service)
+
+
+@router.post("/symbol-monitor", response_model=SymbolMonitorResponse)
+def monitor_symbol_setup(
+    value: SymbolResearchRequest,
+    db: Session = Depends(get_db),
+    service: ResearchSnapshotService = Depends(get_research_snapshot_service),
+    supplemental_service: SupplementalResearchService = Depends(get_supplemental_research_service),
+) -> SymbolMonitorResponse:
+    """Refresh a symbol and persist only genuine setup-state transitions."""
+
+    report = _build_symbol_research(value, service, supplemental_service)
+    observation = build_monitor_observation(report.report, observed_at=datetime.now(tz=UTC))
+    result = record_observation(db, observation)
+    return SymbolMonitorResponse(
+        monitor=result,
+        recent_events=list_recent_events(db, value.symbol),
     )

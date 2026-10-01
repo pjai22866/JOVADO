@@ -6,8 +6,8 @@ export const THEME_STORAGE_KEY = "jovado-theme";
 // toggle (via useSyncExternalStore) need this instead.
 export const THEME_CHANGE_EVENT = "jovado-theme-change";
 
-// Inlined into a <script> tag in the root layout's <head> so it runs
-// before paint — avoids a flash of the wrong theme. Keep in sync with
+// Rendered through Next's beforeInteractive Script in the root layout so it
+// runs before paint — avoids a flash of the wrong theme. Keep in sync with
 // getStoredTheme/setTheme below (duplicated as a raw string on purpose:
 // this one runs pre-hydration, outside the React/module graph).
 export const THEME_INIT_SCRIPT = `

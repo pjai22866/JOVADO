@@ -32,7 +32,30 @@ def load_price_history(symbol: str) -> pd.DataFrame:
         df = pd.read_sql(
             text("SELECT * FROM india.prices WHERE symbol=:symbol ORDER BY date"),
             con, params={"symbol": symbol})
-    return df.rename(columns={"date": "DATE"})
+    return sanitize_imported_price_history(df.rename(columns={"date": "DATE"}))
+
+
+def sanitize_imported_price_history(df: pd.DataFrame) -> pd.DataFrame:
+    """Remove exact carry-forward rows from the imported legacy store.
+
+    The old updater sometimes stamped the prior NSE session onto an exchange
+    holiday.  A copied row has the same OHLCV and delivery percentage as the
+    immediately preceding row, which is not a new market observation.  Keep
+    the rule deliberately narrow: every available market field must match.
+    """
+    if len(df) < 2:
+        return df
+    market_fields = [
+        name
+        for name in ("open", "high", "low", "close", "volume", "deliv_pct")
+        if name in df.columns
+    ]
+    if len(market_fields) < 5:
+        return df
+    carried = df[market_fields].eq(df[market_fields].shift(1)).all(axis=1)
+    cleaned = df.loc[~carried].reset_index(drop=True)
+    cleaned.attrs["dropped_duplicate_market_rows"] = int(carried.sum())
+    return cleaned
 
 
 def fmt_date(v) -> str:
@@ -233,6 +256,12 @@ def _hourly_trend(symbol: str) -> dict | None:
 
 def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     d = df.copy()
+    # Database drivers return NUMERIC delivery fields as Decimal values.  Cast
+    # all OHLCV inputs together before deriving delivery volume, otherwise a
+    # Decimal × float calculation fails while an index batch is being built.
+    for column in ("open", "high", "low", "close", "volume", "deliv_pct"):
+        if column in d.columns:
+            d[column] = pd.to_numeric(d[column], errors="coerce")
     d["DATE"] = pd.to_datetime(d["DATE"])
     d = d.set_index("DATE")
     agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}

@@ -6,7 +6,7 @@
 // grid as one more placeholder tile instead (see ScanTileGrid.tsx) --
 // Scan Hub is its natural home now that it exists, not a second
 // "coming soon" surface at the tab level.
-export const SCAN_TAB_LABELS = ["Scan Hub", "Pattern Alerts", "Accumulation Signals"] as const;
+export const SCAN_TAB_LABELS = ["Scan Hub", "Scanner Workspace", "Pattern Alerts", "Accumulation Signals"] as const;
 export type ScanTabLabel = (typeof SCAN_TAB_LABELS)[number];
 
 export function ScanSubTabs({ activeTab, onTabChange }: { activeTab: ScanTabLabel; onTabChange: (tab: ScanTabLabel) => void }) {

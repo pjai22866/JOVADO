@@ -35,7 +35,7 @@ function KpiCell({ label, value, sub, color }: { label: string; value: React.Rea
   );
 }
 
-export function FuturesOiBuildupCard({ data }: { data: FoFuturesBuildup }) {
+export function FuturesOiBuildupCard({ data, showSignal = true }: { data: FoFuturesBuildup; showSignal?: boolean }) {
   if (!data.available || !data.signal) {
     return (
       <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
@@ -49,8 +49,10 @@ export function FuturesOiBuildupCard({ data }: { data: FoFuturesBuildup }) {
 
   return (
     <div>
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <KpiCell label="Signal" value={<Badge tone={SIGNAL_TONE[data.signal]}>{SIGNAL_LABEL[data.signal]}</Badge>} sub={data.interpretation} />
+      <div className={`grid grid-cols-2 gap-4 ${showSignal ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
+        {showSignal && (
+          <KpiCell label="Legacy classification" value={<Badge tone={SIGNAL_TONE[data.signal]}>{SIGNAL_LABEL[data.signal]}</Badge>} sub={data.interpretation} />
+        )}
         <KpiCell
           label="Price Δ"
           value={`${(data.price_change_pct ?? 0) >= 0 ? "+" : ""}${(data.price_change_pct ?? 0).toFixed(2)}%`}
@@ -62,7 +64,7 @@ export function FuturesOiBuildupCard({ data }: { data: FoFuturesBuildup }) {
           sub={data.oi !== undefined ? `OI: ${data.oi.toLocaleString("en-IN")}` : undefined}
           color={oiColor}
         />
-        <KpiCell label="Volume" value={data.volume ? data.volume.toLocaleString("en-IN") : "—"} sub="contracts today" />
+        <KpiCell label="Volume" value={data.volume ? data.volume.toLocaleString("en-IN") : "—"} sub="latest imported session" />
       </div>
 
       {data.expiries && data.expiries.length > 1 && (

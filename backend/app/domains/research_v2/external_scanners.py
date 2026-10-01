@@ -1,0 +1,299 @@
+"""Deterministic implementations of the user-supplied scanner formulas.
+
+The Chartink links remain *sources of raw scan snapshots*.  This module is
+deliberately independent of Chartink: it evaluates the same documented rules
+against JOVADO's own canonical candles.  It therefore never alters a source
+scan's membership and can be used later to enrich imported scan snapshots.
+
+There are three honest result states:
+
+``MATCH``        all conditions can be evaluated and pass.
+``NO_MATCH``     all conditions can be evaluated and at least one fails.
+``DATA_REQUIRED`` a required raw input is unavailable.  This is intentionally
+                 not converted into a failed/matched result.
+
+Two formulas need provider data that is not currently persisted in JOVADO:
+buyer/seller-initiated trade counts (rule 09) and the identity/meaning of the
+Chartink ``{33489}`` external reference (rule 11).  The formulas are retained
+verbatim as named requirements so no guessed signal can ever be emitted.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, Literal, Mapping
+
+import numpy as np
+import pandas as pd
+
+
+ScannerStatus = Literal["MATCH", "NO_MATCH", "DATA_REQUIRED"]
+
+
+@dataclass(frozen=True)
+class ScannerResult:
+    """One symbol's evaluation for one supplied scanner rule."""
+
+    scanner_id: str
+    label: str
+    status: ScannerStatus
+    timeframe: str
+    reason: str
+    evidence: dict[str, float | int | str | bool | None]
+    duplicate_of: str | None = None
+
+
+@dataclass(frozen=True)
+class ScannerDefinition:
+    scanner_id: str
+    label: str
+    timeframe: str
+    purpose: str
+    requires: tuple[str, ...] = ()
+    duplicate_of: str | None = None
+
+
+SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
+    ScannerDefinition("custom_01_daily_momentum_burst", "Daily Momentum Burst", "1D", "Fresh 5% move after two calm sessions"),
+    ScannerDefinition("custom_02_hourly_ema_coil", "Hourly EMA Coil", "1H", "EMA 20/50/100 compression"),
+    ScannerDefinition("custom_03_rvb_expansion", "RVB Expansion", "1D", "RVB-band breakout after four-bar contraction", ("market_cap_cr",)),
+    ScannerDefinition("custom_04_weekly_trend_template", "Weekly Trend Template", "1W", "Weekly trend-template / contraction context"),
+    ScannerDefinition("custom_05_21d_volume_breakout", "21-Day Volume Breakout", "1D", "Fresh 21-day close breakout with volume"),
+    ScannerDefinition("custom_06_21d_volume_breakout_alias", "21-Day Volume Breakout (duplicate source rule)", "1D", "Same formula as rule 05; retained for source provenance", duplicate_of="custom_05_21d_volume_breakout"),
+    ScannerDefinition("custom_07_session_momentum", "Session Momentum", "15m + 5m", "Late-session move measured from the opening candle", ("market_cap_cr", "15m_session", "5m_session")),
+    ScannerDefinition("custom_08_inside_bar_liquid", "Liquid Inside Bar", "1D", "Inside day with minimum price and volume"),
+    ScannerDefinition("custom_09_ema20_microstructure", "EMA20 Microstructure", "1D", "EMA20 context plus buyer/seller initiated-trade participation", ("market_cap_cr", "buyer_initiated_trades", "seller_initiated_trades")),
+    ScannerDefinition("custom_10_three_week_tight", "Three-Week Tight", "1W", "Tight three-week close range with liquidity filters", ("market_cap_cr",)),
+    ScannerDefinition("custom_11_250d_trend_template", "250-Day Trend Template", "1D", "EMA stack near 250-day high", ("market_cap_cr", "chartink_reference_33489")),
+)
+
+
+def _result(definition: ScannerDefinition, status: ScannerStatus, reason: str, **evidence: float | int | str | bool | None) -> ScannerResult:
+    return ScannerResult(
+        scanner_id=definition.scanner_id,
+        label=definition.label,
+        status=status,
+        timeframe=definition.timeframe,
+        reason=reason,
+        evidence=evidence,
+        duplicate_of=definition.duplicate_of,
+    )
+
+
+def _normalise(frame: pd.DataFrame) -> pd.DataFrame:
+    required = {"open", "high", "low", "close", "volume"}
+    missing = required - set(frame.columns)
+    if missing:
+        raise ValueError(f"candle frame missing columns: {', '.join(sorted(missing))}")
+    out = frame.copy()
+    if "date" in out.columns:
+        out["date"] = pd.to_datetime(out["date"], utc=True, errors="coerce")
+        out = out.sort_values("date")
+    elif "ts" in out.columns:
+        out["ts"] = pd.to_datetime(out["ts"], utc=True, errors="coerce")
+        out = out.sort_values("ts")
+    return out.reset_index(drop=True)
+
+
+def _ema(values: pd.Series, period: int) -> pd.Series:
+    return values.astype(float).ewm(span=period, adjust=False).mean()
+
+
+def _wma(values: pd.Series, period: int) -> pd.Series:
+    weights = np.arange(1, period + 1, dtype=float)
+    return values.astype(float).rolling(period).apply(lambda raw: float(np.dot(raw, weights) / weights.sum()), raw=True)
+
+
+def _weekly(daily: pd.DataFrame) -> pd.DataFrame:
+    if "date" not in daily.columns:
+        raise ValueError("weekly rules require a date column")
+    indexed = daily.set_index("date")
+    return indexed.resample("W-FRI").agg(
+        open=("open", "first"), high=("high", "max"), low=("low", "min"), close=("close", "last"), volume=("volume", "sum")
+    ).dropna(subset=["close"]).reset_index()
+
+
+def _need(definition: ScannerDefinition, missing: Iterable[str]) -> ScannerResult:
+    names = tuple(missing)
+    return _result(definition, "DATA_REQUIRED", f"Awaiting required raw data: {', '.join(names)}", required=", ".join(names))
+
+
+def _daily_momentum_burst(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    if len(d) < 4:
+        return _need(definition, ("four completed daily candles",))
+    closes = d["close"].astype(float)
+    today, day_1, day_2, day_3 = closes.iloc[-1], closes.iloc[-2], closes.iloc[-3], closes.iloc[-4]
+    change = (today - day_1) / day_1 * 100 if day_1 else np.nan
+    quiet_1 = abs(day_1 - day_2) / day_2 * 100 if day_2 else np.nan
+    quiet_2 = abs(day_2 - day_3) / day_3 * 100 if day_3 else np.nan
+    passed = bool(today > 40 and change >= 5 and quiet_1 <= 5 and quiet_2 <= 5)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "Fresh +5% move after two <=5% sessions" if passed else "Momentum/quiet-session threshold not met", close=round(today, 2), change_pct=round(change, 2), prior_change_1_pct=round(quiet_1, 2), prior_change_2_pct=round(quiet_2, 2))
+
+
+def _hourly_ema_coil(hourly: pd.DataFrame | None, daily_close: float, definition: ScannerDefinition) -> ScannerResult:
+    if hourly is None or len(hourly) < 100:
+        return _need(definition, ("100 completed 1H candles",))
+    close = _normalise(hourly)["close"].astype(float)
+    e20, e50, e100 = _ema(close, 20).iloc[-1], _ema(close, 50).iloc[-1], _ema(close, 100).iloc[-1]
+    tolerance = daily_close * 0.005
+    spread = max(abs(e20 - e50), abs(e50 - e100), abs(e20 - e100))
+    passed = bool(spread <= tolerance)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "EMA 20/50/100 are within 0.5% of daily close" if passed else "EMA compression exceeds 0.5%", ema20=round(e20, 2), ema50=round(e50, 2), ema100=round(e100, 2), max_spread=round(spread, 2), tolerance=round(tolerance, 2))
+
+
+def _rvb_expansion(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
+    if market_cap_cr is None:
+        return _need(definition, ("market_cap_cr",))
+    if len(d) < 25:
+        return _need(definition, ("25 completed daily candles",))
+    close = d["close"].astype(float)
+    base = _ema(close, 20)
+    deviation = _ema((close - base).abs(), 20)
+    upper = _ema(pd.Series(np.maximum(close, base + deviation), index=close.index), 20)
+    lower = _ema(pd.Series(np.minimum(close, base - deviation), index=close.index), 20)
+    upper_flat = bool((upper.iloc[-5:-1] <= upper.shift(1).iloc[-5:-1]).all())
+    lower_rising = bool((lower.iloc[-5:-1] >= lower.shift(1).iloc[-5:-1]).all())
+    passed = bool(market_cap_cr >= 300 and close.iloc[-1] > upper.iloc[-1] and close.iloc[-2] <= upper.iloc[-2] and upper_flat and lower_rising)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "RVB breakout after four-bar contraction" if passed else "Market-cap, fresh breakout, or contraction requirement not met", market_cap_cr=market_cap_cr, close=round(close.iloc[-1], 2), upper_band=round(upper.iloc[-1], 2), lower_band=round(lower.iloc[-1], 2), upper_flat_4=upper_flat, lower_rising_4=lower_rising)
+
+
+def _weekly_trend_template(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    weekly = _weekly(d)
+    if len(d) < 21 or len(weekly) < 51:
+        return _need(definition, ("51 completed weekly candles and 21 daily candles",))
+    c = weekly["close"].astype(float)
+    e13, e26, sma40, sma50 = _ema(c, 13), _ema(c, 26), c.rolling(40).mean(), c.rolling(50).mean()
+    high50, low50 = weekly["high"].rolling(50).max().iloc[-1], weekly["low"].rolling(50).min().iloc[-1]
+    wma8, sma8 = _wma(c, 8).iloc[-1], c.rolling(8).mean().iloc[-1]
+    today = float(d["close"].iloc[-1])
+    # The cross-timeframe term is transcribed as written: EMA13 from 20
+    # completed daily bars ago compared with EMA26 from 20 completed weekly
+    # bars ago.  It is unusual but must not be silently "corrected".
+    daily_ema13_20_ago = _ema(d["close"].astype(float), 13).iloc[-21]
+    passed = bool(
+        e13.iloc[-1] > e26.iloc[-1] > sma50.iloc[-1]
+        and sma40.iloc[-1] > sma40.iloc[-6]
+        and today >= low50 * 1.3
+        and today >= high50 * 0.75
+        and daily_ema13_20_ago > e26.iloc[-21]
+        and sma40.iloc[-6] > sma40.iloc[-11]
+        and today > d["close"].astype(float).rolling(50).mean().iloc[-1]
+        and (wma8 - sma8) * 6 / 29 < 0.5
+        and today > 10
+    )
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "Weekly trend-template conditions pass" if passed else "One or more weekly trend-template conditions fail", close=round(today, 2), ema13=round(e13.iloc[-1], 2), ema26=round(e26.iloc[-1], 2), sma50=round(sma50.iloc[-1], 2), low50_x_130=round(low50 * 1.3, 2), high50_x_075=round(high50 * 0.75, 2))
+
+
+def _volume_breakout_21d(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    if len(d) < 23:
+        return _need(definition, ("23 completed daily candles",))
+    close, volume = d["close"].astype(float), d["volume"].astype(float)
+    previous_high = close.iloc[-22:-1].max()
+    prior_high = close.iloc[-23:-2].max()
+    base_low = close.iloc[-22:-1].min()
+    avg_volume = volume.iloc[-22:-1].mean()
+    today, previous = close.iloc[-1], close.iloc[-2]
+    passed = bool(today > previous_high and previous <= prior_high and base_low >= previous_high * 0.7 and volume.iloc[-1] > avg_volume * 1.5 and today >= 10)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "Fresh 21-day breakout with 1.5x volume" if passed else "Fresh 21-day breakout / base / volume threshold not met", close=round(today, 2), trigger=round(previous_high, 2), base_low=round(base_low, 2), volume_multiple=round(volume.iloc[-1] / avg_volume, 2) if avg_volume else None)
+
+
+def _session_momentum(d: pd.DataFrame, minute_15: pd.DataFrame | None, minute_5: pd.DataFrame | None, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
+    if market_cap_cr is None:
+        return _need(definition, ("market_cap_cr",))
+    if minute_15 is None or minute_5 is None:
+        return _need(definition, ("15m_session", "5m_session"))
+    m15, m5 = _normalise(minute_15), _normalise(minute_5)
+    if len(m15) < 22 or len(m5) < 74 or len(d) < 6:
+        return _need(definition, ("15m candles 1-22, 5m candles 1-74, six daily candles"))
+    first_15_open, first_5_open = float(m15["open"].iloc[0]), float(m5["open"].iloc[0])
+    move15 = max(float(m15["close"].iloc[i - 1]) / first_15_open - 1 for i in range(19, 23)) * 100
+    move5 = max(float(m5["close"].iloc[i - 1]) / first_5_open - 1 for i in range(67, 75)) * 100
+    today_volume, prior_sma5 = float(d["volume"].iloc[-1]), float(d["volume"].iloc[-6:-1].mean())
+    passed = bool(market_cap_cr >= 300 and today_volume >= prior_sma5 * 1.1 and move15 >= 7 and move5 >= 3)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "Session momentum thresholds pass" if passed else "Market-cap, volume, 15m, or 5m threshold not met", market_cap_cr=market_cap_cr, volume_multiple=round(today_volume / prior_sma5, 2) if prior_sma5 else None, best_15m_move_pct=round(move15, 2), best_5m_move_pct=round(move5, 2))
+
+
+def _liquid_inside_bar(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    if len(d) < 2:
+        return _need(definition, ("two completed daily candles",))
+    now, previous = d.iloc[-1], d.iloc[-2]
+    passed = bool(now["high"] < previous["high"] and now["low"] > previous["low"] and now["volume"] > 100_000 and now["close"] > 100)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "Liquid inside bar" if passed else "Inside-bar / volume / price-floor requirement not met", close=round(float(now["close"]), 2), volume=int(now["volume"]), prior_high=round(float(previous["high"]), 2), prior_low=round(float(previous["low"]), 2))
+
+
+def _ema20_microstructure(d: pd.DataFrame, market_cap_cr: float | None, buyer_initiated_trades: int | None, seller_initiated_trades: int | None, definition: ScannerDefinition) -> ScannerResult:
+    missing = [name for name, value in (("market_cap_cr", market_cap_cr), ("buyer_initiated_trades", buyer_initiated_trades), ("seller_initiated_trades", seller_initiated_trades)) if value is None]
+    if missing:
+        return _need(definition, missing)
+    if len(d) < 50:
+        return _need(definition, ("50 completed daily candles",))
+    close, volume = d["close"].astype(float), d["volume"].astype(float)
+    change = (close.iloc[-1] / close.iloc[-2] - 1) * 100
+    passed = bool(close.iloc[-1] > _ema(close, 20).iloc[-1] and -4.5 <= change <= 4.5 and close.iloc[-1] > 30 and buyer_initiated_trades >= 200 and seller_initiated_trades >= 200 and volume.rolling(50).mean().iloc[-1] >= 10_000 and market_cap_cr > 1)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "EMA20 microstructure conditions pass" if passed else "EMA20/microstructure/liquidity threshold not met", close=round(close.iloc[-1], 2), change_pct=round(change, 2), buyer_initiated_trades=buyer_initiated_trades, seller_initiated_trades=seller_initiated_trades, market_cap_cr=market_cap_cr)
+
+
+def _three_week_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
+    if market_cap_cr is None:
+        return _need(definition, ("market_cap_cr",))
+    weekly = _weekly(d)
+    if len(d) < 64 or len(weekly) < 3:
+        return _need(definition, ("three completed weekly candles and three months daily history",))
+    c = weekly["close"].astype(float)
+    three_week_range = (c.iloc[-3:].max() / c.iloc[-3:].min() - 1) * 100
+    low_3m = d["low"].astype(float).iloc[-64:].min()
+    volume50 = d["volume"].astype(float).rolling(50).mean().iloc[-1]
+    today = float(d["close"].iloc[-1])
+    passed = bool(today > 30 and today >= low_3m * 1.3 and three_week_range <= 3.01 and market_cap_cr > 1 and volume50 >= 10_000)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "Three-week tight close conditions pass" if passed else "Three-week range, distance-from-low, or liquidity threshold not met", close=round(today, 2), three_week_range_pct=round(three_week_range, 2), three_month_low=round(low_3m, 2), market_cap_cr=market_cap_cr, sma50_volume=round(volume50, 2))
+
+
+def _trend_template_250d(d: pd.DataFrame, market_cap_cr: float | None, reference_33489_ok: bool | None, definition: ScannerDefinition) -> ScannerResult:
+    missing = [name for name, value in (("market_cap_cr", market_cap_cr), ("chartink_reference_33489", reference_33489_ok)) if value is None]
+    if missing:
+        return _need(definition, missing)
+    if len(d) < 250:
+        return _need(definition, ("250 completed daily candles",))
+    close, high, volume = d["close"].astype(float), d["high"].astype(float), d["volume"].astype(float)
+    e10, e20, e50, volume_e20 = _ema(close, 10), _ema(close, 20), _ema(close, 50), _ema(volume, 20)
+    close_change = close.pct_change().iloc[-5:] * 100
+    high250 = high.iloc[-250:].max()
+    passed = bool(close.iloc[-1] >= high250 * 0.8 and e10.iloc[-1] > e20.iloc[-1] > e50.iloc[-1] and not bool((close_change >= 3).any()) and volume_e20.iloc[-1] > 50_000 and close.iloc[-1] > 20 and market_cap_cr > 200 and reference_33489_ok)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "250-day trend-template conditions pass" if passed else "Trend, extension, liquidity, or external-reference condition not met", close=round(close.iloc[-1], 2), high_250=round(high250, 2), percent_from_high=round((close.iloc[-1] / high250 - 1) * 100, 2), ema10=round(e10.iloc[-1], 2), ema20=round(e20.iloc[-1], 2), ema50=round(e50.iloc[-1], 2), market_cap_cr=market_cap_cr, reference_33489_ok=reference_33489_ok)
+
+
+def evaluate_external_scanners(
+    daily: pd.DataFrame,
+    *,
+    hourly: pd.DataFrame | None = None,
+    minute_15: pd.DataFrame | None = None,
+    minute_5: pd.DataFrame | None = None,
+    market_cap_cr: float | None = None,
+    buyer_initiated_trades: int | None = None,
+    seller_initiated_trades: int | None = None,
+    reference_33489_ok: bool | None = None,
+) -> tuple[ScannerResult, ...]:
+    """Evaluate all eleven supplied formulas without modifying a scan source.
+
+    ``minute_15``/``minute_5`` must contain one ordered trading session.
+    Chartink's ``[=n]`` syntax is transcribed as the session's one-based
+    candle number, not a rolling offset: ``[=1]`` is opening candle,
+    ``[=19]`` is the nineteenth candle, and so on.
+    """
+    d = _normalise(daily)
+    definitions = {item.scanner_id: item for item in SCANNER_DEFINITIONS}
+    by_id = {
+        "custom_01_daily_momentum_burst": _daily_momentum_burst(d, definitions["custom_01_daily_momentum_burst"]),
+        "custom_02_hourly_ema_coil": _hourly_ema_coil(hourly, float(d["close"].iloc[-1]), definitions["custom_02_hourly_ema_coil"]),
+        "custom_03_rvb_expansion": _rvb_expansion(d, market_cap_cr, definitions["custom_03_rvb_expansion"]),
+        "custom_04_weekly_trend_template": _weekly_trend_template(d, definitions["custom_04_weekly_trend_template"]),
+        "custom_05_21d_volume_breakout": _volume_breakout_21d(d, definitions["custom_05_21d_volume_breakout"]),
+        "custom_07_session_momentum": _session_momentum(d, minute_15, minute_5, market_cap_cr, definitions["custom_07_session_momentum"]),
+        "custom_08_inside_bar_liquid": _liquid_inside_bar(d, definitions["custom_08_inside_bar_liquid"]),
+        "custom_09_ema20_microstructure": _ema20_microstructure(d, market_cap_cr, buyer_initiated_trades, seller_initiated_trades, definitions["custom_09_ema20_microstructure"]),
+        "custom_10_three_week_tight": _three_week_tight(d, market_cap_cr, definitions["custom_10_three_week_tight"]),
+        "custom_11_250d_trend_template": _trend_template_250d(d, market_cap_cr, reference_33489_ok, definitions["custom_11_250d_trend_template"]),
+    }
+    alias = definitions["custom_06_21d_volume_breakout_alias"]
+    rule_05 = by_id["custom_05_21d_volume_breakout"]
+    by_id[alias.scanner_id] = ScannerResult(alias.scanner_id, alias.label, rule_05.status, alias.timeframe, f"Alias of rule 05. {rule_05.reason}", rule_05.evidence, duplicate_of=alias.duplicate_of)
+    return tuple(by_id[item.scanner_id] for item in SCANNER_DEFINITIONS)

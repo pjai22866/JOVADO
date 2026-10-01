@@ -16,12 +16,10 @@ from app.engines.research.stock_profile import fmt_date, resample_ohlcv
 # day qualification and the elevated-run detection — not a new threshold.
 _ELEVATED_MULTIPLIER = 1.3
 _SHOCK_MULTIPLIER = 1.8  # "Shock spike" tier
-# Absolute delivery% floor — qualifies a day/run even when it isn't a
-# spike relative to the stock's OWN recent average (a stock that trades
-# a persistently high delivery% never registers as a "shock" under the
-# relative-only rule above, even though the delivery is genuinely high
-# and tradeable). OR'd with the relative rules, never replaces them.
-_ABS_DELIV_THRESHOLD = 45.0
+# Percentiles catch high-participation regimes without imposing one absolute
+# delivery percentage across stocks with structurally different baselines.
+_HIGH_DELIVERY_PERCENTILE = 0.90
+_RUN_DELIVERY_PERCENTILE = 0.80
 _MIN_WINDOW_DAYS = 3
 _MAX_WINDOW_DAYS = 20
 _EXCLUSION_BUFFER_DAYS = 10
@@ -30,10 +28,10 @@ _LOOKBACK_DAYS = 60  # how far back to look for qualifying events
 _PATH_POINTS = 5
 # Similarity search cost is per-qualifying-day; a stock in a persistently
 # high-delivery regime can rack up far more qualifying days under the
-# absolute rule than the relative one ever produced. Cap to the most
+# percentile rule than the shock rule alone produced. Cap to the most
 # extreme N so a single request stays bounded.
 _MAX_SINGLE_DAY_RESULTS = 8
-# Same reasoning for multi-day runs — the absolute floor also feeds
+# Same reasoning for multi-day runs — the percentile tier also feeds
 # _detect_elevated_runs, so an ordinary large-cap stock (which routinely
 # trades 40-60% delivery) can produce several qualifying runs where it
 # previously produced none. Each _find_similar_window() call is
@@ -84,7 +82,13 @@ def _proximity_to_sr_series(df: pd.DataFrame) -> pd.Series:
 # Single-day features
 # ---------------------------------------------------------------------------
 
-def _single_day_features(df: pd.DataFrame, proximity: pd.Series) -> pd.DataFrame:
+def _single_day_features(
+    df: pd.DataFrame,
+    proximity: pd.Series,
+    shock_ratio: pd.Series,
+    delivery_percentile: pd.Series,
+    volume_ratio: pd.Series,
+) -> pd.DataFrame:
     o, h, low, c = df["open"], df["high"], df["low"], df["close"]
     rng = (h - low).replace(0, np.nan)
     signed_body_pct = (c - o) / rng * 100
@@ -99,6 +103,9 @@ def _single_day_features(df: pd.DataFrame, proximity: pd.Series) -> pd.DataFrame
         "lower_wick_pct": lower_wick_pct,
         "relative_range": relative_range,
         "proximity_to_sr": proximity.values,
+        "delivery_ratio": shock_ratio.values,
+        "delivery_percentile": delivery_percentile.values,
+        "volume_ratio": volume_ratio.values,
     })
 
 
@@ -109,14 +116,38 @@ def _delivery_shock_series(df: pd.DataFrame) -> pd.Series:
     return df["deliv_pct"] / avg20.replace(0, np.nan)
 
 
+def _delivery_percentile_series(df: pd.DataFrame) -> pd.Series:
+    """Walk-forward percentile of today's delivery within its own 60 bars."""
+    def percentile(values: np.ndarray) -> float:
+        valid = values[~np.isnan(values)]
+        if len(valid) == 0:
+            return np.nan
+        return float(np.sum(valid <= valid[-1]) / len(valid))
+
+    return df["deliv_pct"].rolling(60, min_periods=20).apply(percentile, raw=True)
+
+
+def _volume_ratio_series(df: pd.DataFrame) -> pd.Series:
+    """Today's volume against the prior 20 sessions, excluding today."""
+    baseline = df["volume"].shift(1).rolling(20, min_periods=10).mean()
+    return df["volume"] / baseline.replace(0, np.nan)
+
+
 # ---------------------------------------------------------------------------
 # Variable-length window detection: contiguous runs where delivery% stays
 # elevated (>= trailing 20d avg x 1.3) vs. a fixed 5-day rise.
 # ---------------------------------------------------------------------------
 
-def _detect_elevated_runs(df: pd.DataFrame, shock_ratio: pd.Series) -> list[tuple[int, int]]:
+def _detect_elevated_runs(
+    df: pd.DataFrame,
+    shock_ratio: pd.Series,
+    delivery_percentile: pd.Series,
+) -> list[tuple[int, int]]:
     lookback_start = max(0, len(df) - _LOOKBACK_DAYS)
-    elevated = ((shock_ratio >= _ELEVATED_MULTIPLIER) | (df["deliv_pct"] >= _ABS_DELIV_THRESHOLD)).fillna(False)
+    elevated = (
+        (shock_ratio >= _ELEVATED_MULTIPLIER)
+        | (delivery_percentile >= _RUN_DELIVERY_PERCENTILE)
+    ).fillna(False)
 
     runs = []
     run_start = None
@@ -150,7 +181,14 @@ def _resample_path(closes: np.ndarray, k: int = _PATH_POINTS) -> np.ndarray:
     return np.interp(dst_x, src_x, norm)
 
 
-def _window_features_by_length(df: pd.DataFrame, length: int, proximity: pd.Series) -> dict[str, np.ndarray]:
+def _window_features_by_length(
+    df: pd.DataFrame,
+    length: int,
+    proximity: pd.Series,
+    shock_ratio: pd.Series,
+    delivery_percentile: pd.Series,
+    volume_ratio: pd.Series,
+) -> dict[str, np.ndarray]:
     """Vectorized: the non-path features for a window of this exact
     length, ending at every possible index at once. Each array is
     indexed by end_idx (window = [end_idx-length+1, end_idx]). This is
@@ -197,10 +235,21 @@ def _window_features_by_length(df: pd.DataFrame, length: int, proximity: pd.Seri
         "avg_lower_wick_pct": avg_lower,
         "relative_range": relative_range,
         "proximity_to_sr": proximity.to_numpy(),
+        "avg_delivery_ratio": shock_ratio.rolling(length).mean().to_numpy(),
+        "avg_delivery_percentile": delivery_percentile.rolling(length).mean().to_numpy(),
+        "avg_volume_ratio": volume_ratio.rolling(length).mean().to_numpy(),
     }
 
 
-def _window_features(df: pd.DataFrame, start_idx: int, end_idx: int, proximity: pd.Series) -> dict | None:
+def _window_features(
+    df: pd.DataFrame,
+    start_idx: int,
+    end_idx: int,
+    proximity: pd.Series,
+    shock_ratio: pd.Series,
+    delivery_percentile: pd.Series,
+    volume_ratio: pd.Series,
+) -> dict | None:
     """Single-window version (used only for the target window, called
     once — the O(n) cost that mattered was the CANDIDATE side, now
     vectorized via _window_features_by_length)."""
@@ -209,7 +258,14 @@ def _window_features(df: pd.DataFrame, start_idx: int, end_idx: int, proximity: 
     if window["high"].max() <= window["low"].min():
         return None
 
-    by_length = _window_features_by_length(df, length, proximity)
+    by_length = _window_features_by_length(
+        df,
+        length,
+        proximity,
+        shock_ratio,
+        delivery_percentile,
+        volume_ratio,
+    )
     closes = window["close"].to_numpy(dtype=float)
     path = _resample_path(closes)
 
@@ -258,9 +314,25 @@ def _find_similar_single_day(df: pd.DataFrame, target_idx: int, features: pd.Dat
     return eligible[best], float(distances[best])
 
 
-def _find_similar_window(df: pd.DataFrame, start_idx: int, end_idx: int, proximity: pd.Series) -> tuple[int, int, float] | None:
+def _find_similar_window(
+    df: pd.DataFrame,
+    start_idx: int,
+    end_idx: int,
+    proximity: pd.Series,
+    shock_ratio: pd.Series,
+    delivery_percentile: pd.Series,
+    volume_ratio: pd.Series,
+) -> tuple[int, int, float] | None:
     length = end_idx - start_idx + 1
-    target_feats = _window_features(df, start_idx, end_idx, proximity)
+    target_feats = _window_features(
+        df,
+        start_idx,
+        end_idx,
+        proximity,
+        shock_ratio,
+        delivery_percentile,
+        volume_ratio,
+    )
     if target_feats is None or any(pd.isna(v) for v in target_feats.values()):
         return None
 
@@ -271,7 +343,14 @@ def _find_similar_window(df: pd.DataFrame, start_idx: int, end_idx: int, proximi
     candidates = []
     candidate_ranges = []
     for cand_len in length_band:
-        by_length = _window_features_by_length(df, cand_len, proximity)
+        by_length = _window_features_by_length(
+            df,
+            cand_len,
+            proximity,
+            shock_ratio,
+            delivery_percentile,
+            volume_ratio,
+        )
         # Vectorized eligibility mask over every possible end_idx for this
         # length: enough warmup, enough forward data left, and outside the
         # exclusion buffer around the target window — computed once as a
@@ -285,6 +364,9 @@ def _find_similar_window(df: pd.DataFrame, start_idx: int, end_idx: int, proximi
             np.isnan(by_length["avg_body_pct"]) | np.isnan(by_length["avg_upper_wick_pct"])
             | np.isnan(by_length["avg_lower_wick_pct"]) | np.isnan(by_length["relative_range"])
             | np.isnan(by_length["proximity_to_sr"])
+            | np.isnan(by_length["avg_delivery_ratio"])
+            | np.isnan(by_length["avg_delivery_percentile"])
+            | np.isnan(by_length["avg_volume_ratio"])
         )
         eligible_mask = warmup_ok & forward_ok & outside_buffer & no_nan
         eligible_idx = end_indices[eligible_mask]
@@ -357,27 +439,41 @@ def get_candle_snapshots(symbol: str, df: pd.DataFrame) -> dict:
         return {"symbol": symbol, "single_day": [], "multi_day_window": []}
 
     proximity = _proximity_to_sr_series(df)
-    single_day_feats = _single_day_features(df, proximity)
     shock_ratio = _delivery_shock_series(df)
+    delivery_percentile = _delivery_percentile_series(df)
+    volume_ratio = _volume_ratio_series(df)
+    single_day_feats = _single_day_features(
+        df,
+        proximity,
+        shock_ratio,
+        delivery_percentile,
+        volume_ratio,
+    )
 
     lookback_start = max(20, n - _LOOKBACK_DAYS)
 
-    # Qualify on EITHER the relative shock ratio OR the absolute delivery%
-    # floor, then rank by whichever margin is most extreme (as a multiple
+    # Qualify on either a relative shock or top-decile delivery with at
+    # least normal volume, then rank by whichever margin is most extreme
     # of its own threshold, so the two scales are comparable) and keep
     # only the top _MAX_SINGLE_DAY_RESULTS — the similarity search itself
     # is only run for the days that survive the cap, not every candidate.
     qualifying = []
     for i in range(lookback_start, n):
         shock = shock_ratio.iloc[i]
-        deliv = df["deliv_pct"].iloc[i]
+        percentile = delivery_percentile.iloc[i]
+        vol_ratio = volume_ratio.iloc[i]
         shock_ok = pd.notna(shock) and shock >= _SHOCK_MULTIPLIER
-        abs_ok = pd.notna(deliv) and deliv >= _ABS_DELIV_THRESHOLD
-        if not (shock_ok or abs_ok):
+        percentile_ok = (
+            pd.notna(percentile)
+            and percentile >= _HIGH_DELIVERY_PERCENTILE
+            and pd.notna(vol_ratio)
+            and vol_ratio >= 1.0
+        )
+        if not (shock_ok or percentile_ok):
             continue
         shock_score = float(shock) / _SHOCK_MULTIPLIER if pd.notna(shock) else 0.0
-        abs_score = float(deliv) / _ABS_DELIV_THRESHOLD if pd.notna(deliv) else 0.0
-        qualifying.append((i, max(shock_score, abs_score)))
+        percentile_score = float(percentile) / _HIGH_DELIVERY_PERCENTILE if pd.notna(percentile) else 0.0
+        qualifying.append((i, max(shock_score, percentile_score)))
 
     qualifying.sort(key=lambda pair: pair[1], reverse=True)
     top_indices = sorted(i for i, _ in qualifying[:_MAX_SINGLE_DAY_RESULTS])
@@ -395,13 +491,21 @@ def get_candle_snapshots(symbol: str, df: pd.DataFrame) -> dict:
                 **_ohlc_bar(df, i),
                 "delivery_pct": round(float(row["deliv_pct"]), 2) if pd.notna(row["deliv_pct"]) else None,
                 "shock_ratio": round(float(shock), 2) if pd.notna(shock) else None,
+                "delivery_percentile": round(float(delivery_percentile.iloc[i]) * 100, 1)
+                if pd.notna(delivery_percentile.iloc[i]) else None,
+                "volume_ratio": round(float(volume_ratio.iloc[i]), 2)
+                if pd.notna(volume_ratio.iloc[i]) else None,
             },
             "match": _ohlc_bar(df, match_idx),
             "outcome": _forward_outcome(df, match_idx, float(df["high"].iloc[match_idx])),
             "distance": round(distance, 3),
         })
 
-    runs = _detect_elevated_runs(df.iloc[:n], shock_ratio.rename("shock"))
+    runs = _detect_elevated_runs(
+        df.iloc[:n],
+        shock_ratio.rename("shock"),
+        delivery_percentile.rename("delivery_percentile"),
+    )
     # only keep runs that end within the lookback window
     runs = [r for r in runs if r[1] >= lookback_start]
 
@@ -411,17 +515,25 @@ def get_candle_snapshots(symbol: str, df: pd.DataFrame) -> dict:
     # similarity search.
     def _run_score(start_idx: int, end_idx: int) -> float:
         shock_slice = shock_ratio.iloc[start_idx:end_idx + 1]
-        deliv_slice = df["deliv_pct"].iloc[start_idx:end_idx + 1]
+        percentile_slice = delivery_percentile.iloc[start_idx:end_idx + 1]
         shock_peak = float(shock_slice.max()) if shock_slice.notna().any() else 0.0
-        deliv_peak = float(deliv_slice.max()) if deliv_slice.notna().any() else 0.0
-        return max(shock_peak / _ELEVATED_MULTIPLIER, deliv_peak / _ABS_DELIV_THRESHOLD)
+        percentile_peak = float(percentile_slice.max()) if percentile_slice.notna().any() else 0.0
+        return max(shock_peak / _ELEVATED_MULTIPLIER, percentile_peak / _RUN_DELIVERY_PERCENTILE)
 
     scored_runs = sorted(runs, key=lambda r: _run_score(*r), reverse=True)
     top_runs = sorted(scored_runs[:_MAX_WINDOW_RESULTS])
 
     window_results = []
     for start_idx, end_idx in top_runs:
-        match = _find_similar_window(df, start_idx, end_idx, proximity)
+        match = _find_similar_window(
+            df,
+            start_idx,
+            end_idx,
+            proximity,
+            shock_ratio,
+            delivery_percentile,
+            volume_ratio,
+        )
         if match is None:
             continue
         match_start, match_end, distance = match

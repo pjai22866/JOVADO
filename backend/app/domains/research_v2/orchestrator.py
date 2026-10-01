@@ -22,6 +22,10 @@ from app.domains.research_v2.candle_formations import (
     CandleFormationReport,
     analyze_candle_formations,
 )
+from app.domains.research_v2.chart_patterns import (
+    ChartPatternReport,
+    analyze_chart_patterns,
+)
 from app.domains.research_v2.contracts import (
     AdjustmentMode,
     CanonicalMarketSnapshot,
@@ -37,6 +41,10 @@ from app.domains.research_v2.corporate_events import (
     CorporateEventReport,
     CorporateEventSeries,
     analyze_corporate_events,
+)
+from app.domains.research_v2.context_verdicts import (
+    SupplementalContextVerdicts,
+    build_supplemental_context_verdicts,
 )
 from app.domains.research_v2.delivery_volume import (
     DeliverySeries,
@@ -62,6 +70,10 @@ from app.domains.research_v2.market_structure import (
     MarketStructureReport,
     analyze_market_structure,
 )
+from app.domains.research_v2.multi_timeframe_context import (
+    MultiTimeframeContextReport,
+    build_multi_timeframe_context,
+)
 from app.domains.research_v2.order_blocks import (
     OrderBlockReport,
     analyze_order_blocks,
@@ -79,6 +91,15 @@ from app.domains.research_v2.seasonality import (
     SeasonalityReport,
     SeasonalitySeries,
     analyze_seasonality,
+)
+from app.domains.research_v2.setup_htf_sweep_pullback import (
+    TradeSetupGate,
+    TradeSetupState,
+    analyze_htf_sweep_pullback_setup,
+)
+from app.domains.research_v2.strategy_registry import (
+    MultiStrategySetupReport,
+    build_multi_strategy_setup_report,
 )
 from app.domains.research_v2.support_resistance import (
     SupportResistanceReport,
@@ -120,6 +141,7 @@ class ResearchSectionName(StrEnum):
     FAIR_VALUE_GAPS = "FAIR_VALUE_GAPS"
     ORDER_BLOCKS = "ORDER_BLOCKS"
     CANDLE_FORMATIONS = "CANDLE_FORMATIONS"
+    CHART_PATTERNS = "CHART_PATTERNS"
     CANDLE_CONFIRMATION = "CANDLE_CONFIRMATION"
     DELIVERY_VOLUME = "DELIVERY_VOLUME"
     VOLATILITY_RISK = "VOLATILITY_RISK"
@@ -138,10 +160,6 @@ class SectionCoverage(StrEnum):
     PARTIAL = "PARTIAL"
     UNAVAILABLE = "UNAVAILABLE"
     NOT_PROVIDED = "NOT_PROVIDED"
-
-
-class TradeSetupState(StrEnum):
-    LOCKED = "LOCKED"
 
 
 class TimeframeCoverage(ContractModel):
@@ -189,6 +207,7 @@ class ResearchReports(ContractModel):
     fair_value_gaps: FairValueGapReport
     order_blocks: OrderBlockReport
     candle_formations: CandleFormationReport
+    chart_patterns: ChartPatternReport
     candle_confirmation: CandleConfirmationReport
     delivery_volume: DeliveryVolumeReport
     volatility_risk: VolatilityRiskReport
@@ -197,15 +216,8 @@ class ResearchReports(ContractModel):
     fno_context: FnoContextReport | None = None
     seasonality: SeasonalityReport | None = None
     corporate_events: CorporateEventReport | None = None
-
-
-class TradeSetupGate(ContractModel):
-    state: TradeSetupState = TradeSetupState.LOCKED
-    reason: str = (
-        "Trade Setup remains locked until the user's strategy rules and the "
-        "readiness contract are approved."
-    )
-    trade_authorization: Literal[False] = False
+    context_verdicts: SupplementalContextVerdicts
+    multi_timeframe_context: MultiTimeframeContextReport
 
 
 class ResearchOrchestrationRequest(ContractModel):
@@ -269,7 +281,8 @@ class CanonicalResearchReport(ContractModel):
     timeframe_coverage: tuple[TimeframeCoverage, ...]
     sections: tuple[ResearchSectionSummary, ...]
     reports: ResearchReports
-    trade_setup: TradeSetupGate = Field(default_factory=TradeSetupGate)
+    trade_setup: TradeSetupGate
+    strategy_registry: MultiStrategySetupReport
     quality_flags: tuple[str, ...] = ()
     trade_authorization: Literal[False] = False
 
@@ -291,6 +304,7 @@ class CanonicalResearchReport(ContractModel):
             reports.fair_value_gaps,
             reports.order_blocks,
             reports.candle_formations,
+            reports.chart_patterns,
             reports.candle_confirmation,
             reports.delivery_volume,
             reports.volatility_risk,
@@ -315,6 +329,9 @@ class CanonicalResearchReport(ContractModel):
         fvgs = reports.fair_value_gaps
         blocks = reports.order_blocks
         confirmation = reports.candle_confirmation
+        chart_patterns = reports.chart_patterns
+        if chart_patterns.structure_report_id != structure.report_id:
+            raise ValueError("chart-pattern lineage does not match market structure")
         if levels.structure_report_id != structure.report_id:
             raise ValueError("support/resistance lineage does not match market structure")
         if (
@@ -348,6 +365,80 @@ class CanonicalResearchReport(ContractModel):
             raise ValueError("candle-confirmation lineage does not match its dependencies")
         if reports.delivery_volume.structure_report_id != structure.report_id:
             raise ValueError("delivery/volume lineage does not match market structure")
+        verdicts = reports.context_verdicts
+        if (
+            verdicts.snapshot_id != self.snapshot_id
+            or verdicts.trend_report_id != reports.trend.report_id
+            or verdicts.delivery_report_id != reports.delivery_volume.report_id
+            or verdicts.fno_report_id
+            != (reports.fno_context.report_id if reports.fno_context is not None else None)
+        ):
+            raise ValueError("context-verdict lineage does not match its evidence reports")
+        context = reports.multi_timeframe_context
+        expected_context_ids = (
+            reports.trend.report_id,
+            reports.rsi_momentum.report_id,
+            reports.velocity.report_id,
+            reports.market_structure.report_id,
+            reports.support_resistance.report_id,
+            reports.liquidity.report_id,
+            reports.fair_value_gaps.report_id,
+            reports.order_blocks.report_id,
+            reports.candle_confirmation.report_id,
+            reports.volatility_risk.report_id,
+            reports.context_verdicts.report_id,
+            reports.relative_strength.report_id if reports.relative_strength else None,
+            reports.market_regime.report_id if reports.market_regime else None,
+            reports.seasonality.report_id if reports.seasonality else None,
+            reports.corporate_events.report_id if reports.corporate_events else None,
+        )
+        observed_context_ids = (
+            context.trend_report_id,
+            context.rsi_report_id,
+            context.velocity_report_id,
+            context.structure_report_id,
+            context.level_report_id,
+            context.liquidity_report_id,
+            context.fvg_report_id,
+            context.order_block_report_id,
+            context.candle_confirmation_report_id,
+            context.volatility_report_id,
+            context.context_verdict_report_id,
+            context.relative_strength_report_id,
+            context.market_regime_report_id,
+            context.seasonality_report_id,
+            context.corporate_event_report_id,
+        )
+        if context.snapshot_id != self.snapshot_id or observed_context_ids != expected_context_ids:
+            raise ValueError("multi-timeframe context lineage does not match its evidence reports")
+        expected_setup_ids = (
+            reports.trend.report_id,
+            reports.support_resistance.report_id,
+            reports.liquidity.report_id,
+            reports.volatility_risk.report_id,
+            reports.multi_timeframe_context.report_id,
+        )
+        if (
+            self.trade_setup.snapshot_id != self.snapshot_id
+            or self.trade_setup.dependency_report_ids != expected_setup_ids
+        ):
+            raise ValueError("trade-setup lineage does not match its evidence reports")
+        expected_registry_ids = (
+            reports.trend.report_id,
+            reports.rsi_momentum.report_id,
+            reports.velocity.report_id,
+            reports.market_structure.report_id,
+            reports.support_resistance.report_id,
+            reports.liquidity.report_id,
+            reports.candle_formations.report_id,
+            reports.candle_confirmation.report_id,
+            reports.volatility_risk.report_id,
+        )
+        if (
+            self.strategy_registry.snapshot_id != self.snapshot_id
+            or self.strategy_registry.dependency_report_ids != expected_registry_ids
+        ):
+            raise ValueError("strategy-registry lineage does not match its evidence reports")
         if (
             reports.relative_strength is not None
             and reports.relative_strength.structure_report_id != structure.report_id
@@ -448,6 +539,7 @@ def build_canonical_research_report(
     velocity = analyze_velocity(snapshot)
     structure = analyze_market_structure(snapshot)
     formations = analyze_candle_formations(snapshot)
+    chart_patterns = analyze_chart_patterns(snapshot, structure)
     fvgs = analyze_fair_value_gaps(snapshot)
     volatility_risk = analyze_volatility_risk(snapshot, request.volatility_scenarios)
 
@@ -508,6 +600,52 @@ def build_canonical_research_report(
             request.corporate_events,
         )
 
+    context_verdicts = build_supplemental_context_verdicts(
+        trend,
+        delivery_volume,
+        fno_context,
+    )
+
+    multi_timeframe_context = build_multi_timeframe_context(
+        trend=trend,
+        rsi_momentum=rsi_momentum,
+        velocity=velocity,
+        structure=structure,
+        levels=levels,
+        liquidity=liquidity,
+        fair_value_gaps=fvgs,
+        order_blocks=order_blocks,
+        candle_confirmation=candle_confirmation,
+        volatility_risk=volatility_risk,
+        context_verdicts=context_verdicts,
+        relative_strength=relative_strength,
+        market_regime=market_regime,
+        seasonality=seasonality,
+        corporate_events=corporate_events,
+    )
+
+    trade_setup = analyze_htf_sweep_pullback_setup(
+        snapshot=snapshot,
+        trend=trend,
+        levels=levels,
+        liquidity=liquidity,
+        volatility=volatility_risk,
+        context=multi_timeframe_context,
+    )
+
+    strategy_registry = build_multi_strategy_setup_report(
+        snapshot=snapshot,
+        trend=trend,
+        rsi=rsi_momentum,
+        velocity=velocity,
+        structure=structure,
+        levels=levels,
+        liquidity=liquidity,
+        formations=formations,
+        confirmations=candle_confirmation,
+        volatility=volatility_risk,
+    )
+
     reports = ResearchReports(
         trend=trend,
         rsi_momentum=rsi_momentum,
@@ -518,6 +656,7 @@ def build_canonical_research_report(
         fair_value_gaps=fvgs,
         order_blocks=order_blocks,
         candle_formations=formations,
+        chart_patterns=chart_patterns,
         candle_confirmation=candle_confirmation,
         delivery_volume=delivery_volume,
         volatility_risk=volatility_risk,
@@ -526,6 +665,8 @@ def build_canonical_research_report(
         fno_context=fno_context,
         seasonality=seasonality,
         corporate_events=corporate_events,
+        context_verdicts=context_verdicts,
+        multi_timeframe_context=multi_timeframe_context,
     )
 
     summaries = (
@@ -538,6 +679,7 @@ def build_canonical_research_report(
         _summary(ResearchSectionName.FAIR_VALUE_GAPS, fvgs),
         _summary(ResearchSectionName.ORDER_BLOCKS, order_blocks),
         _summary(ResearchSectionName.CANDLE_FORMATIONS, formations),
+        _summary(ResearchSectionName.CHART_PATTERNS, chart_patterns),
         _summary(ResearchSectionName.CANDLE_CONFIRMATION, candle_confirmation),
         _summary(ResearchSectionName.DELIVERY_VOLUME, delivery_volume),
         _summary(ResearchSectionName.VOLATILITY_RISK, volatility_risk),
@@ -596,6 +738,10 @@ def build_canonical_research_report(
         snapshot.snapshot_id,
         request.market_session_state.value,
         *(item.report_id or f"missing:{item.name.value}" for item in summaries),
+        context_verdicts.report_id,
+        multi_timeframe_context.report_id,
+        trade_setup.setup_id,
+        strategy_registry.report_id,
     )
     return CanonicalResearchReport(
         report_id=report_id,
@@ -609,5 +755,7 @@ def build_canonical_research_report(
         timeframe_coverage=_timeframe_coverage(snapshot),
         sections=summaries,
         reports=reports,
+        trade_setup=trade_setup,
+        strategy_registry=strategy_registry,
         quality_flags=tuple(quality_flags),
     )

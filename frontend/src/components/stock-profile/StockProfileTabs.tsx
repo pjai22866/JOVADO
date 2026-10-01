@@ -15,26 +15,32 @@ import { FoDataTab } from "./fo/FoDataTab";
 import { CorpActionTab } from "./corp-action/CorpActionTab";
 import type {
   ChartJumpTarget,
+  DailyCandleContextInfo,
   DeliveryInfo,
   OiSummary,
   SeasonalityMonth,
 } from "@/types/stock-profile";
 import type { CanonicalChartSeries } from "@/lib/research-v2-adapter";
+import type { CanonicalResearchReport } from "@/types/research-v2";
 
 export function StockProfileTabs({
   symbol,
   hasIntraday,
   delivery,
+  dailyCandleContext,
   seasonality,
   oiSummary,
   initialChartSeries,
+  initialReport,
 }: {
   symbol: string;
   hasIntraday: boolean;
   delivery: DeliveryInfo;
+  dailyCandleContext: DailyCandleContextInfo | null;
   seasonality: SeasonalityMonth[];
   oiSummary: OiSummary;
   initialChartSeries?: CanonicalChartSeries;
+  initialReport?: CanonicalResearchReport;
 }) {
   const searchParams = useSearchParams();
   // Deep-link support for "jump straight to a specific tab" from another
@@ -74,7 +80,7 @@ export function StockProfileTabs({
             sidebar={
               <TechnicalTradeToggleCard
                 technical={<ResearchTechnicalPanel symbol={symbol} />}
-                tradeSetup={<ResearchTradeSetupPanel />}
+                tradeSetup={<ResearchTradeSetupPanel report={initialReport} />}
               />
             }
           />
@@ -84,19 +90,24 @@ export function StockProfileTabs({
 
       {activeTab === "Delivery" && (
         <div className="mt-6">
-          <DeliveryVolumeTab symbol={symbol} onJumpToChart={handleJumpToChart} />
+          <DeliveryVolumeTab
+            symbol={symbol}
+            verdict={delivery.verdict}
+            dailyCandleContext={dailyCandleContext}
+            onJumpToChart={handleJumpToChart}
+          />
         </div>
       )}
 
       {activeTab === "Seasonality" && (
         <div className="mt-6">
-          <SeasonalityTab symbol={symbol} />
+          <SeasonalityTab symbol={symbol} canonicalMonths={seasonality} />
         </div>
       )}
 
       {activeTab === "F&O data" && (
         <div className="mt-6">
-          <FoDataTab symbol={symbol} />
+          <FoDataTab symbol={symbol} verdict={oiSummary.verdict} />
         </div>
       )}
 

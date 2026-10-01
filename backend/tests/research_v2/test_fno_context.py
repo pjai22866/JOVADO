@@ -283,6 +283,18 @@ def test_eligible_but_unavailable_data_preserves_the_different_reason() -> None:
     assert "stale" in report.reason
 
 
+def test_stale_series_with_observations_preserves_last_confirmed_positioning() -> None:
+    raw = _raw().model_copy(
+        update={"status": DataStatus.STALE, "reason": "latest derivatives download is stale"}
+    )
+    report = analyze_fno_context(_snapshot(), raw)
+
+    assert report.status == DataStatus.STALE
+    assert report.futures.buildup.positioning == FuturesPositioning.LONG_BUILDUP
+    assert report.futures.confirmed_date == CURRENT_DATE
+    assert report.reason == "latest derivatives download is stale"
+
+
 def test_underlying_identity_must_match_snapshot() -> None:
     raw = _raw().model_copy(update={"underlying_instrument_id": "NSE_EQ|OTHER"})
     with pytest.raises(ValueError, match="underlying"):
@@ -337,7 +349,7 @@ def test_api_is_deterministic_and_has_no_score_confidence_or_trade_call() -> Non
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-fno-context-1.0.0"
+    assert payload["engine_version"] == "jovado-fno-context-1.1.0"
     serialized = str(payload).lower()
     assert "score" not in serialized and "confidence" not in serialized
     assert payload["trade_authorization"] is False

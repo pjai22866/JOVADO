@@ -92,7 +92,11 @@ export function PriceChart({
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const overlayRefs = useRef<Partial<Record<string, ISeriesApi<"Line">>>>({});
 
-  const [timeframe, setTimeframe] = useState<ChartTimeframe>("1d");
+  // A historical match is always rendered on the daily chart. Keep the
+  // user's selected timeframe separately so entering comparison mode does
+  // not mutate preferences or trigger a state-update render loop.
+  const [preferredTimeframe, setTimeframe] = useState<ChartTimeframe>("1d");
+  const timeframe: ChartTimeframe = jumpTarget ? "1d" : preferredTimeframe;
   const [fetched, setFetched] = useState<{ key: string; bars: ChartBar[] | null; error: string | null }>({ key: "", bars: null, error: null });
   const [showRsi, setShowRsi] = useState(true);
   const [overlays, setOverlays] = useState<Record<OverlayKey, boolean>>({
@@ -137,8 +141,8 @@ export function PriceChart({
 
   useEffect(() => {
     if (!preferencesReady) return;
-    window.localStorage.setItem(CHART_PREFERENCES_KEY, JSON.stringify({ timeframe, showRsi, overlays }));
-  }, [preferencesReady, timeframe, showRsi, overlays]);
+    window.localStorage.setItem(CHART_PREFERENCES_KEY, JSON.stringify({ timeframe: preferredTimeframe, showRsi, overlays }));
+  }, [preferencesReady, preferredTimeframe, showRsi, overlays]);
 
   // Mirrors of chartRef/candlesRef as state, purely so useDrawingTools'
   // effect re-runs once they're actually created -- refs alone don't
@@ -194,16 +198,9 @@ export function PriceChart({
   const error = seededBars ? null : fetched.key === requestKey ? fetched.error : null;
 
   // Matches are computed from daily data only — weekly/monthly/intraday
-  // resampling could shift or lack the exact matched date, so a jump
-  // always forces the daily view. Adjusted during render (React's
-  // documented pattern for "state derived from a changed prop") rather
-  // than in a useEffect, which would call setState synchronously on
-  // every render where the condition holds.
-  const [prevJumpTarget, setPrevJumpTarget] = useState(jumpTarget);
-  if (jumpTarget !== prevJumpTarget) {
-    setPrevJumpTarget(jumpTarget);
-    if (jumpTarget && timeframe !== "1d") setTimeframe("1d");
-  }
+  // resampling could shift or lack the exact matched date. `timeframe` is
+  // derived above while a comparison is active, leaving the saved choice
+  // untouched for when the user exits comparison mode.
 
   // Chart + candles + RSI + delivery + volume: fully recreated whenever
   // bars or the RSI toggle changes. RSI used to live in the toggle

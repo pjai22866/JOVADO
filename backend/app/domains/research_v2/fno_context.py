@@ -744,7 +744,7 @@ def analyze_fno_context(
 ) -> FnoContextReport:
     if derivatives.underlying_instrument_id != snapshot.instrument.instrument_id:
         raise ValueError("F&O underlying must match the canonical snapshot instrument")
-    if derivatives.status != DataStatus.READY:
+    if derivatives.status not in {DataStatus.READY, DataStatus.STALE}:
         reason = derivatives.reason or "F&O data unavailable"
         futures, options = _empty_context(derivatives.status, reason)
         return FnoContextReport(
@@ -765,7 +765,13 @@ def analyze_fno_context(
     futures = _futures_context(derivatives, snapshot.as_of, config)
     options = _options_context(snapshot, derivatives, snapshot.as_of, config)
     ready = sum(item.status == DataStatus.READY for item in (futures, options))
-    status = DataStatus.READY if ready else DataStatus.INSUFFICIENT_DATA
+    status = (
+        DataStatus.STALE
+        if derivatives.status == DataStatus.STALE
+        else DataStatus.READY
+        if ready
+        else DataStatus.INSUFFICIENT_DATA
+    )
     flags = list(derivatives.quality_flags)
     if futures.status != DataStatus.READY:
         flags.append(f"futures:{futures.status.value.lower()}")
@@ -786,4 +792,5 @@ def analyze_fno_context(
         options=options,
         developing_pulse=pulse,
         quality_flags=tuple(flags),
+        reason=derivatives.reason,
     )

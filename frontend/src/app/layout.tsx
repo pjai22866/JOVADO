@@ -1,19 +1,10 @@
 import type { Metadata } from "next";
-import { Archivo, Work_Sans } from "next/font/google";
+import Script from "next/script";
 import "./globals.css";
 import { TopNav } from "@/components/layout/TopNav";
 import { TickerStrip } from "@/components/layout/TickerStrip";
+import { NavigationProgress } from "@/components/layout/NavigationProgress";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
-
-const archivo = Archivo({
-  variable: "--font-archivo",
-  subsets: ["latin"],
-});
-
-const workSans = Work_Sans({
-  variable: "--font-work-sans",
-  subsets: ["latin"],
-});
 
 export const metadata: Metadata = {
   title: "JOVADO",
@@ -22,16 +13,16 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${archivo.variable} ${workSans.variable} h-full antialiased`} suppressHydrationWarning>
-      <head>
-        {/* Runs before paint — sets data-theme from localStorage so there's
-            no flash of the wrong theme on load. */}
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-      </head>
+    <html lang="en" className="h-full antialiased" suppressHydrationWarning>
       <body className="min-h-full flex flex-col">
+        {/* Runs before hydration, preventing a flash of the stored theme. */}
+        <Script id="jovado-theme-init" strategy="beforeInteractive">
+          {THEME_INIT_SCRIPT}
+        </Script>
         <a className="skip-link" href="#main-content">
           Skip to main content
         </a>
+        <NavigationProgress />
         <TopNav />
         <TickerStrip />
         <main id="main-content" className="flex-1" tabIndex={-1}>

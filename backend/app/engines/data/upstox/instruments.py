@@ -26,16 +26,31 @@ logger = logging.getLogger(__name__)
 NSE_INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 
 
-def fetch_nse_equity_instruments() -> dict[str, str]:
-    """trading_symbol -> instrument_key, for NSE cash-market equities only."""
+def _download_nse_instrument_records() -> list[dict]:
+    """Download one current master snapshot for an explicit refresh job."""
     response = httpx.get(NSE_INSTRUMENTS_URL, timeout=60.0)
     response.raise_for_status()
     records = json.loads(gzip.decompress(response.content))
+    if not isinstance(records, list):
+        raise ValueError("Upstox NSE instrument master did not contain a record list")
+    return records
+
+
+def fetch_nse_equity_instruments() -> dict[str, str]:
+    """trading_symbol -> instrument_key, for NSE cash-market equities only."""
+    records = _download_nse_instrument_records()
     return {
         r["trading_symbol"]: r["instrument_key"]
         for r in records
         if r.get("segment") == "NSE_EQ" and r.get("instrument_type") == "EQ"
     }
+
+
+def fetch_nse_index_instruments() -> dict[str, str]:
+    """Exact index names from the provider master; no guessed instrument keys."""
+    records = _download_nse_instrument_records()
+    return {str(r.get("trading_symbol") or r.get("name")).upper(): r["instrument_key"]
+            for r in records if r.get("segment") == "NSE_INDEX"}
 
 
 def fetch_nse_fno_underlying_symbols() -> set[str]:
@@ -44,15 +59,43 @@ def fetch_nse_fno_underlying_symbols() -> set[str]:
     This is an eligibility/reference lookup only.  It does not fetch quotes,
     option chains, OI, signals, or inherited Quantora calculations.
     """
-    response = httpx.get(NSE_INSTRUMENTS_URL, timeout=60.0)
-    response.raise_for_status()
-    records = json.loads(gzip.decompress(response.content))
+    records = _download_nse_instrument_records()
     return {
         str(record["underlying_symbol"]).strip().upper()
         for record in records
         if record.get("segment") == "NSE_FO"
         and record.get("underlying_type") == "EQUITY"
         and record.get("underlying_symbol")
+    }
+
+
+def fetch_nse_fno_underlying_instrument_keys() -> dict[str, str]:
+    """Return only provider-confirmed F&O equity underlyings and EQ keys.
+
+    Both eligibility and the candle instrument key come from the same BOD
+    Upstox master snapshot. That prevents an old local F&O list or a guessed
+    key from silently introducing an extra symbol into the refresh universe.
+    """
+    records = _download_nse_instrument_records()
+    equity_keys = {
+        str(record["trading_symbol"]).strip().upper(): str(record["instrument_key"])
+        for record in records
+        if record.get("segment") == "NSE_EQ"
+        and record.get("instrument_type") == "EQ"
+        and record.get("trading_symbol")
+        and record.get("instrument_key")
+    }
+    fno_underlyings = {
+        str(record["underlying_symbol"]).strip().upper()
+        for record in records
+        if record.get("segment") == "NSE_FO"
+        and record.get("underlying_type") == "EQUITY"
+        and record.get("underlying_symbol")
+    }
+    return {
+        symbol: equity_keys[symbol]
+        for symbol in sorted(fno_underlyings)
+        if symbol in equity_keys
     }
 
 

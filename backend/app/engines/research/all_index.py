@@ -30,6 +30,14 @@ _INDEX_VALUE_LOCK = threading.Lock()
 _STOCK_TABLE_CACHE: dict[str, dict] = {}
 _STOCK_TABLE_TTL_SEC = 300  # 5 min, matches the original's ttl
 
+# The sector radar is a cached summary of the same constituent snapshots as
+# the index drill-down. It deliberately avoids running five-timeframe trend
+# analysis for every sector at page load; that heavier work starts only after
+# the user opens one sector.
+_SECTOR_ROTATION_CACHE: dict = {"data": None, "time": None}
+_SECTOR_ROTATION_TTL_SEC = 300
+_SECTOR_ROTATION_LOCK = threading.Lock()
+
 
 def _slope(values: list[float]) -> float | None:
     """Linear-regression slope sign over an already-ordered (oldest ->
@@ -328,6 +336,211 @@ def get_index_overview(index_name: str) -> dict | None:
         if rec["index_name"] == index_name:
             return rec
     return None
+
+
+def _percentage(part: int, whole: int) -> float | None:
+    return round(part / whole * 100, 1) if whole else None
+
+
+def _relative_move_label(relative_move_pct: float | None) -> str:
+    if relative_move_pct is None:
+        return "Relative move unavailable"
+    if relative_move_pct >= 0.35:
+        return "Leading Nifty today"
+    if relative_move_pct <= -0.35:
+        return "Lagging Nifty today"
+    return "In line with Nifty today"
+
+
+def _sector_rotation_labels(
+    *,
+    coverage_count: int,
+    above_sma50_count: int,
+    obv_rising_count: int,
+    high_delivery_count: int,
+    positive_count: int,
+    relative_move_pct: float | None,
+) -> tuple[str, str, str, str, str, str]:
+    """Return evidence labels, never a hidden numeric ranking."""
+    if coverage_count < 3:
+        limited = "Wait for more constituent data before treating this sector as a rotation candidate."
+        return "Data coverage limited", limited, "Data coverage limited", limited, "Under review", limited
+
+    above_pct = above_sma50_count / coverage_count
+    obv_pct = obv_rising_count / coverage_count
+    positive_pct = positive_count / coverage_count
+    delivery_pct = high_delivery_count / coverage_count
+
+    if above_pct >= 0.60 and positive_pct >= 0.55:
+        participation = "Broad strength"
+        participation_detail = "Most available constituents are above their 50-day average and participating today."
+    elif above_pct >= 0.45 or positive_pct >= 0.55:
+        participation = "Improving breadth"
+        participation_detail = "Participation is mixed, but enough constituents are improving to keep the sector on radar."
+    elif above_pct <= 0.35 and positive_pct <= 0.40:
+        participation = "Weak breadth"
+        participation_detail = "Only a minority of available constituents are above their 50-day average or positive today."
+    else:
+        participation = "Mixed breadth"
+        participation_detail = "Constituent participation is split; confirm the sector structure before acting."
+
+    if obv_pct >= 0.55 and delivery_pct >= 0.15:
+        flow = "Accumulation evidence"
+        flow_detail = "A majority has rising OBV and some constituents show above-normal delivery participation."
+    elif obv_pct <= 0.35:
+        flow = "Distribution risk"
+        flow_detail = "Rising-OBV participation is limited across the available constituents."
+    else:
+        flow = "Mixed flow"
+        flow_detail = "OBV and delivery evidence is not aligned across enough constituents yet."
+
+    if participation == "Broad strength" and flow == "Accumulation evidence" and (relative_move_pct or 0) >= 0:
+        state = "Participation strengthening"
+        state_detail = "Breadth, flow evidence and today’s relative move are aligned; inspect Monthly and Weekly zones next."
+    elif flow == "Accumulation evidence" and participation != "Weak breadth":
+        state = "Accumulation watch"
+        state_detail = "Flow evidence is constructive, but price breadth still needs confirmation from the sector chart."
+    elif participation == "Weak breadth" or flow == "Distribution risk":
+        state = "Participation weakening"
+        state_detail = "Breadth or flow is weak; use the drill-down to check whether a major support reaction is developing."
+    else:
+        state = "Under review"
+        state_detail = "Evidence is mixed. The sector chart and its constituent groups decide the next review, not a single label."
+
+    return participation, participation_detail, flow, flow_detail, state, state_detail
+
+
+def get_sector_rotation_radar() -> dict:
+    """Sector-first daily participation radar for the Indices page.
+
+    Relative movement is explicitly a *today* comparison with Nifty 50.
+    Monthly/Weekly technical context is loaded only when a sector is opened.
+    """
+    now = time.time()
+    cached = _SECTOR_ROTATION_CACHE
+    if cached["data"] is not None and (now - cached["time"]) < _SECTOR_ROTATION_TTL_SEC:
+        return cached["data"]
+
+    with _SECTOR_ROTATION_LOCK:
+        now = time.time()
+        cached = _SECTOR_ROTATION_CACHE
+        if cached["data"] is not None and (now - cached["time"]) < _SECTOR_ROTATION_TTL_SEC:
+            return cached["data"]
+
+        live_by_name = {row["index_name"]: row for row in get_live_index_values()}
+        benchmark_change = live_by_name.get("Nifty 50", {}).get("chg_pct")
+        sector_meta = [row for row in _get_all_indices_meta() if row.get("category") == "Sector"]
+        sector_names = [row["index_name"] for row in sector_meta]
+        sector_symbols: dict[str, list[str]] = {name: [] for name in sector_names}
+        with engine.connect() as con:
+            membership_rows = con.execute(
+                text("SELECT index_name, symbol FROM india.index_constituents WHERE index_name = ANY(:names)"),
+                {"names": sector_names},
+            ).fetchall()
+            for index_name, symbol in membership_rows:
+                sector_symbols[index_name].append(symbol)
+
+            # One bulk pass over recent confirmed candles supplies every
+            # radar-only input (50D SMA, OBV slope, delivery state and daily
+            # change). The previous per-index table function is intentionally
+            # not called here: doing that 17 times would repeat hundreds of
+            # small SQL queries while the page is only trying to draw cards.
+            all_symbols = sorted({symbol for symbols in sector_symbols.values() for symbol in symbols})
+            raw_rows = con.execute(
+                text("""
+                    SELECT symbol, date, close, high, low, volume, deliv_pct
+                    FROM (
+                        SELECT symbol, date, close, high, low, volume, deliv_pct,
+                               ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS row_number
+                        FROM india.prices
+                        WHERE symbol = ANY(:symbols)
+                    ) recent
+                    WHERE row_number <= 60
+                    ORDER BY symbol, date DESC
+                """),
+                {"symbols": all_symbols},
+            ).fetchall() if all_symbols else []
+
+        prices_by_symbol: dict[str, list[tuple]] = {}
+        for symbol, date, close, high, low, volume, deliv_pct in raw_rows:
+            prices_by_symbol.setdefault(symbol, []).append((date, close, high, low, volume, deliv_pct))
+        snapshots_by_symbol = {
+            symbol: snapshot
+            for symbol, rows in prices_by_symbol.items()
+            if (snapshot := compute_symbol_snapshot(rows)) is not None
+        }
+        sectors: list[dict] = []
+
+        for meta in sector_meta:
+            index_name = meta["index_name"]
+            symbols = sector_symbols[index_name]
+            stocks = [{"symbol": symbol, **snapshot} for symbol in symbols if (snapshot := snapshots_by_symbol.get(symbol))]
+            coverage = len(stocks)
+            above_sma50 = sum(1 for stock in stocks if (stock.get("sma50_pct") or 0) >= 0)
+            obv_rising = sum(1 for stock in stocks if stock.get("obv_trend") == "Rising")
+            high_delivery = sum(1 for stock in stocks if stock.get("deliv_state") == "high")
+            bullish_divergence = sum(1 for stock in stocks if stock.get("divergence") == "BULLISH")
+            positive = sum(1 for stock in stocks if (stock.get("chg_pct") or 0) > 0)
+            live = live_by_name.get(index_name, {})
+            change_pct = live.get("chg_pct")
+            relative_move = (
+                round(float(change_pct) - float(benchmark_change), 2)
+                if change_pct is not None and benchmark_change is not None
+                else None
+            )
+            participation, participation_detail, flow, flow_detail, state, state_detail = _sector_rotation_labels(
+                coverage_count=coverage,
+                above_sma50_count=above_sma50,
+                obv_rising_count=obv_rising,
+                high_delivery_count=high_delivery,
+                positive_count=positive,
+                relative_move_pct=relative_move,
+            )
+            leaders = [
+                {
+                    "symbol": stock["symbol"],
+                    "chg_pct": stock.get("chg_pct"),
+                    "obv_trend": stock.get("obv_trend"),
+                    "delivery_state": stock.get("deliv_state"),
+                }
+                for stock in sorted(stocks, key=lambda stock: stock.get("chg_pct") or -float("inf"), reverse=True)[:3]
+            ]
+            sectors.append({
+                "index_name": index_name,
+                "value": live.get("value"),
+                "change_pct": change_pct,
+                "relative_move_pct": relative_move,
+                "relative_move_label": _relative_move_label(relative_move),
+                "constituent_count": len(symbols),
+                "coverage_count": coverage,
+                "participation": {
+                    "label": participation,
+                    "detail": participation_detail,
+                    "above_sma50_count": above_sma50,
+                    "above_sma50_pct": _percentage(above_sma50, coverage),
+                    "positive_count": positive,
+                },
+                "flow_evidence": {
+                    "label": flow,
+                    "detail": flow_detail,
+                    "obv_rising_count": obv_rising,
+                    "high_delivery_count": high_delivery,
+                    "bullish_divergence_count": bullish_divergence,
+                },
+                "rotation_state": state,
+                "rotation_detail": state_detail,
+                "leaders": leaders,
+            })
+
+        sectors.sort(key=lambda row: (row["relative_move_pct"] is None, -(row["relative_move_pct"] or 0)))
+        result = {
+            "as_of": datetime.now().isoformat(),
+            "benchmark": {"index_name": "Nifty 50", "change_pct": benchmark_change},
+            "sectors": sectors,
+        }
+        _SECTOR_ROTATION_CACHE["data"] = result
+        _SECTOR_ROTATION_CACHE["time"] = now
+        return result
 
 
 def compute_symbol_snapshot(price_rows: list) -> dict | None:

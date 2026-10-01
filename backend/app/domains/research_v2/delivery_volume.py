@@ -530,7 +530,7 @@ def _delivery_context(
         return DeliveryContext(status=DataStatus.UNAVAILABLE, reason="delivery series was not supplied")
     if delivery.instrument_id != snapshot.instrument.instrument_id:
         raise ValueError("delivery series instrument must match the canonical snapshot")
-    if delivery.status != DataStatus.READY:
+    if delivery.status not in {DataStatus.READY, DataStatus.STALE}:
         return DeliveryContext(status=delivery.status, reason=delivery.reason, quality_flags=delivery.quality_flags)
     daily = snapshot.timeframes[TIMEFRAME_ORDER.index(MarketTimeframe.DAILY)]
     daily_by_id = {candle.candle_id: candle for candle in daily.confirmed_candles}
@@ -596,7 +596,7 @@ def _delivery_context(
     weekly_frame = snapshot.timeframes[TIMEFRAME_ORDER.index(MarketTimeframe.WEEKLY)]
     monthly_frame = snapshot.timeframes[TIMEFRAME_ORDER.index(MarketTimeframe.MONTHLY)]
     return DeliveryContext(
-        status=DataStatus.READY,
+        status=delivery.status,
         coverage_tier=coverage,
         observations_used=len(observations),
         confirmed_through=observations[-1].confirmed_at,
@@ -611,6 +611,7 @@ def _delivery_context(
         weekly=_period_aggregates(weekly_frame, observations, config),
         monthly=_period_aggregates(monthly_frame, observations, config),
         quality_flags=tuple(sorted(set(flags))),
+        reason=delivery.reason,
     )
 
 

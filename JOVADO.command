@@ -1,0 +1,452 @@
+#!/bin/zsh
+set -euo pipefail
+
+project_dir="${0:A:h}"
+# Keep JOVADO's current local API separate from a stale legacy process that
+# may still own 8020 after an older launcher was used. The frontend receives
+# this value explicitly below, so no user-facing command or bookmark changes.
+backend_port=8021
+# Upstox has the local OAuth callback registered on 8020.  Keep that tiny
+# callback listener alive separately while the full JOVADO API runs on 8021.
+upstox_callback_port=8020
+frontend_port=3010
+backend_log="/tmp/jovado-backend.log"
+upstox_callback_log="/tmp/jovado-upstox-callback.log"
+frontend_log="/tmp/jovado-frontend.log"
+launcher_log="/tmp/jovado-launch.log"
+postgres_container="jovado_postgres"
+python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/python"
+# This is the original, user-owned universe used by Quantora's Indices page.
+# It provides the index names and their constituent memberships; it is read
+# only when JOVADO's own index tables are empty.
+index_seed_source="/Users/jaimin/Downloads/JAIMIN PYTHON/scanner and delivery data"
+# A fresh isolated runtime avoids reusing an inaccessible/stale copied tree
+# from an older JOVADO launcher.
+runtime_root="/tmp/jovado-runtime-20260924"
+runtime_backend="$runtime_root/backend"
+runtime_scripts="$runtime_root/scripts"
+market_refresh_runner="$runtime_scripts/run_daily_market_refresh.sh"
+market_refresh_check="$runtime_scripts/maybe_run_market_refresh.py"
+weekly_market_report_runner="$runtime_scripts/run_weekly_market_report.sh"
+monthly_seasonality_runner="$runtime_scripts/run_monthly_seasonality_refresh.sh"
+fno_candle_refresh_runner="$runtime_scripts/run_fno_candle_refresh.sh"
+market_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.market-refresh.plist"
+weekly_market_report_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.weekly-market-report.plist"
+monthly_seasonality_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.monthly-seasonality-refresh.plist"
+fno_candle_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.fno-candle-refresh.plist"
+# The launcher opens the currently active delivery page directly, so the user
+# never has to find an old tab or remember a long local URL after a restart.
+dashboard_url="http://localhost:3010/indices"
+
+cd "$project_dir"
+
+# Retain a short, user-readable startup trace.  If a local dependency blocks a
+# launch, the exact step is available instead of leaving only a silent browser
+# error behind.
+exec > >(tee -a "$launcher_log") 2>&1
+echo ""
+echo "=== JOVADO launch $(date '+%Y-%m-%d %H:%M:%S') ==="
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "Docker was not found. Open Docker Desktop or install Docker Desktop first."
+  exit 1
+fi
+
+start_docker_desktop() {
+  # Docker Desktop 4.83 stores its executable inside a nested app bundle on
+  # this Mac. Opening either bundle through Finder reports a missing
+  # executable, so start the nested executable directly.
+  local nested_bundle="/Applications/Docker.app/Contents/MacOS/Docker Desktop.app"
+  local nested_executable="$nested_bundle/Contents/MacOS/Docker Desktop"
+  if [[ -x "$nested_executable" ]]; then
+    "$nested_executable" >/dev/null 2>&1 &
+  elif [[ -d "/Applications/Docker.app" ]]; then
+    open -a Docker >/dev/null 2>&1 || true
+  fi
+}
+
+if ! docker info >/dev/null 2>&1; then
+  echo "Starting Docker Desktop..."
+  if [[ -d "/Applications/Docker.app/Contents/MacOS/Docker Desktop.app" || -d "/Applications/Docker.app" ]]; then
+    start_docker_desktop
+  else
+    echo "Docker Desktop is not installed in /Applications. Install or open Docker Desktop, then start JOVADO again."
+    exit 1
+  fi
+  for attempt in {1..60}; do
+    if docker info >/dev/null 2>&1; then break; fi
+    sleep 2
+  done
+fi
+
+if [[ ! -x "$python_bin" ]]; then
+  echo "JOVADO needs the local Python runtime at: $python_bin"
+  echo "The Quantora environment is missing or not readable."
+  exit 1
+fi
+
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker Desktop is not ready yet. Open it, wait until it is ready, then run: jovado"
+  exit 1
+fi
+
+echo "Starting JOVADO PostgreSQL..."
+if docker ps --format '{{.Names}}' | grep -qx "$postgres_container"; then
+  :
+elif docker ps -a --format '{{.Names}}' | grep -qx "$postgres_container"; then
+  docker start "$postgres_container" >/dev/null
+else
+  docker run -d \
+    --name "$postgres_container" \
+    -e POSTGRES_USER=jovado \
+    -e POSTGRES_PASSWORD=jovado_dev \
+    -e POSTGRES_DB=jovado \
+    -p 5440:5432 \
+    -v jovado_pgdata:/var/lib/postgresql/data \
+    --health-cmd='pg_isready -U jovado -d jovado' \
+    --health-interval=5s \
+    --health-timeout=5s \
+    --health-retries=12 \
+    postgres:16-alpine >/dev/null
+fi
+
+echo -n "Waiting for PostgreSQL"
+postgres_ready=0
+for attempt in {1..60}; do
+  postgres_status=$(docker inspect --format='{{.State.Health.Status}}' "$postgres_container" 2>/dev/null || echo starting)
+  if [[ "$postgres_status" == "healthy" ]]; then
+    postgres_ready=1
+    echo " ready."
+    break
+  fi
+  echo -n "."
+  sleep 1
+done
+if (( postgres_ready == 0 )); then
+  echo ""
+  echo "PostgreSQL did not become ready. Check: docker logs $postgres_container"
+  exit 1
+fi
+
+prepare_port() {
+  local port="$1"
+  local health_url="$2"
+  local name="$3"
+  local restart_if_stale="${4:-0}"
+  local process_ids
+  local attempt
+
+  stop_port_processes() {
+    local target_port="$1"
+    local target_name="$2"
+    local -a pids
+
+    # zsh does not split a scalar on newlines for `kill $pids`.  `lsof`
+    # returns one PID per line, so keep them as an array; otherwise a restart
+    # receives an illegal PID such as "2542\n87071" and leaves the old API up.
+    pids=("${(@f)$(lsof -ti:"$target_port" 2>/dev/null || true)}")
+    (( ${#pids[@]} == 0 )) && return 0
+
+    # Only ever stop the exact local JOVADO process(es) holding this port.
+    # Waiting prevents a replacement server from losing a bind race with the
+    # old process, which previously left new API routes unavailable.
+    kill "${pids[@]}" 2>/dev/null || true
+    for attempt in {1..20}; do
+      sleep 0.25
+      pids=("${(@f)$(lsof -ti:"$target_port" 2>/dev/null || true)}")
+      (( ${#pids[@]} == 0 )) && return 0
+    done
+
+    echo "Stopping unresponsive $target_name process on port $target_port..."
+    kill -9 "${pids[@]}" 2>/dev/null || true
+    sleep 0.25
+    pids=("${(@f)$(lsof -ti:"$target_port" 2>/dev/null || true)}")
+    (( ${#pids[@]} == 0 ))
+  }
+
+  process_ids=$(lsof -ti:"$port" 2>/dev/null || true)
+  if [[ -z "$process_ids" ]]; then return 0; fi
+  if curl -sf -o /dev/null --max-time 2 "$health_url"; then
+    if [[ "$restart_if_stale" == "1" ]]; then
+      echo "$name source changed; restarting port $port..."
+      stop_port_processes "$port" "$name"
+      return $?
+    fi
+    echo "$name already running and healthy on port $port."
+    return 1
+  fi
+  echo "Clearing stale $name process on port $port..."
+  stop_port_processes "$port" "$name"
+  return $?
+}
+
+# Prepare the new runtime before replacing the running API.  Previously the
+# launcher stopped here when an old API process could not exit; the source copy
+# never happened and a later launch could still serve routes from an old build.
+echo "Preparing JOVADO runtime..."
+mkdir -p "$runtime_backend"
+if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$project_dir/backend/" "$runtime_backend/"; then
+  echo ""
+  echo "macOS blocked Terminal from reading the JOVADO folder in Documents."
+  echo "Open System Settings > Privacy & Security > Full Disk Access, enable Terminal, then run: jovado"
+  exit 1
+fi
+mkdir -p "$runtime_scripts"
+if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$runtime_scripts/"; then
+  echo "JOVADO could not prepare its after-market refresh job."
+  exit 1
+fi
+chmod 700 "$market_refresh_runner"
+chmod 700 "$weekly_market_report_runner"
+chmod 700 "$monthly_seasonality_runner"
+chmod 700 "$fno_candle_refresh_runner"
+chmod 700 "$runtime_root"
+if [[ -f "$runtime_backend/.env" ]]; then chmod 600 "$runtime_backend/.env"; fi
+echo "Preparing database migrations..."
+(cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_BACKEND_DIR="$runtime_backend" "$python_bin" -c 'import os; from alembic.config import Config; from alembic import command; backend_dir=os.environ["JOVADO_BACKEND_DIR"]; cfg=Config(os.path.join(backend_dir, "alembic.ini")); cfg.set_main_option("script_location", os.path.join(backend_dir, "alembic")); cfg.set_main_option("prepend_sys_path", backend_dir); command.upgrade(cfg, "head")')
+
+# Always replace the local API on launch.  This makes a normal double-click
+# recover from an interrupted previous restart instead of keeping a healthy
+# but outdated process and silently serving old routes.
+if ! prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" 1; then
+  # A previously interrupted macOS launch can occasionally leave an API that
+  # the new launcher is not allowed to terminate.  Keep the app usable by
+  # moving the new, current API to one private fallback port instead of
+  # silently serving the old API and its missing routes.
+  backend_port=8022
+  echo "The previous API still owns 8021; using the current JOVADO API on $backend_port for this launch."
+  if ! prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" 1; then
+    echo "JOVADO could not prepare its API. Close the older JOVADO window, then launch JOVADO once more."
+    exit 1
+  fi
+fi
+echo "Starting JOVADO API..."
+(cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
+
+# Do not run app.main on 8020: it would start a second setup-monitor worker.
+# This listener only accepts the broker's OAuth return, then saves the token
+# into the same PostgreSQL database read by the primary API on 8021.
+# The broker callback is independent from the main API.  Keeping a healthy
+# listener avoids turning an otherwise successful app update into a failed
+# launch merely because an existing OAuth callback is still serving 8020.
+if curl -sf -o /dev/null --max-time 2 "http://localhost:$upstox_callback_port/health"; then
+  echo "JOVADO Upstox callback already running and healthy on port $upstox_callback_port."
+else
+  if ! prepare_port "$upstox_callback_port" "http://localhost:$upstox_callback_port/health" "JOVADO Upstox callback" 0; then
+    echo "JOVADO could not start the Upstox callback listener on port $upstox_callback_port."
+    exit 1
+  fi
+  echo "Starting JOVADO Upstox callback listener..."
+  (cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.upstox_callback_server:app --host 127.0.0.1 --port "$upstox_callback_port" > "$upstox_callback_log" 2>&1 &)
+fi
+
+echo -n "Waiting for API"
+api_ready=0
+for attempt in {1..60}; do
+  if curl -sf -o /dev/null --max-time 2 "http://localhost:$backend_port/health"; then
+    api_ready=1
+    echo " ready."
+    break
+  fi
+  echo -n "."
+  sleep 1
+done
+if (( api_ready == 0 )); then
+  echo ""
+  echo "API did not start. Check $backend_log"
+  exit 1
+fi
+
+echo -n "Waiting for Upstox callback"
+callback_ready=0
+for attempt in {1..20}; do
+  if curl -sf -o /dev/null --max-time 2 "http://localhost:$upstox_callback_port/health"; then
+    callback_ready=1
+    echo " ready."
+    break
+  fi
+  echo -n "."
+  sleep 1
+done
+if (( callback_ready == 0 )); then
+  echo ""
+  echo "Upstox callback listener did not start. Check $upstox_callback_log"
+  exit 1
+fi
+
+# A fresh JOVADO database has the tables but no index universe. That made the
+# Indices page look blank even though its UI and API were healthy. Seed the
+# exact same 53-index / constituent universe Quantora uses, only when the
+# table is empty; normal launches never rewrite an existing universe.
+ensure_index_universe() {
+  local index_count
+  if [[ ! -f "$index_seed_source/nifty_indices.py" ]]; then
+    echo "Index universe source was not found; keeping the existing index data."
+    return 0
+  fi
+
+  index_count=$("$python_bin" -c 'import psycopg; con=psycopg.connect("postgresql://jovado:jovado_dev@127.0.0.1:5440/jovado", connect_timeout=5); cur=con.cursor(); cur.execute("SELECT count(*) FROM india.indices"); print(cur.fetchone()[0]); cur.close(); con.close()' 2>/dev/null || echo "unavailable")
+  if [[ "$index_count" != "0" ]]; then
+    return 0
+  fi
+
+  echo "Seeding the Quantora-compatible index universe..."
+  "$python_bin" "$project_dir/scripts/seed_index_constituents.py" --source-path "$index_seed_source"
+  "$python_bin" "$project_dir/scripts/seed_upstox_index_keys.py"
+}
+
+ensure_index_universe
+
+# Install one local after-market refresh.  The job is deliberately separate
+# from the web server: it can update data even when the browser is closed.
+# It runs at 6:45 PM, Monday through Friday, and uses a lock so a catch-up
+# started after a missed evening can never overlap it.
+# A separate Saturday schedule produces the weekly report from the latest
+# completed data; it does not recalculate a fresh/incomplete market session.
+install_market_refresh_schedule() {
+  mkdir -p "/Users/jaimin/Library/LaunchAgents"
+  cat > "$market_refresh_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaimin.jovado.market-refresh</string>
+  <key>ProgramArguments</key>
+  <array><string>$market_refresh_runner</string></array>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/tmp/jovado-market-refresh-launchd.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-market-refresh-launchd.log</string>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$market_refresh_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$market_refresh_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the after-market refresh schedule; it will retry on the next launch."
+
+  cat > "$weekly_market_report_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaimin.jovado.weekly-market-report</string>
+  <key>ProgramArguments</key>
+  <array><string>$weekly_market_report_runner</string></array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Weekday</key><integer>6</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/tmp/jovado-weekly-market-report-launchd.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-weekly-market-report-launchd.log</string>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$weekly_market_report_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$weekly_market_report_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the Saturday report schedule; it will retry on the next launch."
+
+  # Monthly returns are a historical research data-set, not an intraday feed.
+  # Re-download them once after a month closes so provisional bars are
+  # corrected without putting a large yfinance task on the daily path.
+  cat > "$monthly_seasonality_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaimin.jovado.monthly-seasonality-refresh</string>
+  <key>ProgramArguments</key>
+  <array><string>$monthly_seasonality_runner</string></array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Day</key><integer>3</integer><key>Hour</key><integer>17</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/tmp/jovado-monthly-seasonality-refresh-launchd.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-monthly-seasonality-refresh-launchd.log</string>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$monthly_seasonality_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$monthly_seasonality_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the monthly seasonality schedule; it will retry on the next launch."
+
+  # This is intentionally independent of the legacy SQLite source. It
+  # refreshes canonical 15m/1h F&O candles from Upstox after the regular
+  # session, then verifies each stored symbol/timeframe pair.
+  cat > "$fno_candle_refresh_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaimin.jovado.fno-candle-refresh</string>
+  <key>ProgramArguments</key>
+  <array><string>$fno_candle_refresh_runner</string></array>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/tmp/jovado-fno-candle-refresh-launchd.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-fno-candle-refresh-launchd.log</string>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$fno_candle_refresh_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$fno_candle_refresh_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the F&O candle schedule; it will retry on the next launch."
+}
+
+install_market_refresh_schedule
+
+# A closed or sleeping Mac can miss a calendar-triggered task. On launch, do
+# one lightweight database check; only a missing confirmed session starts the
+# same locked worker in the background. Normal launches remain cool and fast.
+if [[ -f "$market_refresh_check" ]]; then
+  catchup_decision=$(cd /tmp && PYTHONPATH="$runtime_backend" "$python_bin" "$market_refresh_check" 2>/dev/null || true)
+  if [[ "$catchup_decision" == *'"run": true'* ]]; then
+    echo "A missed after-market refresh was found; catching up in the background."
+    nohup "$market_refresh_runner" >> /tmp/jovado-market-refresh-launchd.log 2>&1 &
+  fi
+fi
+
+# Always replace the web process too. A Next development process keeps its
+# original API address; reusing it would make the new UI call a stale API.
+if ! prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" 1; then
+  echo "JOVADO could not start the web process on port $frontend_port."
+  exit 1
+fi
+echo "Starting JOVADO web..."
+(cd "$project_dir/frontend" && env \
+  NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
+  API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
+  nohup npm run dev -- --webpack --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 &)
+
+echo -n "Waiting for web"
+web_ready=0
+for attempt in {1..60}; do
+  if curl -sf -o /dev/null --max-time 2 "http://localhost:$frontend_port"; then
+    web_ready=1
+    echo " ready."
+    break
+  fi
+  echo -n "."
+  sleep 1
+done
+if (( web_ready == 0 )); then
+  echo ""
+  echo "Web app did not start. Check $frontend_log"
+  exit 1
+fi
+
+echo ""
+echo "JOVADO is ready: http://localhost:$frontend_port"
+echo "Open: $dashboard_url"
+echo "API log: $backend_log"
+echo "Web log: $frontend_log"
+if ! open "$dashboard_url"; then
+  echo "Open this address in your browser: $dashboard_url"
+fi

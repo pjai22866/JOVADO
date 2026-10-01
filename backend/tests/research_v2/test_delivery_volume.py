@@ -233,7 +233,7 @@ def test_api_is_deterministic_and_never_returns_confidence_or_trade_authorizatio
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-delivery-volume-1.0.0"
+    assert payload["engine_version"] == "jovado-delivery-volume-1.1.0"
     serialized = str(payload).lower()
     assert "score" not in serialized and "confidence" not in serialized
     assert payload["trade_authorization"] is False

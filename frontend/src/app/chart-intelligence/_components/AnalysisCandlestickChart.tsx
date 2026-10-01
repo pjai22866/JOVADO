@@ -31,6 +31,20 @@ import styles from "../chart-intelligence.module.css";
 type ChartLayer = "ema20" | "ema50" | "ema200" | "trend" | "rsi" | "volume" | "support" | "resistance" | "orderblocks";
 type LevelMode = "focus" | "all" | "off";
 type OpenMenu = "indicators" | "levels" | "draw" | null;
+export interface CanonicalChartZone {
+  id: string;
+  label: string;
+  lower: number;
+  upper: number;
+  role: "support" | "resistance" | "orderblock" | "fvg";
+  /** The source timeframe determines the chart colour for structural levels. */
+  timeframe?: LevelTimeframe;
+}
+const EMPTY_ZONES: CanonicalChartZone[] = [];
+// Keep an omitted optional prop referentially stable. A new [] on every
+// render would retrigger the chart-creation effect, which in turn updates
+// chart state and can cause React's maximum update-depth loop.
+const EMPTY_LIQUIDITY_EVENTS: LiquiditySweepEvent[] = [];
 
 const INDICATOR_LAYERS: ChartLayer[] = ["ema20", "ema50", "ema200", "trend", "rsi", "volume"];
 
@@ -124,7 +138,7 @@ function rsiData(candles: ChartCandle[], period = 14) {
   averageLoss /= period;
   const result: Array<{ time: UTCTimestamp; value: number }> = [];
   const pushRsi = (index: number) => {
-    const value = averageLoss === 0 ? 100 : 100 - 100 / (1 + averageGain / averageLoss);
+    const value = averageLoss === 0 ? (averageGain === 0 ? 50 : 100) : 100 - 100 / (1 + averageGain / averageLoss);
     result.push({ time: toTimestamp(candles[index].time), value });
   };
   pushRsi(period);
@@ -170,11 +184,13 @@ export function AnalysisCandlestickChart({
   symbol,
   levelMap,
   focusTime,
-  liquidityEvents = [],
+  liquidityEvents = EMPTY_LIQUIDITY_EVENTS,
   orderBlockPlan,
   developingCandle,
   toolbarLead,
   toolbarStatus,
+  canonicalZones = EMPTY_ZONES,
+  allowDrawings = true,
 }: {
   candles: ChartCandle[];
   label: string;
@@ -186,6 +202,9 @@ export function AnalysisCandlestickChart({
   developingCandle?: ChartCandle | null;
   toolbarLead?: ReactNode;
   toolbarStatus?: ReactNode;
+  canonicalZones?: CanonicalChartZone[];
+  /** Trend is read-only; Research keeps manual drawing controls. */
+  allowDrawings?: boolean;
 }) {
   const support = levelMap?.price_plan?.execution_support_zone ?? levelMap?.price_plan?.support_zone;
   const resistance = levelMap?.price_plan?.execution_resistance_zone ?? levelMap?.price_plan?.resistance_zone;
@@ -357,6 +376,15 @@ export function AnalysisCandlestickChart({
     else if (wrapperRef.current) void wrapperRef.current.requestFullscreen();
   };
 
+  const zoomChart = (factor: number) => {
+    const chart = chartApiRef.current;
+    const range = chart?.timeScale().getVisibleLogicalRange();
+    if (!chart || !range) return;
+    const center = (range.from + range.to) / 2;
+    const halfWidth = ((range.to - range.from) / 2) * factor;
+    chart.timeScale().setVisibleLogicalRange({ from: center - halfWidth, to: center + halfWidth });
+  };
+
   const toggleMenu = (menu: Exclude<OpenMenu, null>) => {
     setOpenMenu((current) => current === menu ? null : menu);
   };
@@ -423,6 +451,8 @@ export function AnalysisCandlestickChart({
       },
       rightPriceScale: { borderColor: token("--color-border-strong") },
       timeScale: { borderColor: token("--color-border-strong"), timeVisible: true },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
     });
     chartApiRef.current = chart;
     const series = chart.addSeries(CandlestickSeries, {
@@ -442,6 +472,26 @@ export function AnalysisCandlestickChart({
         close: candle.close,
       }))
     );
+    // Lightweight Charts does not include price-line values in its automatic
+    // scale. Keep valid structural S/R visible even when a Monthly level is
+    // outside the candle body's immediate range, without drawing extra lines.
+    const structuralPrices = canonicalZones
+      .filter((zone) => zone.role === "support" || zone.role === "resistance")
+      .flatMap((zone) => [zone.lower, zone.upper]);
+    if (structuralPrices.length > 0 && candles.length > 1) {
+      const firstTime = toTimestamp(candles[0].time);
+      const lastTime = toTimestamp(candles.at(-1)!.time);
+      for (const price of [Math.min(...structuralPrices), Math.max(...structuralPrices)]) {
+        const scaleAnchor = chart.addSeries(LineSeries, {
+          color: "rgba(0, 0, 0, 0)",
+          lineWidth: 1,
+          crosshairMarkerVisible: false,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        scaleAnchor.setData([{ time: firstTime, value: price }, { time: lastTime, value: price }]);
+      }
+    }
     const candleTimestamps = new Set(candles.map((candle) => Number(toTimestamp(candle.time))));
     const eventMarkers: SeriesMarker<UTCTimestamp>[] = liquidityEvents.flatMap((event) => {
       const markers: SeriesMarker<UTCTimestamp>[] = [];
@@ -598,6 +648,23 @@ export function AnalysisCandlestickChart({
       "1h": token("--chart-level-hourly"),
       "15m": token("--chart-level-intraday"),
     };
+    if (levelMode !== "off") {
+      for (const zone of canonicalZones) {
+        if ((zone.role === "support" && !layers.support) || (zone.role === "resistance" && !layers.resistance) || (["orderblock", "fvg"].includes(zone.role) && !layers.orderblocks)) continue;
+        const color = zone.timeframe
+          ? timeframeColors[zone.timeframe]
+          : token(zone.role === "support" ? "--color-positive" : zone.role === "resistance" ? "--color-negative" : "--color-info");
+        const prices = levelMode === "all" ? [zone.lower, zone.upper] : [(zone.lower + zone.upper) / 2];
+        for (const price of prices) series.createPriceLine({
+          price,
+          color,
+          lineWidth: zone.role === "support" || zone.role === "resistance" ? 2 : 1,
+          lineStyle: zone.role === "support" ? LineStyle.Solid : LineStyle.Dashed,
+          axisLabelVisible: false,
+          title: "",
+        });
+      }
+    }
     if (levelMode === "all") {
       const timeframeLabels = Object.fromEntries(LEVEL_TIMEFRAMES) as Record<LevelTimeframe, string>;
       for (const level of collapsedTimeframeLevels) {
@@ -771,7 +838,7 @@ export function AnalysisCandlestickChart({
       setDrawingContainer(null);
       chart.remove();
     };
-  }, [candles, collapsedTimeframeLevels, demandOrderBlock, focusTime, focusTimeframeLevels, layers, levelMap, levelMode, liquidityEvents, resistance, supplyOrderBlock, support, themeRevision]);
+  }, [candles, canonicalZones, collapsedTimeframeLevels, demandOrderBlock, focusTime, focusTimeframeLevels, layers, levelMap, levelMode, liquidityEvents, resistance, supplyOrderBlock, support, themeRevision]);
 
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
@@ -866,7 +933,7 @@ export function AnalysisCandlestickChart({
               </div>
             )}
           </div>
-          {levelMap?.timeframe_levels && (
+          {(levelMap?.timeframe_levels || canonicalZones.length > 0) && (
             <div className={styles.chartMenu}>
               <button ref={levelsButtonRef} type="button" className={styles.commandButton} aria-haspopup="true" aria-expanded={openMenu === "levels"} aria-controls="levels-menu" onClick={() => toggleMenu("levels")}>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h16M5 10h13M2 15h11" /></svg>
@@ -877,15 +944,15 @@ export function AnalysisCandlestickChart({
                   <div className={styles.popoverHeading}><div><strong>Price levels</strong><span>Focus keeps the decision chart readable</span></div><button type="button" aria-label="Close levels menu" onClick={() => setOpenMenu(null)}>×</button></div>
                   <div className={styles.levelModeGrid} role="group" aria-label="Level display mode">
                     <button type="button" aria-pressed={levelMode === "focus"} onClick={() => setLevelsDisplay("focus")}><strong>Focus</strong><small>Nearest and major zones</small></button>
-                    <button type="button" aria-pressed={levelMode === "all"} onClick={() => setLevelsDisplay("all")}><strong>All</strong><small>{collapsedTimeframeLevels.length} confluence lines</small></button>
+                    <button type="button" aria-pressed={levelMode === "all"} onClick={() => setLevelsDisplay("all")}><strong>All</strong><small>{canonicalZones.length || collapsedTimeframeLevels.length} zones / levels</small></button>
                     <button type="button" aria-pressed={levelMode === "off"} onClick={() => setLevelsDisplay("off")}><strong>Off</strong><small>Hide every level</small></button>
                   </div>
                   <div className={styles.zoneToggleGrid} role="group" aria-label="Zone visibility">
-                    {support && <button type="button" data-role="support" aria-pressed={layers.support} onClick={() => toggleLayer("support")}><span aria-hidden="true" />Support zones</button>}
-                    {resistance && <button type="button" data-role="resistance" aria-pressed={layers.resistance} onClick={() => toggleLayer("resistance")}><span aria-hidden="true" />Resistance zones</button>}
-                    {(demandOrderBlock || supplyOrderBlock) && <button type="button" data-role="orderblocks" aria-pressed={layers.orderblocks} onClick={() => toggleLayer("orderblocks")}><span aria-hidden="true" />HTF order blocks</button>}
+                    {(support || canonicalZones.some(z => z.role === "support")) && <button type="button" data-role="support" aria-pressed={layers.support} onClick={() => toggleLayer("support")}><span aria-hidden="true" />Support zones</button>}
+                    {(resistance || canonicalZones.some(z => z.role === "resistance")) && <button type="button" data-role="resistance" aria-pressed={layers.resistance} onClick={() => toggleLayer("resistance")}><span aria-hidden="true" />Resistance zones</button>}
+                    {(demandOrderBlock || supplyOrderBlock || canonicalZones.some(z => z.role === "orderblock" || z.role === "fvg")) && <button type="button" data-role="orderblocks" aria-pressed={layers.orderblocks} onClick={() => toggleLayer("orderblocks")}><span aria-hidden="true" />Order blocks / FVG</button>}
                   </div>
-                  <div className={styles.levelTimeframeSection} aria-hidden={levelMode !== "all"}>
+                  <div className={styles.levelTimeframeSection} hidden={canonicalZones.length > 0} aria-hidden={levelMode !== "all"}>
                     <span>Timeframes in All mode</span>
                     <div className={styles.timeframeLevelFilters} role="group" aria-label="Visible level timeframes">
                       {LEVEL_TIMEFRAMES.map(([timeframe, shortLabel]) => (
@@ -897,7 +964,7 @@ export function AnalysisCandlestickChart({
               )}
             </div>
           )}
-          <div className={styles.chartMenu}>
+          {allowDrawings && <div className={styles.chartMenu}>
             <button ref={drawButtonRef} type="button" className={styles.commandButton} aria-haspopup="true" aria-expanded={openMenu === "draw"} aria-controls="drawing-menu" onClick={() => toggleMenu("draw")}>
               <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 16 1-4L14 3l3 3-9 9-4 1ZM12.5 4.5l3 3" /></svg>
               <span>Draw</span><small>{activeTool ? "Active" : "Tools"}</small><span className={styles.commandChevron} aria-hidden="true">⌄</span>
@@ -918,17 +985,19 @@ export function AnalysisCandlestickChart({
                 </div>
               </div>
             )}
-          </div>
+          </div>}
         </div>
         <div className={styles.chartUtilityActions}>
-          <button type="button" title="Fit all candles" onClick={() => chartApiRef.current?.timeScale().fitContent()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H3v4M13 3h4v4M7 17H3v-4M13 17h4v-4" /></svg><span>Fit</span></button>
+          <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => zoomChart(1.25)}><span aria-hidden="true">−</span></button>
+          <button type="button" title="Fit all candles" onClick={() => chartApiRef.current?.timeScale().fitContent()}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H3v4M13 3h4v4M7 17H3v-4M13 17h4v-4" /></svg><span>Auto-fit</span></button>
+          <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => zoomChart(0.8)}><span aria-hidden="true">+</span></button>
           <button type="button" title="Download chart screenshot" onClick={downloadScreenshot}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h3l1-2h6l1 2h3v10H3V6Z" /><circle cx="10" cy="11" r="3" /></svg><span>Screenshot</span></button>
           <button type="button" title="Open chart fullscreen" onClick={toggleFullscreen}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H3v4M13 3h4v4M7 17H3v-4M13 17h4v-4" /></svg><span>Fullscreen</span></button>
         </div>
         {toolbarStatus}
-        <DrawingPersistenceStatus persistence={persistence} />
+        {allowDrawings && <DrawingPersistenceStatus persistence={persistence} />}
       </div>
-      {(activeTool || isPlainChart) && (
+      {allowDrawings && (activeTool || isPlainChart) && (
         <p className={styles.drawingHint} role="status">
           {activeTool ? `${activeTool.replaceAll("_", " ")} selected — choose ${activeTool === "horizontal_line" ? "one point" : "two points"} on the price pane.` : "Plain price view is active. Open Indicators or Levels whenever you need them."}
         </p>

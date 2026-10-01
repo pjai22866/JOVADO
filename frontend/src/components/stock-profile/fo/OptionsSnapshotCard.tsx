@@ -55,7 +55,7 @@ function StrikeTable({ title, rows, color }: { title: string; rows: { strike: nu
   );
 }
 
-export function OptionsSnapshotCard({ data }: { data: FoOptionsSnapshot }) {
+export function OptionsSnapshotCard({ data, showInterpretation = true }: { data: FoOptionsSnapshot; showInterpretation?: boolean }) {
   if (!data.available) {
     return (
       <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
@@ -80,7 +80,7 @@ export function OptionsSnapshotCard({ data }: { data: FoOptionsSnapshot }) {
       <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
         <div>
           <Kpi label="PCR" value={data.pcr !== null && data.pcr !== undefined ? data.pcr.toFixed(2) : "—"} />
-          {data.pcr_signal && (
+          {showInterpretation && data.pcr_signal && (
             <div className="mt-1">
               <Badge tone={PCR_TONE[data.pcr_signal]}>{PCR_LABEL[data.pcr_signal]}</Badge>
             </div>
@@ -92,15 +92,15 @@ export function OptionsSnapshotCard({ data }: { data: FoOptionsSnapshot }) {
           sub={data.drift_to_max_pain_pct !== null && data.drift_to_max_pain_pct !== undefined ? `Drift: ${data.drift_to_max_pain_pct >= 0 ? "+" : ""}${data.drift_to_max_pain_pct.toFixed(2)}%` : undefined}
         />
         <Kpi
-          label="Resistance"
+          label="Largest CE OI"
           value={data.resistance_strike !== null && data.resistance_strike !== undefined ? `₹${data.resistance_strike.toFixed(0)}` : "—"}
-          sub="Highest CE OI"
+          sub="Possible reaction zone"
           tone="down"
         />
         <Kpi
-          label="Support"
+          label="Largest PE OI"
           value={data.support_strike !== null && data.support_strike !== undefined ? `₹${data.support_strike.toFixed(0)}` : "—"}
-          sub="Highest PE OI"
+          sub="Possible reaction zone"
           tone="up"
         />
       </div>

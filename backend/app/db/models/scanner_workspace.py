@@ -1,0 +1,116 @@
+"""Persistence for scanner source snapshots, strategy memberships and user lists.
+
+Raw scanner membership, automatic strategy decisions and user-created filters
+are intentionally separate tables. This lets the application show exactly
+where a symbol came from without a personal filter ever changing source data.
+"""
+from datetime import date, datetime
+
+from sqlalchemy import Date, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+class ScannerRun(Base):
+    __tablename__ = "scanner_runs"
+    __table_args__ = (UniqueConstraint("scanner_id", "as_of_date", "run_kind", name="uq_scanner_run_date_kind"), {"schema": "india"})
+
+    run_id: Mapped[str] = mapped_column(String, primary_key=True)
+    scanner_id: Mapped[str] = mapped_column(String, nullable=False)
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    run_kind: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, server_default="IMPORTED")
+    source_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    checksum: Mapped[str | None] = mapped_column(String)
+    source_url: Mapped[str | None] = mapped_column(Text)
+    metadata_json: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    imported_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class ScannerMembership(Base):
+    __tablename__ = "scanner_memberships"
+    __table_args__ = (
+        UniqueConstraint("run_id", "symbol", name="uq_scanner_membership_run_symbol"),
+        Index("ix_scanner_memberships_symbol_date", "symbol", "as_of_date"),
+        Index("ix_scanner_memberships_scanner_date", "scanner_id", "as_of_date"),
+        {"schema": "india"},
+    )
+
+    membership_id: Mapped[str] = mapped_column(String, primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("india.scanner_runs.run_id", ondelete="CASCADE"), nullable=False)
+    scanner_id: Mapped[str] = mapped_column(String, nullable=False)
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    symbol: Mapped[str] = mapped_column(String, nullable=False)
+    result_status: Mapped[str] = mapped_column(String, nullable=False, server_default="MATCH")
+    evidence: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class StrategyMembership(Base):
+    __tablename__ = "strategy_memberships"
+    __table_args__ = (
+        UniqueConstraint("symbol", "strategy_key", name="uq_strategy_membership_symbol_key"),
+        Index("ix_strategy_memberships_strategy_status", "strategy_key", "status"),
+        {"schema": "india"},
+    )
+
+    membership_id: Mapped[str] = mapped_column(String, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String, nullable=False)
+    strategy_key: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    invalidation_timeframe: Mapped[str] = mapped_column(String, nullable=False)
+    invalidation_level: Mapped[float | None] = mapped_column(nullable=True)
+    evidence: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    entered_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class StrategyMembershipEvent(Base):
+    __tablename__ = "strategy_membership_events"
+    __table_args__ = (Index("ix_strategy_membership_events_symbol_time", "symbol", "occurred_at"), {"schema": "india"})
+
+    event_id: Mapped[str] = mapped_column(String, primary_key=True)
+    membership_id: Mapped[str] = mapped_column(ForeignKey("india.strategy_memberships.membership_id", ondelete="CASCADE"), nullable=False)
+    symbol: Mapped[str] = mapped_column(String, nullable=False)
+    strategy_key: Mapped[str] = mapped_column(String, nullable=False)
+    previous_status: Mapped[str | None] = mapped_column(String)
+    current_status: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    occurred_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class PersonalFilter(Base):
+    __tablename__ = "personal_filters"
+    __table_args__ = ({"schema": "india"},)
+
+    filter_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    universe: Mapped[str] = mapped_column(String, nullable=False, server_default="scanner_universe")
+    conditions: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class ManualWatchlistItem(Base):
+    __tablename__ = "manual_watchlist_items"
+    __table_args__ = ({"schema": "india"},)
+
+    symbol: Mapped[str] = mapped_column(String, primary_key=True)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class ManualWatchlistFlag(Base):
+    __tablename__ = "manual_watchlist_flags"
+    __table_args__ = (UniqueConstraint("symbol", "flag_key", name="uq_manual_watchlist_flag_symbol_key"), {"schema": "india"})
+
+    flag_id: Mapped[str] = mapped_column(String, primary_key=True)
+    symbol: Mapped[str] = mapped_column(ForeignKey("india.manual_watchlist_items.symbol", ondelete="CASCADE"), nullable=False)
+    flag_key: Mapped[str] = mapped_column(String, nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    color: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())

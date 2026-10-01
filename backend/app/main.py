@@ -1,14 +1,31 @@
 from fastapi import FastAPI
+from contextlib import asynccontextmanager
+from threading import Event, Thread
+import os
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from app.api import chart_intelligence, research_v2, research_v2_live
+from app.api import chart_intelligence, research_v2, research_v2_live, scan_workspace
 from app.api.data import upstox_auth
 from app.api.footprint import footprint
 from app.api.research import all_index, big_movers, bullish_swing, chart_drawings, consolidation_21d, css, cup_pattern, daily_breakout, ema20_chartink, ind_strong, inside_bar, ipo, pattern_alerts, ppc, rvb_breakout, scan_hub_matches, sector_heatmap, seasonality, setup, shoot_demand, shortlist, sr_swave, staircase_alerts, stock_profile, symbols, tight_base_3w, tight_close_3w, twenty_ema, vcp_daily, vcp_weekly
 from app.db.base import engine
 
-app = FastAPI(title="JOVADO API")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from app.services.setup_monitor_worker import run_monitor
+    stop = Event()
+    worker = None
+    if os.getenv("JOVADO_SETUP_MONITOR_ENABLED", "1") == "1":
+        worker = Thread(target=run_monitor, args=(stop,), daemon=True, name="setup-monitor")
+        worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(title="JOVADO API", lifespan=lifespan)
 
 # Dev-only: the frontend (localhost:3010) and backend (localhost:8020) are
 # different origins, so every client-side fetch (chart, ticker, symbol
@@ -64,6 +81,7 @@ app.include_router(chart_drawings.router)
 app.include_router(chart_intelligence.router)
 app.include_router(research_v2.router)
 app.include_router(research_v2_live.router)
+app.include_router(scan_workspace.router)
 
 
 @app.get("/health")

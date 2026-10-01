@@ -1,0 +1,46 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from app.services import market_reports
+
+
+def _rows(days: int):
+    return {
+        "window_days": days,
+        "source": "confirmed closes",
+        "sectors": [
+            {"index_name": "Nifty Auto", "outperformance_pct": 2.5, "outperform_streak_days": 3},
+            {"index_name": "Nifty Bank", "outperformance_pct": 0.8, "outperform_streak_days": 2},
+            {"index_name": "Nifty IT", "outperformance_pct": -0.4, "outperform_streak_days": 0},
+            {"index_name": "Nifty Pharma", "outperformance_pct": -1.2, "outperform_streak_days": 0},
+        ],
+    }
+
+
+def test_daily_report_keeps_each_requested_window_and_uses_20d_as_primary(monkeypatch):
+    monkeypatch.setattr(market_reports, "get_sector_relative_strength", _rows)
+
+    report = market_reports.build_market_report(
+        "daily",
+        generated_at=datetime(2026, 9, 29, 18, 45, tzinfo=ZoneInfo("Asia/Kolkata")),
+    )
+
+    assert [window["days"] for window in report["windows"]] == [5, 10, 15, 20]
+    assert report["basis"]["primary_window_days"] == 20
+    assert report["primary_leaders"][0]["index_name"] == "Nifty Auto"
+    assert report["primary_laggards"][0]["index_name"] == "Nifty Pharma"
+    assert report["status"] == "COMPLETED"
+
+
+def test_report_is_honest_when_a_window_is_unavailable(monkeypatch):
+    def mixed(days: int):
+        return {"error": "official history unavailable"} if days == 15 else _rows(days)
+
+    monkeypatch.setattr(market_reports, "get_sector_relative_strength", mixed)
+
+    report = market_reports.build_market_report("daily")
+
+    fifteen_day = next(window for window in report["windows"] if window["days"] == 15)
+    assert report["status"] == "PARTIAL"
+    assert fifteen_day["available"] is False
+    assert fifteen_day["leaders"] == []

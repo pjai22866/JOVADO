@@ -105,11 +105,13 @@
   --chart-volume-up: var(--jv-cyan-400);
   --chart-volume-down: var(--jv-orange-400);
   --chart-volume-ma: var(--jv-slate-100);
-  --chart-level-monthly: var(--jv-violet-400);
-  --chart-level-weekly: var(--jv-amber-400);
-  --chart-level-daily: var(--jv-cyan-400);
-  --chart-level-hourly: var(--jv-blue-400);
-  --chart-level-intraday: var(--jv-slate-100);
+  /* Fixed timeframe palette: a level's colour identifies its source timeframe,
+   * irrespective of whether it is support or resistance. */
+  --chart-level-monthly: #a13b52;
+  --chart-level-weekly: var(--jv-blue-400);
+  --chart-level-daily: var(--jv-orange-400);
+  --chart-level-hourly: var(--jv-emerald-400);
+  --chart-level-intraday: var(--jv-violet-400);
   --chart-projection: var(--jv-magenta-400);
   --opacity-disabled: 0.48;
   --badge-tint-pct-up: 18%;
@@ -201,11 +203,11 @@
   --chart-volume-up: #0284c7;
   --chart-volume-down: #c2410c;
   --chart-volume-ma: #334155;
-  --chart-level-monthly: #7c3aed;
-  --chart-level-weekly: #b45309;
-  --chart-level-daily: #0891b2;
-  --chart-level-hourly: #2563eb;
-  --chart-level-intraday: #475569;
+  --chart-level-monthly: #8b1e3f;
+  --chart-level-weekly: #2563eb;
+  --chart-level-daily: #c2410c;
+  --chart-level-hourly: #047857;
+  --chart-level-intraday: #6d28d9;
   --chart-projection: #be185d;
   --badge-tint-pct-up: 6%;
   --badge-tint-pct-dim: 3%;

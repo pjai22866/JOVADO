@@ -240,16 +240,20 @@ export function IndexConstituentsTable({
   indexName,
   onRowClick,
   selectedSymbol,
+  prefetchedData,
 }: {
   indexName: string;
   onRowClick?: (symbol: string, rsi: number | null) => void;
   selectedSymbol?: string | null;
+  /** Sector drill-down already loads this same snapshot for its evidence groups. */
+  prefetchedData?: IndexConstituentsResponse;
 }) {
   const [data, setData] = useState<IndexConstituentsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filters, setFilters] = useState<ConstituentFilterState>(DEFAULT_FILTER_STATE);
 
   useEffect(() => {
+    if (prefetchedData) return;
     let cancelled = false;
     getIndexConstituents(indexName)
       .then((res) => {
@@ -261,16 +265,18 @@ export function IndexConstituentsTable({
     return () => {
       cancelled = true;
     };
-  }, [indexName]);
+  }, [indexName, prefetchedData]);
+
+  const resolvedData = prefetchedData ?? data;
 
   const availableSectors = useMemo(() => {
-    if (!data) return [];
+    if (!resolvedData) return [];
     const set = new Set<string>();
-    for (const r of data.stocks) if (r.sector) set.add(r.sector);
+    for (const r of resolvedData.stocks) if (r.sector) set.add(r.sector);
     return Array.from(set).sort();
-  }, [data]);
+  }, [resolvedData]);
 
-  const filtered = useMemo(() => (data ? applyConstituentFilters(data.stocks, filters) : []), [data, filters]);
+  const filtered = useMemo(() => (resolvedData ? applyConstituentFilters(resolvedData.stocks, filters) : []), [resolvedData, filters]);
 
   // Cast (not annotate) at the call site: each columnHelper.accessor()
   // return type is individually typed by its own accessor value (string
@@ -297,7 +303,7 @@ export function IndexConstituentsTable({
     );
   }
 
-  if (!data) {
+  if (!resolvedData) {
     return <div className="animate-pulse rounded-2xl" style={{ height: 240, backgroundColor: "var(--surface)" }} />;
   }
 
@@ -307,10 +313,10 @@ export function IndexConstituentsTable({
     <GlassCard>
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
-          {data.index_name}
+          {resolvedData.index_name}
         </h3>
         <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
-          Showing {filtered.length} of {data.constituent_count} stocks
+          Showing {filtered.length} of {resolvedData.constituent_count} stocks
         </span>
       </div>
 

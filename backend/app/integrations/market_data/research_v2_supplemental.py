@@ -339,15 +339,11 @@ def _build_fno(
 
     daily = _daily_frame(snapshot)
     expected = daily.confirmed_candles[-1].trading_date if daily.confirmed_candles else snapshot.exchange_session_date
+    series_status = DataStatus.READY
+    series_reason = None
     if latest < expected:
-        return _empty_fno(
-            snapshot,
-            now,
-            eligibility=eligibility,
-            status=DataStatus.STALE,
-            reason=f"NSE F&O bhavcopy data through {latest.isoformat()}; latest confirmed cash session is {expected.isoformat()}",
-            flags=("nse_fo_bhavcopy_postgres_bridge", "source_rows_lack_original_retrieval_timestamp"),
-        ), latest
+        series_status = DataStatus.STALE
+        series_reason = f"NSE F&O bhavcopy data through {latest.isoformat()}; latest confirmed cash session is {expected.isoformat()}"
     if latest > expected:
         return _empty_fno(
             snapshot,
@@ -436,12 +432,13 @@ def _build_fno(
     return FnoRawSeries(
         underlying_instrument_id=snapshot.instrument.instrument_id,
         eligibility=eligibility,
-        status=DataStatus.READY,
+        status=series_status,
         provider=ProviderKind.NSE,
         retrieved_at=now,
         futures=tuple(futures),
         options=tuple(options),
         quality_flags=tuple(flags),
+        reason=series_reason,
     ), latest
 
 

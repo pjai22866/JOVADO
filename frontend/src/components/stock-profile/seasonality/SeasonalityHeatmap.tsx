@@ -88,10 +88,17 @@ export function SeasonalityHeatmap({ months, currentMonth }: { months: Seasonali
               </span>
             )}
           </span>
-          <Badge tone={activeTone}>
-            {active.avg_return >= 0 ? "+" : ""}
-            {active.avg_return.toFixed(1)}%
-          </Badge>
+          <div className="flex items-center gap-2">
+            {active.sample_tier && (
+              <Badge tone={active.sample_tier === "ESTABLISHED" ? "up" : active.sample_tier === "PROVISIONAL" ? "warning" : "dim"}>
+                {active.sample_tier}
+              </Badge>
+            )}
+            <Badge tone={activeTone}>
+              {active.avg_return >= 0 ? "+" : ""}
+              {active.avg_return.toFixed(1)}%
+            </Badge>
+          </div>
         </div>
         <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
           <div>
@@ -108,7 +115,7 @@ export function SeasonalityHeatmap({ months, currentMonth }: { months: Seasonali
             </div>
           </div>
           <div>
-            <div style={{ color: "var(--text-secondary)" }}>Years of data</div>
+            <div style={{ color: "var(--text-secondary)" }}>Completed samples</div>
             <div className="font-medium tabular-nums" style={{ color: "var(--text-primary)" }}>
               {active.years}
             </div>

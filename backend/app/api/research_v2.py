@@ -15,6 +15,10 @@ from app.domains.research_v2.candle_formations import (
     CandleFormationReport,
     analyze_candle_formations,
 )
+from app.domains.research_v2.chart_patterns import (
+    ChartPatternReport,
+    analyze_chart_patterns,
+)
 from app.domains.research_v2.candle_confirmation import (
     CandleConfirmationReport,
     analyze_candle_confirmation,
@@ -149,6 +153,16 @@ def analyze_canonical_candle_formations(
     """Detect raw confirmed-candle formations without issuing a trade signal."""
 
     return analyze_candle_formations(snapshot)
+
+
+@router.post("/chart-patterns", response_model=ChartPatternReport)
+def analyze_canonical_chart_patterns(
+    snapshot: CanonicalMarketSnapshot,
+) -> ChartPatternReport:
+    """Detect confirmed, structure-backed classical patterns without issuing a trade."""
+
+    structure = analyze_market_structure(snapshot)
+    return analyze_chart_patterns(snapshot, structure)
 
 
 @router.post("/candle-confirmation", response_model=CandleConfirmationReport)

@@ -101,8 +101,8 @@ export function CandleSnapshotSection({
         Delivery Spike — Candle Snapshots
       </h3>
       <p className="mb-4 text-xs" style={{ color: "var(--text-secondary)" }}>
-        Unusual single-day and multi-day delivery activity in the last 60 days, paired with the most visually similar past
-        occurrence for this stock and what happened afterward.
+        Unusual single-day and multi-day delivery activity in the last 60 sessions, matched on candle shape, level proximity,
+        delivery percentile and volume participation. Historical outcomes are context, not forecasts.
       </p>
 
       {error && (

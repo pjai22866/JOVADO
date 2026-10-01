@@ -1,10 +1,10 @@
-import type { ChartBar, ChartTimeframe, StockProfileOverview } from "@/types/stock-profile";
+import type { ChartBar, ChartTimeframe, DailyCandleContextInfo, StockProfileOverview } from "@/types/stock-profile";
 import type { NumericValue, ResearchTimeframe, SymbolResearchResponse } from "@/types/research-v2";
 
 export type ResearchPageOverview = Pick<
   StockProfileOverview,
   "symbol" | "name" | "price" | "sector" | "fundamentals" | "has_intraday" | "delivery" | "seasonality" | "oi_summary"
->;
+> & { daily_candle_context: DailyCandleContextInfo | null };
 
 export type CanonicalChartSeries = Partial<Record<ChartTimeframe, ChartBar[]>>;
 
@@ -146,6 +146,8 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
   const seasonality = response.report.reports.seasonality;
   const fno = response.report.reports.fno_context;
   const fnoSource = response.supplemental.sources.find((source) => source.name === "FNO");
+  const contextVerdicts = response.report.reports.context_verdicts;
+  const dailyFormation = response.report.reports.candle_formations.timeframes.find((frame) => frame.timeframe === "D");
   const expiryOpenInterest = fno?.status === "READY"
     ? fno.futures.expiries.reduce((sum, expiry) => sum + expiry.open_interest, 0)
     : null;
@@ -191,6 +193,7 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
         delivery_trend: "UNAVAILABLE",
         factors: [],
       },
+      verdict: contextVerdicts.delivery,
     },
     seasonality: (seasonality?.profiles ?? []).flatMap((profile) => {
       if (
@@ -205,6 +208,8 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
         win_rate: numeric(profile.positive_frequency_pct),
         years: profile.sample_size,
         month_name: profile.month_name,
+        status: profile.status,
+        sample_tier: profile.sample_tier,
       }];
     }),
     oi_summary: {
@@ -214,6 +219,27 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
       reason: fno?.reason ?? fno?.futures.reason ?? "F&O context was not provided",
       as_of: fno?.futures.confirmed_date ?? fnoSource?.data_through ?? undefined,
       latest_oi: expiryOpenInterest ?? undefined,
+      verdict: contextVerdicts.fno,
     },
+    daily_candle_context: dailyFormation
+      ? {
+          status: dailyFormation.status,
+          confirmed_through: dailyFormation.confirmed_through,
+          anatomy: dailyFormation.latest_anatomy
+            ? {
+                direction: dailyFormation.latest_anatomy.direction,
+                body_class: dailyFormation.latest_anatomy.body_class,
+                body_ratio: numeric(dailyFormation.latest_anatomy.body_ratio),
+                upper_wick_ratio: numeric(dailyFormation.latest_anatomy.upper_wick_ratio),
+                lower_wick_ratio: numeric(dailyFormation.latest_anatomy.lower_wick_ratio),
+                close_location_ratio: numeric(dailyFormation.latest_anatomy.close_location_ratio),
+                range_atr: optionalNumeric(dailyFormation.latest_anatomy.range_atr),
+              }
+            : null,
+          primary_pattern: dailyFormation.primary_pattern,
+          developing_patterns: dailyFormation.developing_patterns,
+          reason: dailyFormation.reason,
+        }
+      : null,
   };
 }

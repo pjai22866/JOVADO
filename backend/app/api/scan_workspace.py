@@ -1,0 +1,412 @@
+"""Local-first API for scanner source records and personal trading lists.
+
+This router intentionally does not scrape Chartink. A Chartink scan is
+imported as a user-controlled snapshot and remains auditable. Formula scans
+are persisted with the same shape, so every one of the user's 33 scanners can
+be inspected separately before their deduplicated Combined Radar is used.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from hashlib import sha256
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from app.db.base import get_db
+from app.db.models.scanner_workspace import (
+    ManualWatchlistFlag,
+    ManualWatchlistItem,
+    PersonalFilter,
+    ScannerMembership,
+    ScannerRun,
+    StrategyMembership,
+    StrategyMembershipEvent,
+)
+from app.db.models.prices import Price
+from app.domains.research_v2.scanner_catalog import SCANNER_CATALOG, SCANNER_CATALOG_BY_ID
+from app.services.scanner_formula_runner import run_user_formula_scanners
+
+
+router = APIRouter(prefix="/api/scan-workspace", tags=["scan-workspace"])
+
+
+STRATEGY_SPECS = (
+    {
+        "key": "intraday",
+        "label": "Intraday",
+        "description": "1H context with a 15m trigger; invalidation is only a completed 15m close.",
+        "invalidation_timeframe": "15m close",
+    },
+    {
+        "key": "short_term",
+        "label": "Short-term",
+        "description": "Daily structure and pullback continuation; invalidation is a completed Daily close.",
+        "invalidation_timeframe": "Daily close",
+    },
+    {
+        "key": "swing",
+        "label": "Swing",
+        "description": "Weekly context plus Daily confirmation; invalidation is a completed Daily close.",
+        "invalidation_timeframe": "Daily close",
+    },
+    {
+        "key": "positional",
+        "label": "Positional",
+        "description": "Monthly/Weekly structure; invalidation is a completed Weekly close. Daily weakness is only a warning.",
+        "invalidation_timeframe": "Weekly close",
+    },
+    {
+        "key": "re_entry_watch",
+        "label": "Re-entry Watch",
+        "description": "Previously invalidated or extended symbols waiting for a new valid structure.",
+        "invalidation_timeframe": "Depends on the originating strategy",
+    },
+)
+
+MANUAL_FLAGS = (
+    {"key": "priority", "label": "Priority", "color": "#fbbf24"},
+    {"key": "review_today", "label": "Review today", "color": "#38bdf8"},
+    {"key": "buy_zone_watch", "label": "Buy zone watch", "color": "#34d399"},
+    {"key": "avoid", "label": "Avoid", "color": "#fb7185"},
+    {"key": "research_more", "label": "Research more", "color": "#a78bfa"},
+    {"key": "event_watch", "label": "Event watch", "color": "#fb923c"},
+)
+
+PERSONAL_FILTER_OPTIONS = {
+    "universe": ["scanner_universe", "all_tracked_stocks"],
+    "timeframes": ["1M", "1W", "1D", "1H", "15m"],
+    "rsi": ["near_40", "near_60", "crossed_up_40", "crossed_down_60", "range_compression", "range_breakout"],
+    "delivery_windows": ["5d", "10d", "15d", "20d"],
+    "delivery_trend": ["rising", "stable", "falling", "mixed"],
+    "structure": ["stage_1", "stage_2", "stage_3", "stage_4", "accumulation", "markup", "distribution", "markdown"],
+    "context": ["monthly_support", "weekly_support", "daily_support", "hourly_support", "monthly_resistance", "weekly_resistance", "daily_resistance", "hourly_resistance", "obv_rising", "volume_expansion", "seasonality_positive", "fno_positive"],
+}
+
+
+class SourceSnapshotRequest(BaseModel):
+    scanner_id: str
+    as_of_date: date
+    symbols: list[str] = Field(default_factory=list)
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class StrategyMembershipRequest(BaseModel):
+    symbol: str
+    strategy_key: str
+    status: str = "WATCH"
+    invalidation_level: float | None = None
+    evidence: dict[str, object] = Field(default_factory=dict)
+    reason: str = "Strategy evaluation updated"
+
+
+class PersonalFilterRequest(BaseModel):
+    name: str
+    universe: str = "scanner_universe"
+    conditions: dict[str, object] = Field(default_factory=dict)
+
+
+class WatchlistItemRequest(BaseModel):
+    symbol: str
+    notes: str | None = None
+    flags: list[str] = Field(default_factory=list)
+
+
+def _catalog_item(scanner_id: str):
+    item = SCANNER_CATALOG_BY_ID.get(scanner_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Unknown scanner id")
+    return item
+
+
+def _normalise_symbols(symbols: list[str]) -> list[str]:
+    return sorted({symbol.strip().upper() for symbol in symbols if symbol and symbol.strip()})
+
+
+def _latest_runs(db: Session) -> dict[str, ScannerRun]:
+    latest: dict[str, ScannerRun] = {}
+    rows = db.scalars(select(ScannerRun).order_by(desc(ScannerRun.imported_at))).all()
+    for row in rows:
+        latest.setdefault(row.scanner_id, row)
+    return latest
+
+
+def _strategy_response(row: StrategyMembership) -> dict[str, object]:
+    return {
+        "membership_id": row.membership_id,
+        "symbol": row.symbol,
+        "strategy_key": row.strategy_key,
+        "status": row.status,
+        "invalidation_timeframe": row.invalidation_timeframe,
+        "invalidation_level": float(row.invalidation_level) if row.invalidation_level is not None else None,
+        "evidence": row.evidence,
+        "entered_at": row.entered_at,
+        "updated_at": row.updated_at,
+    }
+
+
+def _quote_snapshots(db: Session, symbols: list[str], as_of_date: date) -> dict[str, dict[str, object]]:
+    """Return the run-date OHLCV and prior close without changing scan membership.
+
+    Scanner membership is immutable source data.  These values are only a
+    read-only display companion for the results table, tied to the same
+    completed daily candle used by the run wherever that candle exists.
+    """
+    if not symbols:
+        return {}
+
+    rows = db.scalars(
+        select(Price)
+        .where(Price.symbol.in_(symbols), Price.date <= as_of_date)
+        .order_by(Price.symbol, desc(Price.date))
+    ).all()
+    latest: dict[str, Price] = {}
+    previous: dict[str, Price] = {}
+    for row in rows:
+        if row.symbol not in latest:
+            latest[row.symbol] = row
+        elif row.symbol not in previous:
+            previous[row.symbol] = row
+
+    snapshots: dict[str, dict[str, object]] = {}
+    for symbol, row in latest.items():
+        prev_close = previous.get(symbol).close if symbol in previous else None
+        close = float(row.close) if row.close is not None else None
+        previous_close = float(prev_close) if prev_close is not None else None
+        snapshots[symbol] = {
+            "as_of_date": row.date,
+            "open": float(row.open) if row.open is not None else None,
+            "high": float(row.high) if row.high is not None else None,
+            "low": float(row.low) if row.low is not None else None,
+            "close": close,
+            "previous_close": previous_close,
+            "change_pct": round((close - previous_close) / previous_close * 100, 2) if close is not None and previous_close not in (None, 0) else None,
+            "volume": int(row.volume) if row.volume is not None else None,
+        }
+    return snapshots
+
+
+@router.get("/catalog")
+def scanner_catalog(db: Session = Depends(get_db)):
+    latest = _latest_runs(db)
+    return {
+        "total_scanners": len(SCANNER_CATALOG),
+        "source_scanners": sum(item.source_type == "chartink_snapshot" for item in SCANNER_CATALOG),
+        "formula_scanners": sum(item.source_type == "user_formula" for item in SCANNER_CATALOG),
+        "scanners": [
+            {
+                **item.to_dict(),
+                "latest_run": (
+                    {
+                        "as_of_date": latest[item.scanner_id].as_of_date,
+                        "status": latest[item.scanner_id].status,
+                        "source_count": latest[item.scanner_id].source_count,
+                        "imported_at": latest[item.scanner_id].imported_at,
+                    }
+                    if item.scanner_id in latest
+                    else None
+                ),
+            }
+            for item in SCANNER_CATALOG
+        ],
+    }
+
+
+@router.get("/scanners/{scanner_id}/results")
+def scanner_results(scanner_id: str, db: Session = Depends(get_db)):
+    item = _catalog_item(scanner_id)
+    run = _latest_runs(db).get(scanner_id)
+    if run is None:
+        return {"scanner": item.to_dict(), "run": None, "memberships": [], "message": "No saved output yet. Import the source snapshot or run this formula after its data requirements are available."}
+    memberships = db.scalars(
+        select(ScannerMembership).where(ScannerMembership.run_id == run.run_id).order_by(ScannerMembership.symbol)
+    ).all()
+    quotes = _quote_snapshots(db, [row.symbol for row in memberships], run.as_of_date)
+    return {
+        "scanner": item.to_dict(),
+        "run": {"run_id": run.run_id, "as_of_date": run.as_of_date, "status": run.status, "source_count": run.source_count, "imported_at": run.imported_at, "metadata": run.metadata_json},
+        "memberships": [
+            {"symbol": row.symbol, "status": row.result_status, "evidence": row.evidence, "quote": quotes.get(row.symbol)}
+            for row in memberships
+        ],
+    }
+
+
+@router.post("/source-snapshots", status_code=status.HTTP_201_CREATED)
+def import_source_snapshot(payload: SourceSnapshotRequest, db: Session = Depends(get_db)):
+    item = _catalog_item(payload.scanner_id)
+    symbols = _normalise_symbols(payload.symbols)
+    existing = db.scalar(
+        select(ScannerRun).where(
+            ScannerRun.scanner_id == item.scanner_id,
+            ScannerRun.as_of_date == payload.as_of_date,
+            ScannerRun.run_kind == item.source_type,
+        )
+    )
+    if existing:
+        raise HTTPException(status_code=409, detail="A source snapshot for this scanner and date is already saved. Keep it immutable; import a new date for a new scan.")
+    checksum = sha256("\n".join(symbols).encode()).hexdigest()
+    run = ScannerRun(
+        run_id=str(uuid4()),
+        scanner_id=item.scanner_id,
+        as_of_date=payload.as_of_date,
+        run_kind=item.source_type,
+        status="IMPORTED",
+        source_count=len(symbols),
+        checksum=checksum,
+        source_url=item.source_url,
+        metadata_json={**payload.metadata, "integrity": "source_membership_preserved"},
+    )
+    db.add(run)
+    for symbol in symbols:
+        db.add(ScannerMembership(
+            membership_id=str(uuid4()), run_id=run.run_id, scanner_id=item.scanner_id,
+            as_of_date=payload.as_of_date, symbol=symbol, result_status="MATCH", evidence={"source": item.source_type},
+        ))
+    db.commit()
+    return {"run_id": run.run_id, "scanner_id": item.scanner_id, "as_of_date": payload.as_of_date, "source_count": len(symbols), "checksum": checksum}
+
+
+@router.post("/formula-runs")
+def run_formula_scanners():
+    """Run every supplied formula against the latest completed canonical data."""
+    return run_user_formula_scanners()
+
+
+@router.get("/combined-radar")
+def combined_radar(db: Session = Depends(get_db)):
+    latest = _latest_runs(db)
+    run_ids = [run.run_id for run in latest.values()]
+    if not run_ids:
+        return {"symbols": [], "source_scanner_count": 0, "message": "No scanner outputs are saved yet."}
+    rows = db.scalars(select(ScannerMembership).where(ScannerMembership.run_id.in_(run_ids), ScannerMembership.result_status == "MATCH")).all()
+    by_symbol: dict[str, list[str]] = {}
+    for row in rows:
+        by_symbol.setdefault(row.symbol, []).append(row.scanner_id)
+    return {
+        "source_scanner_count": len(run_ids),
+        "symbols": [{"symbol": symbol, "source_scanners": sorted(source_ids), "source_count": len(source_ids)} for symbol, source_ids in sorted(by_symbol.items())],
+        "integrity": "Combined Radar is a deduplicated view; raw scanner membership remains unchanged.",
+    }
+
+
+@router.get("/strategies")
+def strategy_lists(db: Session = Depends(get_db)):
+    rows = db.scalars(select(StrategyMembership).order_by(StrategyMembership.strategy_key, StrategyMembership.symbol)).all()
+    grouped = {item["key"]: [] for item in STRATEGY_SPECS}
+    for row in rows:
+        grouped.setdefault(row.strategy_key, []).append(_strategy_response(row))
+    return {"strategies": [{**spec, "memberships": grouped.get(spec["key"], [])} for spec in STRATEGY_SPECS]}
+
+
+@router.post("/strategies/memberships")
+def upsert_strategy_membership(payload: StrategyMembershipRequest, db: Session = Depends(get_db)):
+    spec = next((item for item in STRATEGY_SPECS if item["key"] == payload.strategy_key), None)
+    if not spec:
+        raise HTTPException(status_code=422, detail="Unknown strategy key")
+    symbol = payload.symbol.strip().upper()
+    row = db.scalar(select(StrategyMembership).where(StrategyMembership.symbol == symbol, StrategyMembership.strategy_key == payload.strategy_key))
+    previous_status = row.status if row else None
+    now = datetime.now(timezone.utc)
+    if row is None:
+        row = StrategyMembership(
+            membership_id=str(uuid4()), symbol=symbol, strategy_key=payload.strategy_key, status=payload.status,
+            invalidation_timeframe=spec["invalidation_timeframe"], invalidation_level=payload.invalidation_level,
+            evidence=payload.evidence, entered_at=now, updated_at=now,
+        )
+        db.add(row)
+    else:
+        row.status = payload.status
+        row.invalidation_level = payload.invalidation_level
+        row.evidence = payload.evidence
+        row.updated_at = now
+    db.add(StrategyMembershipEvent(
+        event_id=str(uuid4()), membership_id=row.membership_id, symbol=symbol, strategy_key=payload.strategy_key,
+        previous_status=previous_status, current_status=payload.status, reason=payload.reason, payload=payload.evidence, occurred_at=now,
+    ))
+    db.commit()
+    db.refresh(row)
+    return _strategy_response(row)
+
+
+@router.get("/strategies/history")
+def strategy_history(db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(StrategyMembershipEvent).where(StrategyMembershipEvent.current_status.in_(["INVALIDATED", "RE_ENTRY_WATCH"])).order_by(desc(StrategyMembershipEvent.occurred_at))
+    ).all()
+    return {"events": [{"event_id": row.event_id, "symbol": row.symbol, "strategy_key": row.strategy_key, "previous_status": row.previous_status, "current_status": row.current_status, "reason": row.reason, "payload": row.payload, "occurred_at": row.occurred_at} for row in rows]}
+
+
+@router.get("/personal-filter/options")
+def personal_filter_options():
+    return {"options": PERSONAL_FILTER_OPTIONS, "default": {"universe": "scanner_universe", "conditions": {}}, "note": "No conditions are selected by default. A personal filter never changes source scanner or strategy-list membership."}
+
+
+@router.get("/personal-filters")
+def list_personal_filters(db: Session = Depends(get_db)):
+    rows = db.scalars(select(PersonalFilter).order_by(desc(PersonalFilter.updated_at))).all()
+    return {"filters": [{"filter_id": row.filter_id, "name": row.name, "universe": row.universe, "conditions": row.conditions, "created_at": row.created_at, "updated_at": row.updated_at} for row in rows]}
+
+
+@router.post("/personal-filters", status_code=status.HTTP_201_CREATED)
+def create_personal_filter(payload: PersonalFilterRequest, db: Session = Depends(get_db)):
+    if payload.universe not in PERSONAL_FILTER_OPTIONS["universe"]:
+        raise HTTPException(status_code=422, detail="Unknown personal-filter universe")
+    now = datetime.now(timezone.utc)
+    row = PersonalFilter(filter_id=str(uuid4()), name=payload.name.strip() or "Untitled filter", universe=payload.universe, conditions=payload.conditions, created_at=now, updated_at=now)
+    db.add(row)
+    db.commit()
+    return {"filter_id": row.filter_id, "name": row.name, "universe": row.universe, "conditions": row.conditions}
+
+
+@router.get("/watchlist")
+def get_watchlist(db: Session = Depends(get_db)):
+    rows = db.scalars(select(ManualWatchlistItem).order_by(ManualWatchlistItem.symbol)).all()
+    flags = db.scalars(select(ManualWatchlistFlag)).all()
+    by_symbol: dict[str, list[dict[str, str]]] = {}
+    for flag in flags:
+        by_symbol.setdefault(flag.symbol, []).append({"key": flag.flag_key, "label": flag.label, "color": flag.color})
+    return {"items": [{"symbol": row.symbol, "notes": row.notes, "flags": by_symbol.get(row.symbol, []), "created_at": row.created_at, "updated_at": row.updated_at} for row in rows], "available_flags": MANUAL_FLAGS}
+
+
+@router.post("/watchlist")
+def upsert_watchlist_item(payload: WatchlistItemRequest, db: Session = Depends(get_db)):
+    symbol = payload.symbol.strip().upper()
+    if not symbol:
+        raise HTTPException(status_code=422, detail="Symbol is required")
+    allowed = {item["key"]: item for item in MANUAL_FLAGS}
+    unknown = sorted(set(payload.flags) - set(allowed))
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown flag: {', '.join(unknown)}")
+    row = db.get(ManualWatchlistItem, symbol)
+    now = datetime.now(timezone.utc)
+    if row is None:
+        row = ManualWatchlistItem(symbol=symbol, notes=payload.notes, created_at=now, updated_at=now)
+        db.add(row)
+        # Flags reference the saved symbol through a foreign key.  Flush the
+        # parent row first so a first-time save with categories is valid.
+        db.flush()
+    else:
+        row.notes = payload.notes
+        row.updated_at = now
+    existing = {flag.flag_key: flag for flag in db.scalars(select(ManualWatchlistFlag).where(ManualWatchlistFlag.symbol == symbol)).all()}
+    for key, flag in existing.items():
+        if key not in payload.flags:
+            db.delete(flag)
+    for key in payload.flags:
+        if key not in existing:
+            spec = allowed[key]
+            db.add(ManualWatchlistFlag(flag_id=str(uuid4()), symbol=symbol, flag_key=key, label=spec["label"], color=spec["color"]))
+    db.commit()
+    return {"symbol": symbol, "notes": payload.notes, "flags": payload.flags}
+
+
+@router.delete("/watchlist/{symbol}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_watchlist_item(symbol: str, db: Session = Depends(get_db)):
+    row = db.get(ManualWatchlistItem, symbol.strip().upper())
+    if row:
+        db.delete(row)
+        db.commit()

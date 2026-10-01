@@ -19,6 +19,7 @@ import { DrawingToolbar } from "@/components/charts/DrawingToolbar";
 import { DrawingPersistenceStatus } from "@/components/charts/DrawingPersistenceStatus";
 import { useDrawingTools } from "@/components/charts/useDrawingTools";
 import type { QuicklookBar, QuicklookChartResponse, QuicklookTimeframe } from "@/types/all-index";
+import type { CanonicalChartOverlays } from "@/types/research-v2";
 import type { QuickLookKind } from "./useQuickLookHover";
 
 const REFRESH_INTERVAL_MS = 60_000;
@@ -43,6 +44,7 @@ function isIntraday(timeframe: QuicklookTimeframe): boolean {
 }
 
 type OverlayKey = "ema_9" | "ema_20" | "ema_50" | "ema_200" | "vwap" | "bb" | "volume";
+type LayerKey = "order_blocks" | "fair_value_gaps" | "liquidity";
 
 const OVERLAY_TOGGLES: { key: OverlayKey; label: string }[] = [
   { key: "ema_9", label: "EMA 9" },
@@ -52,6 +54,12 @@ const OVERLAY_TOGGLES: { key: OverlayKey; label: string }[] = [
   { key: "vwap", label: "VWAP" },
   { key: "bb", label: "Bollinger" },
   { key: "volume", label: "Volume" },
+];
+
+const LAYER_TOGGLES: { key: LayerKey; label: string }[] = [
+  { key: "order_blocks", label: "Order Blocks" },
+  { key: "fair_value_gaps", label: "FVGs" },
+  { key: "liquidity", label: "Liquidity sweeps" },
 ];
 
 function readThemeColors() {
@@ -64,6 +72,7 @@ function readThemeColors() {
     down: v("--down", "#F87171"),
     accentPeak: v("--accent-peak", "#5CFFDA"),
     accent: v("--accent", "#0F766E"),
+    warning: v("--warning-text", "#F7C948"),
     ema9: "color-mix(in srgb, var(--accent-peak) 50%, var(--text-secondary))",
     // Distinct from both support (up/green) and resistance (down/red) --
     // theme-aware near-white/near-black text-primary rather than a
@@ -98,6 +107,7 @@ export function QuickLookChart({
   statLabel,
   statValue,
   srLevels,
+  contextOverlays,
   initialData,
 }: {
   kind: QuickLookKind;
@@ -116,6 +126,9 @@ export function QuickLookChart({
   // `confluent` (cross-timeframe S/R confluence, 2026-08-22) renders that
   // one zone's line thicker -- thickness only, no separate badge/label.
   srLevels?: Partial<Record<QuicklookTimeframe, { support: { price: number; confluent: boolean }[]; resistance: { price: number; confluent: boolean }[] }>>;
+  // Optional canonical structural context. Only one latest zone/event per
+  // layer is projected by the caller; all layers remain off until enabled.
+  contextOverlays?: Partial<Record<QuicklookTimeframe, CanonicalChartOverlays>>;
   // Research v2 can seed the chart from the exact canonical OHLCV
   // snapshot used by its engines. Other callers omit this and retain the
   // existing endpoint-driven behavior.
@@ -128,6 +141,7 @@ export function QuickLookChart({
   const overlayRefs = useRef<Partial<Record<string, ISeriesApi<"Line">>>>({});
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const srLineRefs = useRef<{ support: IPriceLine[]; resistance: IPriceLine[] }>({ support: [], resistance: [] });
+  const contextLineRefs = useRef<IPriceLine[]>([]);
   const requestKeyRef = useRef("");
 
   const [timeframe, setTimeframe] = useState<QuicklookTimeframe>("1d");
@@ -135,7 +149,7 @@ export function QuickLookChart({
   const [latestBar, setLatestBar] = useState<QuicklookBar | null>(null);
   const [hoverLogical, setHoverLogical] = useState<number | null>(null);
   const [atLeftEdge, setAtLeftEdge] = useState(false);
-  const [overlays, setOverlays] = useState<Record<OverlayKey, boolean>>({
+  const [overlays, setOverlays] = useState<Record<OverlayKey | LayerKey, boolean>>({
     ema_9: false,
     ema_20: false,
     ema_50: false,
@@ -143,9 +157,14 @@ export function QuickLookChart({
     vwap: false,
     bb: false,
     volume: false,
+    order_blocks: false,
+    fair_value_gaps: false,
+    liquidity: false,
   });
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const indicatorsRef = useRef<HTMLDivElement>(null);
+  const [layersOpen, setLayersOpen] = useState(false);
+  const layersRef = useRef<HTMLDivElement>(null);
 
   // Mirrors of chartRef/candlesRef as state (not just refs) purely so
   // useDrawingTools' effect re-runs once they're actually created --
@@ -165,13 +184,14 @@ export function QuickLookChart({
   });
 
   useEffect(() => {
-    if (!indicatorsOpen) return;
+    if (!indicatorsOpen && !layersOpen) return;
     function handleClickOutside(e: MouseEvent) {
       if (indicatorsRef.current && !indicatorsRef.current.contains(e.target as Node)) setIndicatorsOpen(false);
+      if (layersRef.current && !layersRef.current.contains(e.target as Node)) setLayersOpen(false);
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [indicatorsOpen]);
+  }, [indicatorsOpen, layersOpen]);
 
   // Reset per-target state the instant kind/name changes, adjusted during
   // render rather than in a useEffect -- avoids a race where the fetch
@@ -348,6 +368,63 @@ export function QuickLookChart({
       })
     );
   }, [srLevels, timeframe, bars]);
+
+  // Structural context layers stay separate from S/R so the default chart is
+  // clean. Each zone uses two quiet boundaries plus one labelled midpoint;
+  // this preserves the range without flooding the price axis with labels.
+  useEffect(() => {
+    const series = candlesRef.current;
+    if (!series) return;
+    const colors = readThemeColors();
+    contextLineRefs.current.forEach((line) => series.removePriceLine(line));
+    contextLineRefs.current = [];
+    const active = contextOverlays?.[timeframe];
+    if (!active) return;
+
+    const drawZones = (zones: CanonicalChartOverlays[LayerKey], color: string) => {
+      zones.forEach((zone) => {
+        const lower = Number(zone.lower);
+        const upper = Number(zone.upper);
+        const center = Number(zone.center);
+        if (![lower, upper, center].every(Number.isFinite) || upper <= lower) return;
+        contextLineRefs.current.push(
+          series.createPriceLine({
+            price: lower,
+            color,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: false,
+            title: "",
+          }),
+          series.createPriceLine({
+            price: upper,
+            color,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: false,
+            title: "",
+          }),
+          series.createPriceLine({
+            price: center,
+            color,
+            lineWidth: 2,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: zone.label,
+          }),
+        );
+      });
+    };
+
+    if (overlays.order_blocks) drawZones(active.order_blocks, colors.accentPeak);
+    if (overlays.fair_value_gaps) drawZones(active.fair_value_gaps, colors.accent);
+    if (overlays.liquidity) drawZones(active.liquidity, colors.warning);
+
+    return () => {
+      contextLineRefs.current.forEach((line) => series.removePriceLine(line));
+      contextLineRefs.current = [];
+    };
+  }, [contextOverlays, timeframe, overlays.order_blocks, overlays.fair_value_gaps, overlays.liquidity]);
 
   // EMA/VWAP/Bollinger overlays -- stock-only (bars simply won't carry
   // these fields for an index response, so a toggled-on overlay with no
@@ -573,7 +650,8 @@ export function QuickLookChart({
       : new Date(displayBar.date).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })
     : null;
 
-  const activeOverlayCount = Object.values(overlays).filter(Boolean).length;
+  const activeOverlayCount = OVERLAY_TOGGLES.reduce((count, item) => count + (overlays[item.key] ? 1 : 0), 0);
+  const activeLayerCount = LAYER_TOGGLES.reduce((count, item) => count + (overlays[item.key] ? 1 : 0), 0);
 
   return (
     <div ref={wrapperRef} className="flex w-full flex-col gap-3">
@@ -624,6 +702,36 @@ export function QuickLookChart({
                       label={o.label}
                       checked={overlays[o.key]}
                       onChange={() => setOverlays((prev) => ({ ...prev, [o.key]: !prev[o.key] }))}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {kind === "stock" && contextOverlays?.[timeframe] && (
+            <div className="relative" ref={layersRef}>
+              <button
+                onClick={() => setLayersOpen((v) => !v)}
+                className="rounded-full px-3 py-1 text-xs"
+                style={toggleButtonStyle(layersOpen || activeLayerCount > 0)}
+              >
+                Layers ({activeLayerCount}) ▾
+              </button>
+              {layersOpen && (
+                <div
+                  className="absolute right-0 top-full z-20 mt-1 w-44 rounded-xl border p-2"
+                  style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
+                >
+                  <p className="px-2 pb-1 text-[10px] uppercase tracking-[0.12em]" style={{ color: "var(--text-secondary)" }}>
+                    Optional context
+                  </p>
+                  {LAYER_TOGGLES.map((layer) => (
+                    <IndicatorCheckbox
+                      key={layer.key}
+                      label={layer.label}
+                      checked={overlays[layer.key]}
+                      onChange={() => setOverlays((prev) => ({ ...prev, [layer.key]: !prev[layer.key] }))}
                     />
                   ))}
                 </div>

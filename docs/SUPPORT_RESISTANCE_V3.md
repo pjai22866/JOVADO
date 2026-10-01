@@ -1,6 +1,6 @@
 # JOVADO Support/Resistance Engine v3
 
-**Method ID:** `jovado-support-resistance-3.0.0`  
+**Method ID:** `jovado-support-resistance-3.2.0`
 **Status:** Approved clean-room contract  
 **Decision boundary:** Level evidence only; never an entry, stop, target, or order.
 
@@ -30,8 +30,8 @@ without an opaque score.
   to an observed reaction:
   <https://chartschool.stockcharts.com/table-of-contents/technical-indicators-and-overlays/technical-overlays/volume-by-price>
 
-ATR widths and reaction thresholds do not have one binding market standard. The values below are
-explicit versioned JOVADO hypotheses and must be walk-forward validated.
+The `0.35 ATR14` same-side clustering distance and reaction thresholds do not have one binding
+market standard. They are explicit versioned JOVADO hypotheses and must be walk-forward validated.
 
 ## Inputs and finality
 
@@ -56,11 +56,20 @@ round number is optional metadata only. Dynamic EMA/trendline evidence belongs t
 
 ## Zone construction
 
-- Each source starts with a half-band of `min(0.10 ATR14, 0.25% of price)`.
-- Same-timeframe sources may cluster only when the full first-to-last price span is no more than
-  `min(0.30 ATR14, 1.5% of price)`.
-- Complete-span clustering prevents adjacent-price chaining from joining unrelated levels.
-- Final width is capped at `min(0.60 ATR14, 1.5% of price)`.
+Each candidate starts from its own confirmed swing candle — not from a fixed percentage of price:
+
+- a **support** uses the swing-low wick through the lower edge of that candle body; and
+- a **resistance** uses the upper edge of that candle body through the swing-high wick.
+
+Candidates can cluster only with the **same swing side** (low with low, high with high) when their
+complete price span is within `0.35 ATR14`. The final zone is the actual union of those source
+candle reaction areas. There is no timeframe-based minimum width, price-percentage expansion or
+width cap. A narrow zone is therefore a genuinely narrow reaction candle; a broad zone comes from
+the real swing/reaction geometry.
+
+The latest completed period is never called a prior-period reference. Monthly, Weekly and Daily
+prior-period high/low sources use the preceding completed candle. This keeps a current candle from
+manufacturing a new structural level.
 - An External swing and its originating Internal swing are counted once, not twice.
 
 ## Multi-timeframe confluence
@@ -113,8 +122,12 @@ A Monthly zone is not permanently broken by a 15m close. Each zone uses its sour
 
 ## Selection without scoring
 
-The engine returns nearest support/resistance, structurally strongest support/resistance, nearest HTF
-major support/resistance and zones currently under test. Structural ordering is deterministic:
+The report-wide selection returns nearest support/resistance, structurally strongest support/resistance,
+nearest HTF major support/resistance and zones currently under test. In addition, **each timeframe**
+returns four explicit references: nearest support/resistance for execution proximity, and the next
+distinct major support/resistance for structure. The UI must show their live state (`testing`, `near`,
+`wick probe`, `pending close`, or distance away) rather than treating a nearby level as an error.
+Structural ordering is deterministic:
 
 1. `HTF_MAJOR`, then `TIMEFRAME_MAJOR`, then `TACTICAL`;
 2. more unique confluence timeframes;

@@ -15,7 +15,8 @@ function formatWeekEnd(dateStr: string): string {
 }
 
 function formatMonth(monthStr: string): string {
-  const d = new Date(`${monthStr}-01`);
+  const monthKey = monthStr.slice(0, 7);
+  const d = new Date(`${monthKey}-01T00:00:00`);
   return Number.isNaN(d.getTime()) ? monthStr : d.toLocaleDateString("en-IN", { month: "short", year: "2-digit" });
 }
 
@@ -117,7 +118,7 @@ export function DeliveryHistoryHeader({ history, trend }: { history: DeliveryPct
     <div>
       {current !== null && avg60 !== null && diff !== null ? (
         <p className="text-sm" style={{ color: "var(--text-primary)" }}>
-          Today&apos;s delivery is{" "}
+          Latest confirmed delivery is{" "}
           <span className="font-medium tabular-nums" style={{ color: "var(--accent-up-text)" }}>
             {current.toFixed(1)}%
           </span>

@@ -3,6 +3,7 @@ import { GlassCard } from "@/components/ui/GlassCard";
 import { Badge } from "@/components/ui/Badge";
 import { MarketStatus } from "./MarketStatus";
 import { StatStrip } from "./StatStrip";
+import { LiveQuoteBadge } from "./LiveQuoteBadge";
 import type { FundamentalsInfo, PriceInfo, SectorInfo } from "@/types/stock-profile";
 
 export function HeroCard({
@@ -30,6 +31,7 @@ export function HeroCard({
               {name ?? symbol}
             </h1>
             <Badge tone="dim">NSE</Badge>
+            <LiveQuoteBadge symbol={symbol} />
             <MarketStatus />
           </div>
           <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>

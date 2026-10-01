@@ -461,7 +461,7 @@ class UpstoxResearchSnapshotService:
             instrument_id=instrument_key,
             symbol=normalized_symbol,
             exchange="NSE",
-            instrument_type="equity",
+            instrument_type="index" if instrument_key.startswith("NSE_INDEX|") else "equity",
         )
         adapter = UpstoxChartIntelligenceAdapter(
             self._client,

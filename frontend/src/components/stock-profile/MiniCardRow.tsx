@@ -1,6 +1,7 @@
 import { GlassCard } from "@/components/ui/GlassCard";
 import { Badge } from "@/components/ui/Badge";
 import type { DeliveryInfo, OiSummary, SeasonalityMonth } from "@/types/stock-profile";
+import { ContextVerdictContent } from "./ContextVerdictCard";
 
 const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
@@ -21,12 +22,17 @@ function DeliveryCard({ delivery }: { delivery: DeliveryInfo }) {
     <GlassCard>
       <div className="flex items-center justify-between gap-2">
         <CardTitle>Delivery</CardTitle>
-        {!isReady && <Badge tone={delivery.status === "STALE" ? "warning" : "dim"}>{delivery.status}</Badge>}
+        {!delivery.verdict && !isReady && <Badge tone={delivery.status === "STALE" ? "warning" : "dim"}>{delivery.status}</Badge>}
       </div>
+      {delivery.verdict && (
+        <div className="mt-3">
+          <ContextVerdictContent verdict={delivery.verdict} compact />
+        </div>
+      )}
       <div className="mt-3 grid grid-cols-3 gap-2 text-center">
         <div>
           <div className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
-            Today
+            Latest
           </div>
           <div className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
             {delivery.today_pct !== null ? `${delivery.today_pct.toFixed(1)}%` : "—"}
@@ -79,13 +85,21 @@ function SeasonalityCard({ months }: { months: SeasonalityMonth[] }) {
   let best: SeasonalityMonth | null = null;
   let worst: SeasonalityMonth | null = null;
   for (const m of months) {
+    if (m.status && m.status !== "READY") continue;
     if (!best || m.avg_return > best.avg_return) best = m;
     if (!worst || m.avg_return < worst.avg_return) worst = m;
   }
 
   return (
     <GlassCard>
-      <CardTitle>Seasonality · {MONTH_NAMES[currentMonth - 1]}</CardTitle>
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle>Seasonality · {MONTH_NAMES[currentMonth - 1]}</CardTitle>
+        {data?.sample_tier && (
+          <Badge tone={data.sample_tier === "ESTABLISHED" ? "up" : data.sample_tier === "PROVISIONAL" ? "warning" : "dim"}>
+            {data.sample_tier}
+          </Badge>
+        )}
+      </div>
       {data ? (
         <>
           <div className="mt-3 flex items-baseline gap-2">
@@ -101,7 +115,7 @@ function SeasonalityCard({ months }: { months: SeasonalityMonth[] }) {
             </span>
           </div>
           <div className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>
-            {data.win_rate.toFixed(0)}% win rate · {data.years} years
+            {data.win_rate.toFixed(0)}% positive · {data.years} completed samples
           </div>
         </>
       ) : (
@@ -143,16 +157,27 @@ function FoOiCard({ oi }: { oi: OiSummary }) {
       <GlassCard>
         <div className="flex items-center justify-between gap-2">
           <CardTitle>F&amp;O · OI</CardTitle>
-          <Badge tone={oi.status === "STALE" ? "warning" : "dim"}>
-            {notEligible ? "NOT F&O" : oi.status ?? "UNAVAILABLE"}
-          </Badge>
+          {!oi.verdict && (
+            <Badge tone={oi.status === "STALE" ? "warning" : "dim"}>
+              {notEligible ? "NOT F&O" : oi.status ?? "UNAVAILABLE"}
+            </Badge>
+          )}
         </div>
-        <div className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>
-          {notEligible ? "Not in the current NSE F&O universe" : "No current F&O context"}
-        </div>
-        <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
-          {oi.reason ?? "F&O-eligible symbols only"}
-        </div>
+        {oi.verdict && (
+          <div className="mt-3">
+            <ContextVerdictContent verdict={oi.verdict} compact />
+          </div>
+        )}
+        {!oi.verdict && (
+          <>
+            <div className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>
+              {notEligible ? "Not in the current NSE F&O universe" : "No current F&O context"}
+            </div>
+            <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
+              {oi.reason ?? "F&O-eligible symbols only"}
+            </div>
+          </>
+        )}
         {oi.as_of && (
           <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
             data through {oi.as_of}
@@ -167,6 +192,11 @@ function FoOiCard({ oi }: { oi: OiSummary }) {
   return (
     <GlassCard>
       <CardTitle>F&amp;O · OI</CardTitle>
+      {oi.verdict && (
+        <div className="mt-3">
+          <ContextVerdictContent verdict={oi.verdict} compact />
+        </div>
+      )}
       <div className="mt-3 flex items-baseline gap-2">
         <span className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
           {oi.latest_oi?.toLocaleString("en-IN")}

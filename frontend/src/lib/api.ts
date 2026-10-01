@@ -44,7 +44,25 @@ import type { CssResponse } from "@/types/css";
 import type { IndStrongResponse } from "@/types/ind-strong";
 import type { SrSwaveResponse } from "@/types/sr-swave";
 import type { AllMatchesResponse } from "@/types/scan-hub-matches";
-import type { IndexConstituentsResponse, QuicklookChartResponse, QuicklookTimeframe } from "@/types/all-index";
+import type {
+  IndexConstituentsResponse,
+  AllIndexGfsRadarResponse,
+  IndexGfsCandidatesResponse,
+  IndexTrendPullbackResponse,
+  IndexRelativeStrengthResponse,
+  MarketRefreshStatus,
+  MarketReportResponse,
+  SectorStockActionDeskResponse,
+  IndexOfficialDealsResponse,
+  IndexMembershipAudit,
+  IndexMembershipSyncResult,
+  SectorMembershipAuditResponse,
+  IndexStockRelativeStrengthResponse,
+  QuicklookChartResponse,
+  QuicklookTimeframe,
+  SectorRotationRadarResponse,
+  SectorRelativeStrengthResponse,
+} from "@/types/all-index";
 import type { TrendAnalysisResponse } from "@/types/trend-analyzer";
 import type { ChartContext, ChartDrawing, DrawingData, DrawingToolType } from "@/types/chart-drawings";
 import type {
@@ -55,12 +73,15 @@ import type {
   ChartIntelligenceConfig,
   FrozenAnalysisInput,
 } from "@/types/chart-intelligence";
-import type { SymbolResearchResponse } from "@/types/research-v2";
+import type { SymbolMonitorResponse, SymbolResearchResponse } from "@/types/research-v2";
+import type { MarketMapMode, MarketMapResponse } from "@/types/market-maps";
 
-const PUBLIC_API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8020";
+// Client calls stay same-origin through the Next bridge. This prevents an
+// old browser tab from keeping a previous backend port after JOVADO restarts.
+// Server-side callers may still use the internal API address directly.
 const API_BASE_URL = typeof window === "undefined"
-  ? process.env.API_INTERNAL_BASE_URL ?? PUBLIC_API_BASE_URL
-  : PUBLIC_API_BASE_URL;
+  ? process.env.API_INTERNAL_BASE_URL ?? "http://localhost:8021"
+  : "/api/jovado";
 
 export class ApiError extends Error {
   status: number;
@@ -69,6 +90,26 @@ export class ApiError extends Error {
     this.status = status;
     this.name = "ApiError";
   }
+}
+
+function formatApiDetail(value: unknown, fallback: string): string {
+  if (typeof value === "string" && value.trim()) return value;
+  if (value && typeof value === "object") {
+    // FastAPI validation errors are arrays of objects; keep the useful message
+    // instead of letting React render the unhelpful "[object Object]" string.
+    if (Array.isArray(value)) {
+      const messages = value
+        .map((item) => (item && typeof item === "object" && "msg" in item ? String((item as { msg: unknown }).msg) : ""))
+        .filter(Boolean);
+      if (messages.length) return messages.join("; ");
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -80,9 +121,28 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     let detail = res.statusText;
     try {
       const body = await res.json();
-      detail = body.detail ?? detail;
+      detail = formatApiDetail(body.detail, detail);
     } catch {
       // response body wasn't JSON — keep statusText
+    }
+    throw new ApiError(res.status, detail);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json() as Promise<T>;
+}
+
+async function scannerWorkspaceFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api/scan-workspace-proxy${path}`, {
+    ...init,
+    headers: { Accept: "application/json", ...init?.headers },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = formatApiDetail(body.detail, detail);
+    } catch {
+      // Preserve the status text when the proxy response isn't JSON.
     }
     throw new ApiError(res.status, detail);
   }
@@ -205,6 +265,46 @@ export function getLiveChartCandle(
 
 export function getIndices(): Promise<{ indices: IndexValue[] }> {
   return apiFetch(`/api/research/indices`);
+}
+
+export function getSectorRotationRadar(): Promise<SectorRotationRadarResponse> {
+  return apiFetch(`/api/research/indices/sector-rotation`);
+}
+
+export function getSectorRelativeStrength(days: 5 | 10 | 20 | 60 | 120): Promise<SectorRelativeStrengthResponse> {
+  return apiFetch(`/api/research/indices/sector-relative-strength?days=${days}`);
+}
+
+export function getIndexRelativeStrength(days: 5 | 10 | 20 | 60 | 120): Promise<IndexRelativeStrengthResponse> {
+  return apiFetch(`/api/research/indices/index-relative-strength?days=${days}`);
+}
+
+export function getMarketRefreshStatus(): Promise<MarketRefreshStatus> {
+  return apiFetch("/api/research/indices/market-refresh-status");
+}
+
+export function getMarketReport(kind: "daily" | "weekly"): Promise<MarketReportResponse> {
+  return apiFetch(`/api/research/indices/market-reports/${kind}`);
+}
+
+export function getSectorStockActionDesk(days: 5 | 10 | 15 | 20): Promise<SectorStockActionDeskResponse> {
+  return apiFetch(`/api/research/indices/sector-stock-action-desk?days=${days}`);
+}
+
+export function getIndexStockRelativeStrength(indexName: string, days: 5 | 10 | 20 | 60 | 120): Promise<IndexStockRelativeStrengthResponse> {
+  return apiFetch(`/api/research/indices/${encodeURIComponent(indexName)}/stock-relative-strength?days=${days}`);
+}
+
+export function getIndexMembershipAudit(indexName: string): Promise<IndexMembershipAudit> {
+  return apiFetch(`/api/research/indices/${encodeURIComponent(indexName)}/official-membership`);
+}
+
+export function syncIndexOfficialMembership(indexName: string): Promise<IndexMembershipSyncResult> {
+  return apiFetch(`/api/research/indices/${encodeURIComponent(indexName)}/official-membership/sync`, { method: "POST" });
+}
+
+export function getAllSectorMembershipAudits(): Promise<SectorMembershipAuditResponse> {
+  return apiFetch("/api/research/indices/sector-official-membership-audit");
 }
 
 export interface UpstoxStatus {
@@ -391,6 +491,26 @@ export function getIndexConstituents(indexName: string): Promise<IndexConstituen
   return apiFetch(`/api/research/indices/${encodeURIComponent(indexName)}/constituents`);
 }
 
+export function getIndexGfsCandidates(indexName: string, signal?: AbortSignal): Promise<IndexGfsCandidatesResponse> {
+  return apiFetch(`/api/research/indices/${encodeURIComponent(indexName)}/gfs-candidates`, { signal });
+}
+
+export function getAllIndexGfsRadar(signal?: AbortSignal): Promise<AllIndexGfsRadarResponse> {
+  return apiFetch("/api/research/indices/gfs-radar", { signal });
+}
+
+export function getMarketMap(mode: MarketMapMode, days: 5 | 20 | 60 = 20, signal?: AbortSignal): Promise<MarketMapResponse> {
+  return apiFetch(`/api/research/indices/market-maps?mode=${mode}&days=${days}`, { signal, cache: "no-store" });
+}
+
+export function getIndexTrendPullback(indexName: string, symbol: string, signal?: AbortSignal): Promise<IndexTrendPullbackResponse> {
+  return apiFetch(`/api/research/indices/${encodeURIComponent(indexName)}/constituents/${encodeURIComponent(symbol)}/trend-pullback`, { signal });
+}
+
+export function getIndexOfficialDeals(indexName: string): Promise<IndexOfficialDealsResponse> {
+  return apiFetch(`/api/research/indices/${encodeURIComponent(indexName)}/official-deals`);
+}
+
 export function getIndexQuicklookChart(
   indexName: string,
   timeframe: QuicklookTimeframe = "1d",
@@ -421,7 +541,7 @@ export function getTrendAnalysis(symbol: string): Promise<TrendAnalysisResponse>
 
 export function getSymbolResearchReport(
   symbol: string,
-  options: { includeCharts?: boolean; signal?: AbortSignal } = {}
+  options: { includeCharts?: boolean; includeComparison?: boolean; signal?: AbortSignal } = {}
 ): Promise<SymbolResearchResponse> {
   return apiFetch("/api/v1/research-v2/symbol-report", {
     method: "POST",
@@ -431,6 +551,151 @@ export function getSymbolResearchReport(
     body: JSON.stringify({
       symbol: symbol.trim().toUpperCase(),
       include_charts: options.includeCharts ?? true,
+      include_comparison: options.includeComparison ?? false,
     }),
   });
+}
+
+export function getSymbolSetupMonitor(
+  symbol: string,
+  signal?: AbortSignal,
+): Promise<SymbolMonitorResponse> {
+  return apiFetch("/api/v1/research-v2/symbol-monitor", {
+    method: "POST",
+    cache: "no-store",
+    signal,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ symbol: symbol.trim().toUpperCase(), include_charts: false }),
+  });
+}
+
+export interface ScannerCatalogItem {
+  scanner_id: string;
+  label: string;
+  source_type: "chartink_snapshot" | "user_formula";
+  timeframe: string;
+  source_url: string | null;
+  purpose: string;
+  duplicate_of: string | null;
+  latest_run: { as_of_date: string; status: string; source_count: number; imported_at: string } | null;
+}
+
+export interface ScannerWorkspaceCatalog {
+  total_scanners: number;
+  source_scanners: number;
+  formula_scanners: number;
+  scanners: ScannerCatalogItem[];
+}
+
+export interface ScannerWorkspaceResult {
+  scanner: Omit<ScannerCatalogItem, "latest_run">;
+  run: { run_id: string; as_of_date: string; status: string; source_count: number; imported_at: string; metadata: Record<string, unknown> } | null;
+  memberships: {
+    symbol: string;
+    status: string;
+    evidence: Record<string, unknown>;
+    quote: {
+      as_of_date: string;
+      open: number | null;
+      high: number | null;
+      low: number | null;
+      close: number | null;
+      previous_close: number | null;
+      change_pct: number | null;
+      volume: number | null;
+    } | null;
+  }[];
+  message?: string;
+}
+
+export interface RadarSymbol {
+  symbol: string;
+  source_scanners: string[];
+  source_count: number;
+}
+
+export interface StrategyMembershipItem {
+  membership_id: string;
+  symbol: string;
+  strategy_key: string;
+  status: string;
+  invalidation_timeframe: string;
+  invalidation_level: number | null;
+  evidence: Record<string, unknown>;
+  entered_at: string;
+  updated_at: string;
+}
+
+export interface StrategyListItem {
+  key: string;
+  label: string;
+  description: string;
+  invalidation_timeframe: string;
+  memberships: StrategyMembershipItem[];
+}
+
+export interface WatchlistItem {
+  symbol: string;
+  notes: string | null;
+  flags: { key: string; label: string; color: string }[];
+}
+
+export function getScannerWorkspaceCatalog(): Promise<ScannerWorkspaceCatalog> {
+  return scannerWorkspaceFetch("/catalog");
+}
+
+export function getScannerWorkspaceResults(scannerId: string): Promise<ScannerWorkspaceResult> {
+  return scannerWorkspaceFetch(`/scanners/${encodeURIComponent(scannerId)}/results`);
+}
+
+export function importScannerSnapshot(scannerId: string, asOfDate: string, symbols: string[]): Promise<{ source_count: number }> {
+  return scannerWorkspaceFetch("/source-snapshots", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scanner_id: scannerId, as_of_date: asOfDate, symbols }),
+  });
+}
+
+export function runUserFormulaScanners(): Promise<{ status: string; as_of_date?: string; evaluated_symbols?: number }> {
+  return scannerWorkspaceFetch("/formula-runs", { method: "POST" });
+}
+
+export function getCombinedRadar(): Promise<{ symbols: RadarSymbol[]; source_scanner_count: number; message?: string; integrity: string }> {
+  return scannerWorkspaceFetch("/combined-radar");
+}
+
+export function getStrategyLists(): Promise<{ strategies: StrategyListItem[] }> {
+  return scannerWorkspaceFetch("/strategies");
+}
+
+export function getStrategyHistory(): Promise<{ events: { event_id: string; symbol: string; strategy_key: string; current_status: string; reason: string; occurred_at: string }[] }> {
+  return scannerWorkspaceFetch("/strategies/history");
+}
+
+export function getPersonalFilterOptions(): Promise<{ options: Record<string, string[]>; default: { universe: string; conditions: Record<string, unknown> }; note: string }> {
+  return scannerWorkspaceFetch("/personal-filter/options");
+}
+
+export function savePersonalFilter(name: string, universe: string, conditions: Record<string, unknown>): Promise<{ filter_id: string }> {
+  return scannerWorkspaceFetch("/personal-filters", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, universe, conditions }),
+  });
+}
+
+export function getManualWatchlist(): Promise<{ items: WatchlistItem[]; available_flags: { key: string; label: string; color: string }[] }> {
+  return scannerWorkspaceFetch("/watchlist");
+}
+
+export function saveManualWatchlistItem(symbol: string, notes: string | null, flags: string[]): Promise<{ symbol: string }> {
+  return scannerWorkspaceFetch("/watchlist", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ symbol, notes, flags }),
+  });
+}
+
+export function removeManualWatchlistItem(symbol: string): Promise<void> {
+  return scannerWorkspaceFetch(`/watchlist/${encodeURIComponent(symbol)}`, { method: "DELETE" });
 }

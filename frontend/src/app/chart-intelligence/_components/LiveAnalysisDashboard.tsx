@@ -17,6 +17,7 @@ import styles from "../chart-intelligence.module.css";
 import { LiveMarketPulse } from "./LiveMarketPulse";
 import { MarketPlaybookPanel } from "./MarketPlaybookPanel";
 import { PullbackStrategyPanel } from "./PullbackStrategyPanel";
+import { usePageVisibility } from "@/hooks/usePageVisibility";
 
 const AnalysisCandlestickChart = dynamic(
   () => import("./AnalysisCandlestickChart").then((module) => module.AnalysisCandlestickChart),
@@ -175,6 +176,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
   const [secondsToClose, setSecondsToClose] = useState<number | null>(null);
   const [state, setState] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState("");
+  const isPageVisible = usePageVisibility();
 
   const selected = report?.timeframes[selectedTimeframe];
   const lineageByTimeframe = useMemo(
@@ -196,13 +198,13 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
   }, [symbol]);
 
   useEffect(() => {
-    if (!symbol || autoLoadedSymbolRef.current === symbol) return;
+    if (!symbol || !isPageVisible || autoLoadedSymbolRef.current === symbol) return;
     autoLoadedSymbolRef.current = symbol;
     void runAnalysis();
-  }, [runAnalysis, symbol]);
+  }, [isPageVisible, runAnalysis, symbol]);
 
   useEffect(() => {
-    if (!symbol) return;
+    if (!symbol || !isPageVisible) return;
     let cancelled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const poll = async () => {
@@ -228,10 +230,10 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
       if (timeoutId) clearTimeout(timeoutId);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [symbol]);
+  }, [isPageVisible, symbol]);
 
   useEffect(() => {
-    if (!symbol) return;
+    if (!symbol || !isPageVisible) return;
     let cancelled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const timeframe = FOUNDATION_TIMEFRAME[selectedTimeframe];
@@ -270,9 +272,10 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
       if (timeoutId) clearTimeout(timeoutId);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [selectedTimeframe, symbol]);
+  }, [isPageVisible, selectedTimeframe, symbol]);
 
   useEffect(() => {
+    if (!isPageVisible) return;
     const updateCountdown = () => {
       const milliseconds = millisecondsToNextFifteenMinuteClose();
       setSecondsToClose(milliseconds == null ? null : Math.max(0, Math.ceil(milliseconds / 1_000)));
@@ -280,10 +283,10 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
     updateCountdown();
     const intervalId = window.setInterval(updateCountdown, 1_000);
     return () => window.clearInterval(intervalId);
-  }, []);
+  }, [isPageVisible]);
 
   useEffect(() => {
-    if (!symbol) return;
+    if (!symbol || !isPageVisible) return;
     let cancelled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const schedule = () => {
@@ -300,7 +303,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
       cancelled = true;
       if (timeoutId) clearTimeout(timeoutId);
     };
-  }, [runAnalysis, symbol]);
+  }, [isPageVisible, runAnalysis, symbol]);
 
   function showTimeframeChart(timeframe: LegacyTimeframe, scrollToChart = true) {
     setChartFocusTime(null);

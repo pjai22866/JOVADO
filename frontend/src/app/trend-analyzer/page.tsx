@@ -1,17 +1,24 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
 import { QuickLookChart } from "@/components/indices/QuickLookChart";
 import { TrendAnalyzerGrid } from "@/components/trend-analyzer/TrendAnalyzerGrid";
 import { TopDownSummaryBanner } from "@/components/trend-analyzer/TopDownSummaryBanner";
+import { DecisionRibbon } from "@/components/trend-analyzer/DecisionRibbon";
+import { HistoricalValidationCard } from "@/components/trend-analyzer/HistoricalValidationCard";
+import { MultiTimeframeContextMatrix } from "@/components/trend-analyzer/MultiTimeframeContextMatrix";
+import { TimeframeIntelligenceCards } from "@/components/trend-analyzer/TimeframeIntelligenceCards";
+import { UnifiedTechnicalChart } from "@/components/trend-analyzer/UnifiedTechnicalChart";
 import {
   CanonicalCoveragePanel,
   CanonicalLevelSummary,
+  CanonicalSetupPanel,
   CanonicalTechnicalGrid,
   CanonicalTopDownBanner,
-  canonicalChartData,
+  PossibleSetupGuidance,
   canonicalChartLevels,
 } from "@/components/trend-analyzer/CanonicalTechnicalWorkspace";
 import { GlassCard } from "@/components/ui/GlassCard";
@@ -20,6 +27,7 @@ import {
   getIndexOverview,
   getIndexTrendAnalysis,
   getStockProfileOverview,
+  getTrendAnalysis,
   getSymbolResearchReport,
   type IndexValue,
 } from "@/lib/api";
@@ -120,16 +128,28 @@ export default function TrendAnalyzerPage() {
     }
 
     Promise.allSettled([getSymbolResearchReport(picked), getStockProfileOverview(picked)])
-      .then(([researchResult, overviewResult]) => {
-        if (researchResult.status === "rejected") {
-          const cause = researchResult.reason;
-          setError(cause instanceof ApiError ? cause.message : "Couldn't load technical analysis.");
+      .then(async ([researchResult, overviewResult]) => {
+        if (overviewResult.status === "fulfilled") setOverview(overviewResult.value);
+        if (researchResult.status === "fulfilled") {
+          setCanonicalData(researchResult.value);
           setLoading(false);
           return;
         }
-        setCanonicalData(researchResult.value);
-        if (overviewResult.status === "fulfilled") setOverview(overviewResult.value);
-        setLoading(false);
+
+        // A scanner can legitimately match a stock from JOVADO's saved
+        // bhavcopy before the live instrument provider resolves that symbol.
+        // In that case, opening the setup must still be useful: show the
+        // established local analysis rather than a dead-end error page.
+        try {
+          const localTrend = await getTrendAnalysis(picked);
+          setLegacyData(localTrend);
+          setError(null);
+        } catch {
+          const cause = researchResult.reason;
+          setError(cause instanceof ApiError ? cause.message : "Couldn't load technical analysis.");
+        } finally {
+          setLoading(false);
+        }
       });
   }, [router]);
 
@@ -152,11 +172,18 @@ export default function TrendAnalyzerPage() {
         statLabel: "Confirmed",
         statValue: canonicalData.report.reports.support_resistance.spot_timeframe ?? "—",
       }
+    : market === "stock" && legacyData && symbol
+      ? {
+          name: symbol,
+          close: null,
+          chgPct: null,
+          statLabel: "Data",
+          statValue: "Saved candles",
+        }
     : null);
   const srLevels = market === "stock" && canonicalData
     ? canonicalChartLevels(canonicalData.report)
     : buildSrLevels(legacyData);
-  const chartData = useMemo(() => canonicalData ? canonicalChartData(canonicalData) : undefined, [canonicalData]);
 
   return (
     <div className="mx-auto max-w-[1800px] space-y-6 px-6 py-8">
@@ -184,13 +211,31 @@ export default function TrendAnalyzerPage() {
             </div>
           )}
         </div>
-        <SymbolSearch onSelect={handleSelect} scope="all" />
+        <div className="flex flex-wrap items-center gap-2">
+          {market === "stock" && header && (
+            <Link
+              href={`/research/stock-profile/${encodeURIComponent(header.name)}`}
+              className="inline-flex min-h-10 items-center rounded-full border px-3.5 py-2 text-xs font-semibold"
+              style={{ borderColor: "var(--border)", color: "var(--accent-up-text)" }}
+            >
+              Research workspace ↗
+            </Link>
+          )}
+          <SymbolSearch onSelect={handleSelect} scope="all" showLabel />
+        </div>
       </div>
 
       {!symbol && (
-        <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-          Search a stock to open its canonical M / W / D / 1H / 15m technical report, or search an index for the existing index view.
-        </p>
+        <GlassCard className="max-w-3xl p-5">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Start here</p>
+          <h2 className="mt-1 font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>Search a stock or index</h2>
+          <p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Choose a symbol above. JOVADO will then show the action, preferred timeframe, chart, buying or sell range, invalidation and confirmation levels first.</p>
+          <div className="mt-4 grid gap-3 text-xs sm:grid-cols-3">
+            <div><strong style={{ color: "var(--text-primary)" }}>1. Search</strong><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Type the symbol or company name.</p></div>
+            <div><strong style={{ color: "var(--text-primary)" }}>2. Select</strong><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Pick the matching stock or index.</p></div>
+            <div><strong style={{ color: "var(--text-primary)" }}>3. Decide</strong><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Read the setup map before opening evidence.</p></div>
+          </div>
+        </GlassCard>
       )}
 
       {loading && (
@@ -219,17 +264,43 @@ export default function TrendAnalyzerPage() {
       {market === "stock" && canonicalData && header && !loading && (
         <>
           <CanonicalTopDownBanner report={canonicalData.report} />
-          <GlassCard className="p-3">
-            <QuickLookChart kind="stock" name={header.name} statLabel={header.statLabel} statValue={header.statValue} srLevels={srLevels} initialData={chartData} />
-          </GlassCard>
-          <CanonicalLevelSummary report={canonicalData.report} />
+          <DecisionRibbon report={canonicalData.report} />
+          <TimeframeIntelligenceCards report={canonicalData.report} />
+          <UnifiedTechnicalChart key={symbol} response={canonicalData} />
           <CanonicalTechnicalGrid report={canonicalData.report} />
-          <CanonicalCoveragePanel report={canonicalData.report} />
+          <CanonicalLevelSummary report={canonicalData.report} />
+          <details className="rounded-2xl border px-5 py-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+            <summary className="cursor-pointer text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Timeframe evidence and confirmation gates</summary>
+            <div className="mt-4"><MultiTimeframeContextMatrix context={canonicalData.report.reports.multi_timeframe_context} /></div>
+          </details>
+          <details className="rounded-2xl border px-5 py-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+            <summary className="cursor-pointer text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Primary pullback setup · entry, stop-loss & target</summary>
+            <div className="mt-4"><CanonicalSetupPanel report={canonicalData.report} /></div>
+          </details>
+          <PossibleSetupGuidance report={canonicalData.report} />
+          <HistoricalValidationCard validations={canonicalData.historical_validation} />
+          <details className="rounded-2xl border px-5 py-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+            <summary className="cursor-pointer text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Data coverage & availability</summary>
+            <div className="mt-4"><CanonicalCoveragePanel report={canonicalData.report} /></div>
+          </details>
         </>
       )}
 
       {market === "index" && legacyData && header && !loading && (
         <>
+          <TopDownSummaryBanner summary={legacyData.top_down_summary} />
+          <GlassCard>
+            <QuickLookChart kind={market} name={header.name} statLabel={header.statLabel} statValue={header.statValue} srLevels={srLevels} />
+          </GlassCard>
+          <TrendAnalyzerGrid data={legacyData} />
+        </>
+      )}
+
+      {market === "stock" && legacyData && header && !loading && (
+        <>
+          <GlassCard className="!p-4">
+            <p className="text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Showing JOVADO&apos;s saved completed-candle analysis for this scanner symbol. The live provider did not resolve it on this request.</p>
+          </GlassCard>
           <TopDownSummaryBanner summary={legacyData.top_down_summary} />
           <GlassCard>
             <QuickLookChart kind={market} name={header.name} statLabel={header.statLabel} statValue={header.statValue} srLevels={srLevels} />

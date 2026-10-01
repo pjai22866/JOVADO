@@ -2,7 +2,7 @@
 
 Status: implemented as a clean-room calculation foundation on 2026-09-10.
 
-Version: `jovado-fno-context-1.0.0`.
+Version: `jovado-fno-context-1.1.0`.
 
 ## Purpose and boundary
 
