@@ -1,0 +1,19 @@
+#!/bin/zsh
+# Desktop entry point for JOVADO. It executes the maintained launcher in a
+# visible Terminal window, so a Finder double-click starts the actual service
+# rather than opening the command file as a document.
+set -eu
+
+launcher="/Users/jaimin/Documents/Codex/2026-09-04/jovado/JOVADO.command"
+
+if [[ ! -x "$launcher" ]]; then
+  /usr/bin/osascript -e 'display alert "JOVADO launcher is missing" message "The Desktop shortcut could not find the current JOVADO launcher." as critical'
+  exit 1
+fi
+
+/usr/bin/osascript <<'APPLESCRIPT'
+tell application "Terminal"
+  activate
+  do script "exec /bin/zsh '/Users/jaimin/Documents/Codex/2026-09-04/jovado/JOVADO.command'"
+end tell
+APPLESCRIPT

@@ -2,9 +2,33 @@
 set -euo pipefail
 
 project_dir="${0:A:h}"
-# Keep JOVADO's current local API separate from a stale legacy process that
-# may still own 8020 after an older launcher was used. The frontend receives
-# this value explicitly below, so no user-facing command or bookmark changes.
+launch_lock="/tmp/jovado-single-launch.lock"
+
+# A double-click can start two Terminal launches a moment apart. Those two
+# launchers then race to stop/start the same API and web ports, causing a
+# browser to intermittently reach a half-replaced service. Permit exactly one
+# startup sequence at a time; stale locks are recovered only after their PID
+# is confirmed gone.
+if ! mkdir "$launch_lock" 2>/dev/null; then
+  lock_pid=$(cat "$launch_lock/pid" 2>/dev/null || true)
+  if [[ -n "$lock_pid" ]] && kill -0 "$lock_pid" 2>/dev/null; then
+    echo "JOVADO is already starting. Please wait for that launch to finish before opening it again."
+    exit 0
+  fi
+  rm -f "$launch_lock/pid"
+  rmdir "$launch_lock" 2>/dev/null || true
+  if ! mkdir "$launch_lock" 2>/dev/null; then
+    echo "JOVADO startup is locked. Please wait a moment, then open JOVADO once."
+    exit 0
+  fi
+fi
+echo "$$" > "$launch_lock/pid"
+trap 'rm -f "$launch_lock/pid"; rmdir "$launch_lock" 2>/dev/null || true' EXIT
+
+# JOVADO has exactly one application API endpoint. The separately registered
+# Upstox OAuth callback remains on 8020, but the dashboard must never fall
+# back to a second API port: a browser connected to one port while a new API
+# starts on another is how old routes and intermittent server errors appeared.
 backend_port=8021
 # Upstox has the local OAuth callback registered on 8020.  Keep that tiny
 # callback listener alive separately while the full JOVADO API runs on 8021.
@@ -24,6 +48,7 @@ index_seed_source="/Users/jaimin/Downloads/JAIMIN PYTHON/scanner and delivery da
 # from an older JOVADO launcher.
 runtime_root="/tmp/jovado-runtime-20260924"
 runtime_backend="$runtime_root/backend"
+backend_source_stamp_file="$runtime_root/backend-source.sha256"
 runtime_scripts="$runtime_root/scripts"
 market_refresh_runner="$runtime_scripts/run_daily_market_refresh.sh"
 market_refresh_check="$runtime_scripts/maybe_run_market_refresh.py"
@@ -39,6 +64,11 @@ fno_candle_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.j
 dashboard_url="http://localhost:3010/indices"
 
 cd "$project_dir"
+
+# Finder/AppleScript launches receive a very small PATH (unlike Terminal),
+# so Docker's CLI may be installed but invisible to a double-clicked app.
+# Add only the standard local locations before verifying Docker.
+export PATH="/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:$PATH"
 
 # Retain a short, user-readable startup trace.  If a local dependency blocks a
 # launch, the exact step is available instead of leaving only a silent browser
@@ -185,6 +215,16 @@ prepare_port() {
 # never happened and a later launch could still serve routes from an old build.
 echo "Preparing JOVADO runtime..."
 mkdir -p "$runtime_backend"
+# A healthy API can still be serving code from the previous launch.  Compare
+# the source before copying it into the isolated runtime, then perform one
+# controlled replacement only when its backend code actually changed.  This
+# avoids both stale routes and the old every-double-click restart race.
+backend_source_stamp=$(find "$project_dir/backend/app" "$project_dir/backend/alembic" -type f -name '*.py' -exec shasum {} + | shasum | awk '{print $1}')
+previous_backend_source_stamp=$(cat "$backend_source_stamp_file" 2>/dev/null || true)
+backend_source_changed=0
+if [[ "$backend_source_stamp" != "$previous_backend_source_stamp" ]]; then
+  backend_source_changed=1
+fi
 if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$project_dir/backend/" "$runtime_backend/"; then
   echo ""
   echo "macOS blocked Terminal from reading the JOVADO folder in Documents."
@@ -205,23 +245,17 @@ if [[ -f "$runtime_backend/.env" ]]; then chmod 600 "$runtime_backend/.env"; fi
 echo "Preparing database migrations..."
 (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_BACKEND_DIR="$runtime_backend" "$python_bin" -c 'import os; from alembic.config import Config; from alembic import command; backend_dir=os.environ["JOVADO_BACKEND_DIR"]; cfg=Config(os.path.join(backend_dir, "alembic.ini")); cfg.set_main_option("script_location", os.path.join(backend_dir, "alembic")); cfg.set_main_option("prepend_sys_path", backend_dir); command.upgrade(cfg, "head")')
 
-# Always replace the local API on launch.  This makes a normal double-click
-# recover from an interrupted previous restart instead of keeping a healthy
-# but outdated process and silently serving old routes.
-if ! prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" 1; then
-  # A previously interrupted macOS launch can occasionally leave an API that
-  # the new launcher is not allowed to terminate.  Keep the app usable by
-  # moving the new, current API to one private fallback port instead of
-  # silently serving the old API and its missing routes.
-  backend_port=8022
-  echo "The previous API still owns 8021; using the current JOVADO API on $backend_port for this launch."
-  if ! prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" 1; then
-    echo "JOVADO could not prepare its API. Close the older JOVADO window, then launch JOVADO once more."
-    exit 1
-  fi
+# A normal Desktop double-click keeps a healthy unchanged API running.  A
+# source update replaces it once, only after the updated runtime and database
+# migrations are prepared above.
+start_api=0
+if prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" "$backend_source_changed"; then
+  start_api=1
 fi
-echo "Starting JOVADO API..."
-(cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
+if (( start_api )); then
+  echo "Starting JOVADO API..."
+  (cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
+fi
 
 # Do not run app.main on 8020: it would start a second setup-monitor worker.
 # This listener only accepts the broker's OAuth return, then saves the token
@@ -256,6 +290,7 @@ if (( api_ready == 0 )); then
   echo "API did not start. Check $backend_log"
   exit 1
 fi
+print -r -- "$backend_source_stamp" > "$backend_source_stamp_file"
 
 echo -n "Waiting for Upstox callback"
 callback_ready=0
@@ -413,17 +448,23 @@ if [[ -f "$market_refresh_check" ]]; then
   fi
 fi
 
-# Always replace the web process too. A Next development process keeps its
-# original API address; reusing it would make the new UI call a stale API.
-if ! prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" 1; then
-  echo "JOVADO could not start the web process on port $frontend_port."
-  exit 1
+# Use the already healthy web process for repeated double-clicks as well.
+# This prevents an open browser from calling a server while it is being
+# needlessly replaced.  The web process is started only after a reboot or a
+# genuinely stopped service.
+if curl -sf -o /dev/null --max-time 2 "http://localhost:$frontend_port"; then
+  echo "JOVADO web already running and healthy on port $frontend_port."
+else
+  if ! prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" 0; then
+    echo "JOVADO could not start the web process on port $frontend_port."
+    exit 1
+  fi
+  echo "Starting JOVADO web..."
+  (cd "$project_dir/frontend" && env \
+    NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
+    API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
+    nohup npm run dev -- --webpack --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 &)
 fi
-echo "Starting JOVADO web..."
-(cd "$project_dir/frontend" && env \
-  NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
-  API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
-  nohup npm run dev -- --webpack --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 &)
 
 echo -n "Waiting for web"
 web_ready=0
