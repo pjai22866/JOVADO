@@ -4,6 +4,7 @@ import "./globals.css";
 import { TopNav } from "@/components/layout/TopNav";
 import { TickerStrip } from "@/components/layout/TickerStrip";
 import { NavigationProgress } from "@/components/layout/NavigationProgress";
+import { BackToTopButton } from "@/components/layout/BackToTopButton";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 
 export const metadata: Metadata = {
@@ -28,6 +29,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <main id="main-content" className="flex-1" tabIndex={-1}>
           {children}
         </main>
+        <BackToTopButton />
       </body>
     </html>
   );
