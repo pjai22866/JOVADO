@@ -83,6 +83,40 @@ function cyclesByMonth(cycles: GcdCycleCandidate[]) {
   }));
 }
 
+function CycleQualityCheck({ cycle, cycles, annualResults }: { cycle: GcdCycleCandidate; cycles: GcdCycleCandidate[]; annualResults: GcdAnnualResult[] }) {
+  const ranked = priorityCycles(cycles);
+  const rank = ranked.findIndex((item) => item.cycle_id === cycle.cycle_id) + 1;
+  const stressCount = cycle.recovered_years + cycle.failed_years;
+  const stressRate = cycle.sample_years > 0 ? (stressCount / cycle.sample_years) * 100 : null;
+  const adverseRows = annualResults.filter((item) => Number.isFinite(item.maximum_adverse_pct));
+  const averageAdverse = adverseRows.length
+    ? adverseRows.reduce((total, item) => total + Math.abs(item.maximum_adverse_pct), 0) / adverseRows.length
+    : null;
+  const quality = cycle.sample_years >= 5 && cycle.win_rate_pct >= 70 && cycle.median_return_pct > 0 && cycle.failed_years <= 1
+    ? { label: "Proven historical evidence", tone: "up" as const, note: "Enough repeated years and a positive directed median move. Still review current context before acting." }
+    : cycle.sample_years >= 4 && cycle.win_rate_pct >= 60 && cycle.median_return_pct > 0
+      ? { label: "Review with caution", tone: "warning" as const, note: "The historical pattern is usable, but stress or lower consistency needs closer current-chart confirmation." }
+      : { label: "Low reliability / avoid as a standalone cycle", tone: "down" as const, note: "Do not treat this date-window as sufficient evidence on its own. Keep it only as context." };
+  const color = quality.tone === "up" ? "var(--accent-up-text)" : quality.tone === "down" ? "var(--down-text)" : "var(--warning-text)";
+
+  return <article className="rounded-2xl border p-4 sm:p-5" aria-labelledby="gcd-quality-check" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <p className="text-xs font-bold tracking-[.16em]" style={{ color: "var(--accent-up-text)" }}>CYCLE QUALITY CHECK</p>
+        <h3 id="gcd-quality-check" className="mt-1 text-lg font-bold" style={{ color }}>#{rank || "—"} of {ranked.length} · {quality.label}</h3>
+      </div>
+      <span className="rounded-full border px-3 py-1 text-xs font-bold" style={{ borderColor: "var(--border)", color, backgroundColor: "var(--surface-raised)" }}>{cycle.score.toFixed(1)} historical score</span>
+    </div>
+    <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <EvidenceLine label="Evidence" value={`${cycle.sample_years} years · ${cycle.win_rate_pct.toFixed(0)}% win`} tone={cycle.win_rate_pct >= 70 ? "up" : cycle.win_rate_pct >= 60 ? "warning" : "down"} />
+      <EvidenceLine label="Directed median / average" value={`${pct(cycle.median_return_pct)} / ${pct(cycle.average_return_pct)}`} tone={cycle.median_return_pct > 0 ? "up" : "down"} />
+      <EvidenceLine label="Recovered / failed years" value={`${cycle.recovered_years} / ${cycle.failed_years}`} tone={cycle.failed_years === 0 ? "up" : cycle.failed_years <= 1 ? "warning" : "down"} />
+      <EvidenceLine label="Average adverse move" value={averageAdverse === null ? "Unavailable" : `−${averageAdverse.toFixed(2)}% · ${stressRate?.toFixed(0) ?? "—"}% stressed`} tone={stressRate !== null && stressRate > 50 ? "warning" : undefined} />
+    </div>
+    <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{quality.note} This quality label is transparent and does not change the existing GCD score, cycle order, or create an automatic trade call.</p>
+  </article>;
+}
+
 type GcdChartTimeframe = "daily" | "weekly" | "hourly";
 type GcdChartRange = "cycle" | "context";
 
@@ -439,6 +473,8 @@ function GcdCycleExplorer({ requested }: { requested: { symbol: string; cycleId:
         <Metric label="Cycle + seasonality" value={seasonalityLabel(data.seasonality_confirmation.status)} tone={data.seasonality_confirmation.status === "ALIGNED" ? "up" : data.seasonality_confirmation.status === "CONFLICTING" ? "down" : "warning"} />
         <Metric label="Stress → recovered" value={`${data.selected_cycle.recovered_years} years`} tone="warning" />
       </div>
+
+      <CycleQualityCheck cycle={data.selected_cycle} cycles={data.cycles} annualResults={data.annual_results} />
 
       <DecisionDesk symbol={data.symbol} context={data.decision_context} />
 
