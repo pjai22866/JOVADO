@@ -150,6 +150,7 @@
   /* Compatibility aliases for inherited Quantora-derived components. */
   --bg: var(--color-canvas);
   --surface: var(--color-surface);
+  --surface-raised: var(--color-surface-raised);
   --text-primary: var(--color-text);
   --text-secondary: var(--color-text-subtle);
   --accent-dim: var(--color-brand-muted);

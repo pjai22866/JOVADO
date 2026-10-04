@@ -8,7 +8,7 @@ from sqlalchemy import text
 from app.api import chart_intelligence, research_v2, research_v2_live, scan_workspace
 from app.api.data import upstox_auth
 from app.api.footprint import footprint
-from app.api.research import all_index, big_movers, bullish_swing, chart_drawings, consolidation_21d, css, cup_pattern, daily_breakout, ema20_chartink, ind_strong, inside_bar, ipo, pattern_alerts, ppc, rvb_breakout, scan_hub_matches, sector_heatmap, seasonality, setup, shoot_demand, shortlist, sr_swave, staircase_alerts, stock_profile, symbols, tight_base_3w, tight_close_3w, twenty_ema, vcp_daily, vcp_weekly
+from app.api.research import all_index, big_movers, bullish_swing, chart_drawings, consolidation_21d, css, cup_pattern, daily_breakout, ema20_chartink, gcd, ind_strong, inside_bar, ipo, pattern_alerts, ppc, rvb_breakout, scan_hub_matches, sector_heatmap, seasonality, setup, shoot_demand, shortlist, sr_swave, staircase_alerts, stock_profile, symbols, tight_base_3w, tight_close_3w, twenty_ema, vcp_daily, vcp_weekly
 from app.db.base import engine
 
 @asynccontextmanager
@@ -50,6 +50,7 @@ app.include_router(stock_profile.router)
 app.include_router(all_index.router)
 app.include_router(sector_heatmap.router)
 app.include_router(seasonality.router)
+app.include_router(gcd.router)
 app.include_router(symbols.router)
 app.include_router(pattern_alerts.router)
 app.include_router(staircase_alerts.router)

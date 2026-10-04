@@ -10,6 +10,7 @@ from app.db.models.ema20_chartink_alert import Ema20ChartinkAlert
 from app.db.models.fo import FiiDii, FoCandle, FoOi
 from app.db.models.footprint_candle import FootprintCandle
 from app.db.models.footprint_level import FootprintLevel
+from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate, GcdCycleRadarRun
 from app.db.models.index_constituents import IndexConstituent, IndexMeta
 from app.db.models.index_value_history import IndexValueHistory
 from app.db.models.ind_strong_alert import IndStrongAlert
@@ -95,6 +96,8 @@ __all__ = [
     "UpstoxBackfillJob",
     "FootprintCandle",
     "FootprintLevel",
+    "GcdCycleRadarRun",
+    "GcdCycleRadarCandidate",
     "ChartDrawing",
     "SetupMonitorState",
     "SetupMonitorEvent",

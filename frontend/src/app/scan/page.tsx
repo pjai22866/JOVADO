@@ -6,6 +6,7 @@ import { ScanHubSection } from "@/components/scan/ScanHubSection";
 import { PatternAlertsSection } from "@/components/scan/PatternAlertsSection";
 import { AccumulationSignalsSection } from "@/components/scan/AccumulationSignalsSection";
 import { ScannerWorkspaceSection } from "@/components/scan/ScannerWorkspaceSection";
+import { GcdCycleSection } from "@/components/scan/GcdCycleSection";
 
 export default function ScanPage() {
   const [activeTab, setActiveTab] = useState<ScanTabLabel>("Scan Hub");
@@ -19,6 +20,7 @@ export default function ScanPage() {
       <ScanSubTabs activeTab={activeTab} onTabChange={setActiveTab} />
 
       {activeTab === "Scan Hub" && <ScanHubSection />}
+      {activeTab === "GCD Cycles" && <GcdCycleSection />}
       {activeTab === "Scanner Workspace" && <ScannerWorkspaceSection />}
       {activeTab === "Pattern Alerts" && <PatternAlertsSection />}
       {activeTab === "Accumulation Signals" && <AccumulationSignalsSection />}

@@ -65,6 +65,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.engines.data.jobs.compute_scan_hub_context import run_scan_hub_context_computation
+from app.engines.data.jobs.compute_gcd_cycle_radar import run_gcd_cycle_radar_computation
 from app.engines.data.jobs.recompute_verdicts import recompute_all_verdicts
 from app.engines.data.jobs.upstox_fno_candles import run_fno_candle_refresh
 from app.engines.research.all_index import run_symbol_heat_computation
@@ -295,6 +296,11 @@ def run_daily_pipeline() -> dict:
         ind_strong_summary = run_ind_strong_scan()
         sr_swave_summary = run_sr_swave_scan()
         scan_hub_context_summary = run_scan_hub_context_computation()
+        try:
+            gcd_cycle_radar_summary = run_gcd_cycle_radar_computation()
+        except Exception as gcd_radar_error:
+            logger.exception("daily pipeline: GCD Cycle Radar computation failed")
+            gcd_cycle_radar_summary = {"status": "FAILED", "reason": f"{type(gcd_radar_error).__name__}: {gcd_radar_error}"}
         formula_scanner_summary = run_user_formula_scanners()
 
         summary = {
@@ -328,6 +334,7 @@ def run_daily_pipeline() -> dict:
             "ind_strong": ind_strong_summary,
             "sr_swave": sr_swave_summary,
             "scan_hub_context": scan_hub_context_summary,
+            "gcd_cycle_radar": gcd_cycle_radar_summary,
             "user_formula_scanners": formula_scanner_summary,
         }
         if sync_ok and source_freshness["fresh"]:

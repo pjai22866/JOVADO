@@ -75,6 +75,7 @@ import type {
 } from "@/types/chart-intelligence";
 import type { SymbolMonitorResponse, SymbolResearchResponse } from "@/types/research-v2";
 import type { MarketMapMode, MarketMapResponse } from "@/types/market-maps";
+import type { GcdCycleRadar, GcdCycleReport } from "@/types/gcd";
 
 // Client calls stay same-origin through the Next bridge. This prevents an
 // old browser tab from keeping a previous backend port after JOVADO restarts.
@@ -346,6 +347,18 @@ export function getCandleSnapshots(symbol: string): Promise<CandleSnapshotsRespo
 
 export function getSeasonalityDetail(symbol: string): Promise<SeasonalityDetail> {
   return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/seasonality-detail`);
+}
+
+export function getGcdCycleReport(symbol: string, cycleId?: string, reviewYear?: number): Promise<GcdCycleReport> {
+  const params = new URLSearchParams();
+  if (cycleId) params.set("cycle_id", cycleId);
+  if (reviewYear) params.set("review_year", String(reviewYear));
+  const query = params.toString();
+  return apiFetch(`/api/research/gcd/${encodeURIComponent(symbol.trim().toUpperCase())}${query ? `?${query}` : ""}`);
+}
+
+export function getGcdCycleRadar(horizonDays = 30, stage: "all" | "ready" | "watch" | "cycle" = "all"): Promise<GcdCycleRadar> {
+  return apiFetch(`/api/research/gcd/radar?horizon_days=${horizonDays}&stage=${stage}`);
 }
 
 export function getFoSnapshot(symbol: string): Promise<FoSnapshot> {
