@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getChartIntelligenceConfig, getUpstoxStatus, upstoxLoginUrl, type UpstoxStatus } from "@/lib/api";
 import { usePageVisibility } from "@/hooks/usePageVisibility";
 
-// Upstox tokens always expire at 3:30 AM IST the next day (no refresh
-// flow), so a session left open overnight needs to notice the flip from
-// connected -> disconnected on its own -- poll + refetch on tab focus.
-const POLL_MS = 60_000;
+// The status is useful in the global navigation, but it does not need to keep
+// polling while a user is reading the dashboard.  We check on first render and
+// when the browser returns to the foreground, which still catches an overnight
+// token expiry without leaving a permanent background timer on every page.
 
 function formatExpiry(iso?: string | null) {
   if (!iso) return "";
@@ -21,33 +21,29 @@ function formatExpiry(iso?: string | null) {
 export function UpstoxStatusBadge() {
   const [status, setStatus] = useState<(UpstoxStatus & { configured_unverified?: boolean }) | null>(null);
   const isPageVisible = usePageVisibility();
+  const refreshStatus = useCallback(() => {
+    return Promise.allSettled([getUpstoxStatus(), getChartIntelligenceConfig()]).then(([oauth, chart]) => {
+      if (oauth.status === "fulfilled" && oauth.value.connected) {
+        return oauth.value;
+      }
+      if (chart.status === "fulfilled" && chart.value.live_analysis_enabled) {
+        return { connected: false, configured_unverified: true, user_name: "Token saved" };
+      }
+      return { connected: false };
+    });
+  }, []);
 
   useEffect(() => {
     if (!isPageVisible) return;
     let cancelled = false;
-    function poll() {
-      Promise.allSettled([getUpstoxStatus(), getChartIntelligenceConfig()]).then(([oauth, chart]) => {
-        if (cancelled) return;
-        if (oauth.status === "fulfilled" && oauth.value.connected) {
-          setStatus(oauth.value);
-          return;
-        }
-        if (chart.status === "fulfilled" && chart.value.live_analysis_enabled) {
-          setStatus({ connected: false, configured_unverified: true, user_name: "Token saved" });
-          return;
-        }
-        setStatus({ connected: false });
-      });
-    }
-    poll();
-    const id = setInterval(poll, POLL_MS);
-    window.addEventListener("focus", poll);
+
+    refreshStatus()
+      .then((nextStatus) => { if (!cancelled) setStatus(nextStatus); })
+      .catch(() => { if (!cancelled) setStatus({ connected: false }); });
     return () => {
       cancelled = true;
-      clearInterval(id);
-      window.removeEventListener("focus", poll);
     };
-  }, [isPageVisible]);
+  }, [isPageVisible, refreshStatus]);
 
   const connected = status?.connected ?? false;
   const configuredUnverified = status?.configured_unverified ?? false;

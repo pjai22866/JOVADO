@@ -49,6 +49,8 @@ index_seed_source="/Users/jaimin/Downloads/JAIMIN PYTHON/scanner and delivery da
 runtime_root="/tmp/jovado-runtime-20260924"
 runtime_backend="$runtime_root/backend"
 backend_source_stamp_file="$runtime_root/backend-source.sha256"
+frontend_source_stamp_file="$runtime_root/frontend-source.sha256"
+frontend_runtime_mode_file="$runtime_root/frontend-runtime-mode"
 runtime_scripts="$runtime_root/scripts"
 market_refresh_runner="$runtime_scripts/run_daily_market_refresh.sh"
 market_refresh_check="$runtime_scripts/maybe_run_market_refresh.py"
@@ -59,6 +61,7 @@ market_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovad
 weekly_market_report_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.weekly-market-report.plist"
 monthly_seasonality_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.monthly-seasonality-refresh.plist"
 fno_candle_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.fno-candle-refresh.plist"
+launch_agents_dir="/Users/jaimin/Library/LaunchAgents"
 # The launcher opens the currently active delivery page directly, so the user
 # never has to find an old tab or remember a long local URL after a restart.
 dashboard_url="http://localhost:3010/indices"
@@ -225,6 +228,19 @@ backend_source_changed=0
 if [[ "$backend_source_stamp" != "$previous_backend_source_stamp" ]]; then
   backend_source_changed=1
 fi
+# The normal daily app must not keep Next.js' file watcher and hot-reload
+# runtime alive.  Rebuild the optimized web app only when its source changes,
+# then leave the smaller production server running for regular use.
+frontend_source_stamp=$(find "$project_dir/frontend" -type f \
+  ! -path '*/node_modules/*' \
+  ! -path '*/.next/*' \
+  -exec shasum {} + | shasum | awk '{print $1}')
+previous_frontend_source_stamp=$(cat "$frontend_source_stamp_file" 2>/dev/null || true)
+previous_frontend_runtime_mode=$(cat "$frontend_runtime_mode_file" 2>/dev/null || true)
+frontend_source_changed=0
+if [[ "$frontend_source_stamp" != "$previous_frontend_source_stamp" || "$previous_frontend_runtime_mode" != "production" ]]; then
+  frontend_source_changed=1
+fi
 if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$project_dir/backend/" "$runtime_backend/"; then
   echo ""
   echo "macOS blocked Terminal from reading the JOVADO folder in Documents."
@@ -339,7 +355,13 @@ ensure_index_universe
 # A separate Saturday schedule produces the weekly report from the latest
 # completed data; it does not recalculate a fresh/incomplete market session.
 install_market_refresh_schedule() {
-  mkdir -p "/Users/jaimin/Library/LaunchAgents"
+  # A schedule must never prevent the dashboard from opening.  Finder can run
+  # with different privacy permissions from Terminal, so leave existing jobs
+  # alone and continue with JOVADO if macOS denies access to LaunchAgents.
+  if ! mkdir -p "$launch_agents_dir" 2>/dev/null || [[ ! -w "$launch_agents_dir" ]]; then
+    echo "JOVADO could not update background schedules from this launcher; existing schedules remain unchanged."
+    return 0
+  fi
   cat > "$market_refresh_launch_agent" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -448,22 +470,24 @@ if [[ -f "$market_refresh_check" ]]; then
   fi
 fi
 
-# Use the already healthy web process for repeated double-clicks as well.
-# This prevents an open browser from calling a server while it is being
-# needlessly replaced.  The web process is started only after a reboot or a
-# genuinely stopped service.
-if curl -sf -o /dev/null --max-time 2 "http://localhost:$frontend_port"; then
-  echo "JOVADO web already running and healthy on port $frontend_port."
-else
-  if ! prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" 0; then
-    echo "JOVADO could not start the web process on port $frontend_port."
+# Reuse a healthy optimized web server on repeated double-clicks.  The first
+# launch after a web-source change replaces it once, builds the production
+# bundle, then starts `next start` without development file watchers/HMR.
+start_web=0
+if prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" "$frontend_source_changed"; then
+  start_web=1
+fi
+if (( start_web )); then
+  echo "Building optimized JOVADO web..."
+  if ! (cd "$project_dir/frontend" && npm run build); then
+    echo "JOVADO web build failed. Check the terminal output above."
     exit 1
   fi
-  echo "Starting JOVADO web..."
+  echo "Starting optimized JOVADO web..."
   (cd "$project_dir/frontend" && env \
     NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
     API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
-    nohup npm run dev -- --webpack --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 &)
+    nohup npm run start -- --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 &)
 fi
 
 echo -n "Waiting for web"
@@ -482,6 +506,8 @@ if (( web_ready == 0 )); then
   echo "Web app did not start. Check $frontend_log"
   exit 1
 fi
+print -r -- "$frontend_source_stamp" > "$frontend_source_stamp_file"
+print -r -- "production" > "$frontend_runtime_mode_file"
 
 echo ""
 echo "JOVADO is ready: http://localhost:$frontend_port"

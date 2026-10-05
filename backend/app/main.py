@@ -16,7 +16,13 @@ async def lifespan(app: FastAPI):
     from app.services.setup_monitor_worker import run_monitor
     stop = Event()
     worker = None
-    if os.getenv("JOVADO_SETUP_MONITOR_ENABLED", "1") == "1":
+    # The monitor can recalculate every watched symbol once per minute.  That
+    # is useful on a dedicated always-on server, but on a laptop it spends
+    # battery and can repeatedly call market providers while the user is only
+    # reading another JOVADO tab.  The relevant research screen still refreshes
+    # a symbol immediately when the user asks for it; continuous monitoring is
+    # now an explicit opt-in for a future always-on deployment.
+    if os.getenv("JOVADO_SETUP_MONITOR_ENABLED", "0") == "1":
         worker = Thread(target=run_monitor, args=(stop,), daemon=True, name="setup-monitor")
         worker.start()
     try:
