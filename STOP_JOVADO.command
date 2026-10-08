@@ -9,6 +9,8 @@ fallback_backend_port=8022
 upstox_callback_port=8020
 frontend_port=3010
 postgres_container="jovado_postgres"
+refresh_pid_file="/tmp/jovado-market-refresh.lock/active-pid"
+refresh_stop_file="/tmp/jovado-market-refresh.lock/stop-requested"
 
 stop_port() {
   local port="$1"
@@ -27,6 +29,22 @@ stop_port "$frontend_port" "JOVADO web"
 stop_port "$backend_port" "JOVADO API"
 stop_port "$fallback_backend_port" "JOVADO fallback API"
 stop_port "$upstox_callback_port" "JOVADO Upstox callback"
+
+# A scheduled/catch-up refresh has no listening port.  Its PID is written by
+# JOVADO's own refresh runner, which lets this shortcut stop only that exact
+# job without accidentally interrupting another Python program on the Mac.
+if [[ -f "$refresh_pid_file" ]]; then
+  refresh_pid=$(<"$refresh_pid_file")
+  if [[ "$refresh_pid" == <-> ]] && kill -0 "$refresh_pid" 2>/dev/null; then
+    echo "Stopping active JOVADO data refresh..."
+    : > "$refresh_stop_file"
+    kill "$refresh_pid" 2>/dev/null || true
+  else
+    rm -f "$refresh_pid_file"
+  fi
+else
+  echo "JOVADO data refresh is not running."
+fi
 
 if docker ps --format '{{.Names}}' | grep -qx "$postgres_container"; then
   docker stop "$postgres_container" >/dev/null

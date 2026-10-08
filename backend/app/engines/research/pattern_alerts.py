@@ -32,11 +32,14 @@ from app.db.base import engine
 from app.db.models.pattern_alert import PatternAlert
 from app.engines.data.universe import get_etf_excluded_symbols
 from app.engines.research.candle_similarity import (
+    _delivery_percentile_series,
+    _delivery_shock_series,
     _find_similar_single_day,
     _forward_outcome,
     _ohlc_bar,
     _proximity_to_sr_series,
     _single_day_features,
+    _volume_ratio_series,
 )
 from app.engines.research.stock_profile import load_price_history
 from app.engines.smart_engine.cache import _json_safe
@@ -145,7 +148,20 @@ def detect_pattern_alert_for_symbol(symbol: str, df: pd.DataFrame, trigger_row: 
         return None
 
     proximity = _proximity_to_sr_series(df)
-    feats = _single_day_features(df, proximity)
+    # Keep the one-day Pattern Alert search on the same feature set as the
+    # Candle Similarity engine.  The latter added delivery/volume context;
+    # passing those series here prevents a refresh from failing once per
+    # qualifying symbol and makes each comparison genuinely like-for-like.
+    shock_ratio = _delivery_shock_series(df)
+    delivery_percentile = _delivery_percentile_series(df)
+    volume_ratio = _volume_ratio_series(df)
+    feats = _single_day_features(
+        df,
+        proximity,
+        shock_ratio,
+        delivery_percentile,
+        volume_ratio,
+    )
     match = _find_similar_single_day(df, n - 1, feats)
     if match is None:
         return None

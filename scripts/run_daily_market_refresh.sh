@@ -25,12 +25,38 @@ python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/pyt
 postgres_container="jovado_postgres"
 refresh_log="/tmp/jovado-market-refresh.log"
 lock_dir="/tmp/jovado-market-refresh.lock"
+refresh_pid_file="${lock_dir}/active-pid"
+refresh_stop_file="${lock_dir}/stop-requested"
+active_child_pid=""
 
 if ! mkdir "$lock_dir" 2>/dev/null; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') refresh skipped: another run is active" >> "$refresh_log"
   exit 0
 fi
-trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
+
+# STOP_JOVADO.command reads this small, private file when the user explicitly
+# stops the app.  It contains only the current JOVADO refresh child PID, never
+# a broad Python/Node process match, so it cannot touch unrelated work.
+cleanup() {
+  if [[ -n "$active_child_pid" ]]; then
+    kill "$active_child_pid" 2>/dev/null || true
+  fi
+  rm -f "$refresh_pid_file"
+  rm -f "$refresh_stop_file"
+  rmdir "$lock_dir" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+run_refresh_stage() {
+  "$@" >> "$refresh_log" 2>&1 &
+  active_child_pid=$!
+  print -r -- "$active_child_pid" > "$refresh_pid_file"
+  wait "$active_child_pid"
+  local stage_status=$?
+  active_child_pid=""
+  rm -f "$refresh_pid_file"
+  return "$stage_status"
+}
 
 if [[ ! -x "$python_bin" || ! -f "$runtime_backend/app/engines/data/jobs/daily_pipeline.py" || ! -f "$source_refresh_runner" ]]; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') refresh skipped: JOVADO runtime is not ready" >> "$refresh_log"
@@ -72,12 +98,19 @@ print -r -- "$(date '+%Y-%m-%d %H:%M:%S') source refresh started" >> "$refresh_l
 # Source first, then import/recompute. A source failure is logged, but does
 # not discard the existing confirmed database. daily_pipeline will mark its
 # freshness stale and will not generate a new 'fresh' report from old data.
-if ! "$python_bin" "$source_refresh_runner" >> "$refresh_log" 2>&1; then
+if ! run_refresh_stage "$python_bin" "$source_refresh_runner"; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') source refresh failed; retaining prior confirmed data" >> "$refresh_log"
 else
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') source refresh finished" >> "$refresh_log"
 fi
+if [[ -f "$refresh_stop_file" ]]; then
+  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO refresh stopped by the user" >> "$refresh_log"
+  exit 0
+fi
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO import and analysis started" >> "$refresh_log"
 cd /tmp
-PYTHONPATH="$runtime_backend" "$python_bin" -m app.engines.data.jobs.daily_pipeline >> "$refresh_log" 2>&1
+if ! run_refresh_stage env PYTHONPATH="$runtime_backend" "$python_bin" -m app.engines.data.jobs.daily_pipeline; then
+  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO import and analysis stopped or failed" >> "$refresh_log"
+  exit 1
+fi
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO import and analysis finished" >> "$refresh_log"
