@@ -748,6 +748,14 @@ export function getWatchlistDesk(): Promise<WatchlistDeskData> {
   return scannerWorkspaceFetch("/desk");
 }
 
+export function createDeskWatchlist(name: string): Promise<{ list_id: string; name: string; sort_order: number }> {
+  return scannerWorkspaceFetch("/desk/lists", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
 export function saveDeskWatchlistItem(payload: { symbol: string; notes: string | null; flags: string[]; list_id: string; source?: string }): Promise<{ symbol: string; list_id: string }> {
   return scannerWorkspaceFetch("/desk/items", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 }

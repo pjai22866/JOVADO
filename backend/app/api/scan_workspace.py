@@ -15,7 +15,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from openpyxl import load_workbook
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
 from app.db.base import get_db
@@ -125,6 +125,10 @@ class WatchlistItemRequest(BaseModel):
 class DeskWatchlistItemRequest(WatchlistItemRequest):
     list_id: str = "my-watchlist"
     source: str = "manual"
+
+
+class WatchlistListRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=48)
 
 
 class RiskPlanRequest(BaseModel):
@@ -627,6 +631,28 @@ def get_watchlist_desk(db: Session = Depends(get_db)):
         "positions": [{"position_id": row.position_id, "symbol": row.symbol, "direction": row.direction, "opened_on": row.opened_on, "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss), "target_price": float(row.target_price) if row.target_price is not None else None, "notes": row.notes, "last_close": closes.get(row.symbol, {}).get("close"), "last_close_as_of": closes.get(row.symbol, {}).get("as_of")} for row in positions],
         "tracker_import": ({"import_id": tracker.import_id, "source_filename": tracker.source_filename, "imported_at": tracker.imported_at, "snapshot": tracker.snapshot_json} if tracker else None),
     }
+
+
+@router.post("/desk/lists", status_code=status.HTTP_201_CREATED)
+def create_watchlist_list(payload: WatchlistListRequest, db: Session = Depends(get_db)):
+    """Create an empty, user-named personal list without touching existing lists."""
+    name = " ".join(payload.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="Watchlist name is required")
+    duplicate = db.scalar(
+        select(WatchlistList).where(func.lower(WatchlistList.name) == name.lower())
+    )
+    if duplicate is not None:
+        raise HTTPException(status_code=409, detail="A watchlist with this name already exists")
+    last_sort = db.scalar(select(func.max(WatchlistList.sort_order)))
+    row = WatchlistList(
+        list_id=str(uuid4()),
+        name=name,
+        sort_order=(last_sort if last_sort is not None else -1) + 1,
+    )
+    db.add(row)
+    db.commit()
+    return {"list_id": row.list_id, "name": row.name, "sort_order": row.sort_order}
 
 
 @router.post("/desk/tracker-import", status_code=status.HTTP_201_CREATED)

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
+  createDeskWatchlist,
   getSymbolResearchReport,
   getWatchlistDesk,
   importTradingTracker,
@@ -24,7 +25,7 @@ const PriceChart = dynamic(
   { ssr: false, loading: () => <div className="m-3 h-[520px] animate-pulse rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--skeleton-bg)" }} /> },
 );
 
-type DeskTab = "watchlist" | "tracker" | "risk" | "positions";
+type DeskTab = "watchlist" | "workspace" | "positions" | "journal" | "tracker" | "risk";
 type Direction = "LONG" | "SHORT";
 
 const DEFAULT_PLAN: RiskPlanInput = { symbol: "", direction: "LONG", capital_available: 0, max_loss: 0, entry_price: 0, stop_loss: 0, target_price: null, notes: null };
@@ -92,10 +93,20 @@ function TrackerTable({ title, rows, columns, onOpenChart }: { title: string; ro
   return <section className="rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><header className="border-b px-4 py-3" style={{ borderColor: "var(--border)" }}><h2 className="font-semibold">{title}</h2><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{rows.length} imported records</p></header><div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left text-sm"><thead style={{ color: "var(--text-secondary)" }}><tr>{columns.map((column) => <th key={column.key} className="px-3 py-3 font-semibold">{column.label}</th>)}{onOpenChart ? <th className="px-3 py-3">Chart</th> : null}</tr></thead><tbody>{rows.map((row, index) => <tr key={`${row.Symbol ?? "row"}-${index}`} className="border-t" style={{ borderColor: "var(--border)" }}>{columns.map((column) => { const value = row[column.key]; return <td key={column.key} className="max-w-64 px-3 py-3 align-top tabular-nums">{column.money ? money(asNumber(value)) : column.date ? fmtDate(typeof value === "string" ? value : null) : value === null || value === undefined || value === "" ? "—" : String(value)}</td>; })}{onOpenChart ? <td className="px-3 py-3"><button type="button" onClick={() => typeof row.Symbol === "string" && onOpenChart(row.Symbol)} disabled={typeof row.Symbol !== "string"} className="min-h-11 rounded-lg border px-3 text-xs font-semibold disabled:opacity-50" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Open chart</button></td> : null}</tr>)}</tbody></table></div></section>;
 }
 
-function WatchlistBoard({ data, selectedList, selectedSymbol, onOpen }: { data: WatchlistDeskData; selectedList: string; selectedSymbol: string | null; onOpen: (listId: string, symbol: string) => void }) {
+function WatchlistBoard({ data, selectedList, selectedSymbol, onOpen, newListName, onNewListNameChange, onCreateList, creatingList }: { data: WatchlistDeskData; selectedList: string; selectedSymbol: string | null; onOpen: (listId: string, symbol: string) => void; newListName: string; onNewListNameChange: (value: string) => void; onCreateList: (event: React.FormEvent) => void; creatingList: boolean }) {
   const cards = data.lists.map((list) => ({ list, items: data.items.filter((item) => item.lists.some((entry) => entry.list_id === list.list_id)) }));
-  if (!cards.length) return null;
-  return <section aria-label="Watchlist Board" className="space-y-3"><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Watchlist Board</p><h2 className="mt-1 text-xl font-bold">Your saved lists</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Choose any stock to open its saved research chart below.</p></div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>{data.items.length} saved stocks</p></div><div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">{cards.map(({ list, items }) => <section key={list.list_id} className="min-w-0 rounded-xl border" style={{ borderColor: selectedList === list.list_id ? "var(--accent-up)" : "var(--border)", backgroundColor: "var(--surface)" }}><header className="flex items-center justify-between gap-3 border-b px-4 py-3" style={{ borderColor: "var(--border)" }}><button type="button" onClick={() => items[0] && onOpen(list.list_id, items[0].symbol)} disabled={!items.length} className="min-h-11 text-left text-sm font-bold disabled:opacity-50">{list.name}</button><span className="text-xs" style={{ color: "var(--text-secondary)" }}>{items.length} stocks</span></header>{items.length ? <div>{items.slice(0, 5).map((item) => <button key={item.symbol} type="button" onClick={() => onOpen(list.list_id, item.symbol)} aria-pressed={selectedSymbol === item.symbol} className="flex min-h-14 w-full items-center justify-between gap-3 border-b px-4 py-2 text-left transition-opacity hover:opacity-80 focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: selectedSymbol === item.symbol ? "var(--accent-dim)" : "transparent", outlineColor: "var(--accent-up)" }}><span className="min-w-0"><span className="block font-mono text-sm font-bold">{item.symbol}</span><span className="mt-1 block truncate text-xs" style={{ color: "var(--text-secondary)" }}>{item.flags.map((flag) => flag.label).join(", ") || item.notes || "Manual watchlist"}</span></span><span className="shrink-0 text-right text-xs font-semibold tabular-nums">{money(item.last_close)}<span className="mt-1 block text-[10px] font-normal" style={{ color: "var(--text-secondary)" }}>{fmtDate(item.last_close_as_of)}</span></span></button>)}{items.length > 5 ? <button type="button" onClick={() => onOpen(list.list_id, items[0].symbol)} className="min-h-11 w-full px-4 text-left text-xs font-semibold" style={{ color: "var(--accent-up-text)" }}>View all {items.length} stocks</button> : null}</div> : <p className="px-4 py-7 text-sm" style={{ color: "var(--text-secondary)" }}>No saved stocks in this list.</p>}</section>)}</div></section>;
+  return <section aria-label="Watchlist Board" className="space-y-3"><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Watchlist Board</p><h2 className="mt-1 text-xl font-bold">Your saved lists</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Choose any stock to open its saved research chart below.</p></div><div className="flex flex-wrap items-end justify-end gap-3"><p className="pb-2 text-xs" style={{ color: "var(--text-secondary)" }}>{data.items.length} saved stocks</p><form onSubmit={onCreateList} className="flex flex-wrap items-end gap-2"><label className="block"><span className="sr-only">New watchlist name</span><input value={newListName} onChange={(event) => onNewListNameChange(event.target.value)} maxLength={48} required placeholder="New watchlist name" className="min-h-11 w-52 rounded-lg border px-3 text-sm outline-none focus-visible:ring-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)", outlineColor: "var(--accent-up)" }} /></label><button type="submit" disabled={creatingList || !newListName.trim()} className="min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{creatingList ? "Creating…" : "New watchlist"}</button></form></div></div><div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">{cards.map(({ list, items }) => <section key={list.list_id} className="min-w-0 rounded-xl border" style={{ borderColor: selectedList === list.list_id ? "var(--accent-up)" : "var(--border)", backgroundColor: "var(--surface)" }}><header className="flex items-center justify-between gap-3 border-b px-4 py-3" style={{ borderColor: "var(--border)" }}><button type="button" onClick={() => items[0] && onOpen(list.list_id, items[0].symbol)} disabled={!items.length} className="min-h-11 text-left text-sm font-bold disabled:opacity-50">{list.name}</button><span className="text-xs" style={{ color: "var(--text-secondary)" }}>{items.length} stocks</span></header>{items.length ? <div>{items.slice(0, 5).map((item) => <button key={item.symbol} type="button" onClick={() => onOpen(list.list_id, item.symbol)} aria-pressed={selectedSymbol === item.symbol} className="flex min-h-14 w-full items-center justify-between gap-3 border-b px-4 py-2 text-left transition-opacity hover:opacity-80 focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: selectedSymbol === item.symbol ? "var(--accent-dim)" : "transparent", outlineColor: "var(--accent-up)" }}><span className="min-w-0"><span className="block font-mono text-sm font-bold">{item.symbol}</span><span className="mt-1 block truncate text-xs" style={{ color: "var(--text-secondary)" }}>{item.flags.map((flag) => flag.label).join(", ") || item.notes || "Manual watchlist"}</span></span><span className="shrink-0 text-right text-xs font-semibold tabular-nums">{money(item.last_close)}<span className="mt-1 block text-[10px] font-normal" style={{ color: "var(--text-secondary)" }}>{fmtDate(item.last_close_as_of)}</span></span></button>)}{items.length > 5 ? <button type="button" onClick={() => onOpen(list.list_id, items[0].symbol)} className="min-h-11 w-full px-4 text-left text-xs font-semibold" style={{ color: "var(--accent-up-text)" }}>View all {items.length} stocks</button> : null}</div> : <p className="px-4 py-7 text-sm" style={{ color: "var(--text-secondary)" }}>No saved stocks in this list.</p>}</section>)}</div></section>;
+}
+
+function TradingWorkspace({ symbol, item, onPlanPosition, onOpenWatchlists }: { symbol: string | null; item: WatchlistDeskData["items"][number] | null; onPlanPosition: () => void; onOpenWatchlists: () => void }) {
+  return <section className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><header className="flex flex-wrap items-start justify-between gap-4 border-b px-5 py-4" style={{ borderColor: "var(--border)" }}><div><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Trading Workspace</p><h2 className="mt-1 font-mono text-2xl font-bold">{symbol ?? "Choose a stock"}</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>One selected research chart only. It keeps the workspace fast and focused.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={onOpenWatchlists} className="min-h-11 rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}>Open Watchlist Board</button><button type="button" onClick={onPlanPosition} disabled={!symbol} className="min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>Plan position</button></div></header>{symbol ? <><SelectedResearchChart symbol={symbol} /><footer className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3 text-sm" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}><span>{item ? `${money(item.last_close)} · confirmed close ${fmtDate(item.last_close_as_of)}` : "Selected from research"}</span><span>Saved chart drawings stay available here.</span></footer></> : <div className="grid min-h-[520px] place-items-center p-8 text-center text-sm" style={{ color: "var(--text-secondary)" }}>Open a stock from Watchlist Board to start a focused review.</div>}</section>;
+}
+
+function JournalPerformanceView({ snapshot, onOpenChart, onOpenTracker }: { snapshot: WatchlistDeskData["tracker_import"]; onOpenChart: (symbol: string) => void; onOpenTracker: () => void }) {
+  if (!snapshot) return <section className="rounded-xl border p-6" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><h2 className="text-xl font-bold">Journal &amp; Performance</h2><p className="mt-2 max-w-2xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Import your Trading Tracker workbook first to view its journal, completed-trade performance and charges in JOVADO.</p><button type="button" onClick={onOpenTracker} className="mt-5 min-h-11 rounded-lg px-4 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>Open Tracker</button></section>;
+  const data = snapshot.snapshot;
+  const performance = data.performance;
+  return <section className="space-y-5"><header><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Imported tracker snapshot</p><h2 className="mt-1 text-2xl font-bold">Journal &amp; Performance</h2><p className="mt-2 text-sm" style={{ color: "var(--text-secondary)" }}>{snapshot.source_filename} · imported {fmtDate(snapshot.imported_at)}</p></header><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Completed trades" value={String(performance.total_trades ?? "—")} /><Metric label="Win rate" value={performance.win_rate === null ? "—" : `${performance.win_rate ?? "—"}%`} /><Metric label="Net P&L" value={money(asNumber(performance.net_pnl))} tone={(asNumber(performance.net_pnl) ?? 0) >= 0 ? "up" : "down"} /><Metric label="Profit factor" value={performance.profit_factor === null ? "—" : String(performance.profit_factor ?? "—")} /></div><TrackerTable title="Trade Journal" rows={data.trade_journal} columns={[{ key: "Date", label: "Date", date: true }, { key: "Symbol", label: "Stock" }, { key: "Segment", label: "Segment" }, { key: "Direction", label: "Direction" }, { key: "Net P&L (₹)", label: "Net P&L", money: true }, { key: "Setup / Strategy", label: "Setup" }, { key: "Notes & Lessons", label: "Notes" }]} onOpenChart={onOpenChart} /></section>;
 }
 
 export function WatchlistDesk() {
@@ -108,10 +119,12 @@ export function WatchlistDesk() {
   const [symbol, setSymbol] = useState("");
   const [notes, setNotes] = useState("");
   const [destination, setDestination] = useState("my-watchlist");
+  const [newListName, setNewListName] = useState("");
   const [selectedFlags, setSelectedFlags] = useState<string[]>([]);
   const [plan, setPlan] = useState<RiskPlanInput>(DEFAULT_PLAN);
   const [positionDate, setPositionDate] = useState("");
   const [saving, setSaving] = useState(false);
+  const [creatingList, setCreatingList] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const chartSection = useRef<HTMLElement>(null);
@@ -146,6 +159,12 @@ export function WatchlistDesk() {
     selectStock(next);
     window.requestAnimationFrame(() => chartSection.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
+  function planSelectedPosition() {
+    if (!selectedSymbol) return;
+    const item = data?.items.find((entry) => entry.symbol === selectedSymbol);
+    setPlan((current) => ({ ...current, symbol: selectedSymbol, entry_price: current.symbol === selectedSymbol && current.entry_price > 0 ? current.entry_price : item?.last_close ?? 0 }));
+    setTab("risk");
+  }
   function updatePlan(key: keyof RiskPlanInput, value: string) {
     setPlan((current) => ({ ...current, [key]: ["symbol", "direction", "notes"].includes(key) ? value : value === "" ? (key === "target_price" ? null : 0) : Number(value) }));
   }
@@ -154,6 +173,24 @@ export function WatchlistDesk() {
     event.preventDefault();
     if (!symbol) { setNotice("Choose a stock from search suggestions first."); return; }
     try { setSaving(true); await saveDeskWatchlistItem({ symbol, notes: notes.trim() || null, flags: selectedFlags, list_id: destination }); setNotice(`${symbol} saved in the selected list.`); setNotes(""); setSelectedFlags([]); await load(); } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not save this stock."); } finally { setSaving(false); }
+  }
+  async function createWatchlist(event: React.FormEvent) {
+    event.preventDefault();
+    const name = newListName.trim();
+    if (!name) return;
+    try {
+      setCreatingList(true);
+      const created = await createDeskWatchlist(name);
+      setNewListName("");
+      setDestination(created.list_id);
+      setSelectedList(created.list_id);
+      setNotice(`${created.name} is ready. Add stocks to it from the active list panel.`);
+      await load();
+    } catch (cause) {
+      setNotice(cause instanceof ApiError ? cause.message : "Could not create this watchlist.");
+    } finally {
+      setCreatingList(false);
+    }
   }
   async function savePlan(event: React.FormEvent) {
     event.preventDefault();
@@ -182,18 +219,18 @@ export function WatchlistDesk() {
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = "jovado-watchlist.csv"; anchor.click(); URL.revokeObjectURL(url);
     setNotice("CSV is ready to share.");
   }
-  function openImportedChart(value: string) { selectStock(value); setTab("watchlist"); }
+  function openImportedChart(value: string) { selectStock(value); setTab("workspace"); }
   const tabButton = (key: DeskTab, label: string) => <button type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className="min-h-11 rounded-full px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2" style={{ backgroundColor: tab === key ? "var(--accent-up)" : "var(--accent-dim)", color: tab === key ? "var(--button-primary-text)" : "var(--text-primary)", outlineColor: "var(--accent-up)" }}>{label}</button>;
 
   return <main className="mx-auto max-w-[1900px] space-y-5 px-4 py-6 md:px-6 md:py-8">
     <header className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Personal trading workspace</p><h1 className="mt-1 font-[family-name:var(--font-heading)] text-3xl font-bold">Watchlist &amp; Risk Desk</h1><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Private lists, the saved research chart and manually recorded risk. JOVADO never places a broker order.</p></div><Link href="/research/stock-profile" className="inline-flex min-h-11 items-center rounded-lg border px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)", outlineColor: "var(--accent-up)" }}>Open research</Link></header>
-    <div className="flex flex-wrap gap-2" role="tablist" aria-label="Watchlist Desk section">{tabButton("watchlist", "Watchlists")}{tabButton("tracker", "Tracker")}{tabButton("risk", "Risk Planner")}{tabButton("positions", "Open Positions")}</div>
+    <div className="flex flex-wrap gap-2" role="tablist" aria-label="Watchlist Desk section">{tabButton("watchlist", "Watchlist Board")}{tabButton("workspace", "Trading Workspace")}{tabButton("positions", "Position Ledger")}{tabButton("journal", "Journal & Performance")}{tabButton("tracker", "Tracker")}{tabButton("risk", "Risk Planner")}</div>
     {notice ? <p role="status" className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: "var(--accent-up)", backgroundColor: "var(--accent-dim)", color: "var(--text-primary)" }}>{notice}</p> : null}
     {error ? <section className="rounded-xl border p-5" role="alert" style={{ borderColor: "var(--down-text)" }}><p style={{ color: "var(--down-text)" }}>{error}</p><button type="button" onClick={() => void load()} className="mt-3 min-h-11 rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--down-text)", color: "var(--down-text)" }}>Try again</button></section> : null}
     {!data && !error ? <div className="h-72 animate-pulse rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--skeleton-bg)" }} /> : null}
 
     {data && tab === "watchlist" ? (
-      <section className="space-y-5"><WatchlistBoard data={data} selectedList={selectedList} selectedSymbol={selectedSymbol} onOpen={openBoardStock} />
+      <section className="space-y-5"><WatchlistBoard data={data} selectedList={selectedList} selectedSymbol={selectedSymbol} onOpen={openBoardStock} newListName={newListName} onNewListNameChange={setNewListName} onCreateList={createWatchlist} creatingList={creatingList} />
       <section ref={chartSection} className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
         <div className="grid min-h-[700px] lg:grid-cols-[minmax(0,1fr)_340px]">
           <section className="min-w-0 border-b lg:border-b-0 lg:border-r" style={{ borderColor: "var(--border)" }}>
@@ -204,7 +241,7 @@ export function WatchlistDesk() {
             {selectedSymbol ? <SelectedResearchChart symbol={selectedSymbol} /> : <div className="grid min-h-[520px] place-items-center p-8 text-center text-sm" style={{ color: "var(--text-secondary)" }}>Choose a stock from the list to open its chart.</div>}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3" style={{ borderColor: "var(--border)" }}>
               <p className="text-xs" style={{ color: "var(--text-secondary)" }}>Only this selected chart loads, so the desk stays light on your Mac.</p>
-              <div className="flex flex-wrap gap-2"><button type="button" onClick={() => { if (selectedSymbol) { const item = data.items.find((entry) => entry.symbol === selectedSymbol); setPlan((current) => ({ ...current, symbol: selectedSymbol, entry_price: current.symbol === selectedSymbol && current.entry_price > 0 ? current.entry_price : item?.last_close ?? 0 })); setTab("risk"); } }} className="min-h-11 rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Plan position</button><Link href={selectedSymbol ? `/research/stock-profile/${encodeURIComponent(selectedSymbol)}` : "/research/stock-profile"} className="inline-flex min-h-11 items-center rounded-lg px-4 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>Full research</Link></div>
+              <div className="flex flex-wrap gap-2"><button type="button" onClick={planSelectedPosition} disabled={!selectedSymbol} className="min-h-11 rounded-lg border px-4 text-sm font-semibold disabled:opacity-50" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Plan position</button><Link href={selectedSymbol ? `/research/stock-profile/${encodeURIComponent(selectedSymbol)}` : "/research/stock-profile"} className="inline-flex min-h-11 items-center rounded-lg px-4 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>Full research</Link></div>
             </div>
           </section>
           <aside className="min-w-0">
@@ -234,6 +271,10 @@ export function WatchlistDesk() {
         </div>
       </section></section>
     ) : null}
+
+    {data && tab === "workspace" ? <TradingWorkspace symbol={selectedSymbol} item={selectedItem} onPlanPosition={planSelectedPosition} onOpenWatchlists={() => setTab("watchlist")} /> : null}
+
+    {data && tab === "journal" ? <JournalPerformanceView snapshot={data.tracker_import} onOpenChart={openImportedChart} onOpenTracker={() => setTab("tracker")} /> : null}
 
     {data && tab === "tracker" ? <section className="space-y-5"><section className="rounded-xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><div className="flex flex-wrap items-start justify-between gap-4"><div><h2 className="text-xl font-bold">Excel Trading Tracker</h2><p className="mt-1 max-w-2xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Import a private .xlsx snapshot. It stays separate from your original spreadsheet and gives the same records a chart-first JOVADO view.</p></div><div><input ref={fileInput} id="tracker-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" onChange={(event) => void uploadTracker(event.target.files?.[0])} /><label htmlFor="tracker-file" className="inline-flex min-h-11 cursor-pointer items-center rounded-lg px-4 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: uploading ? 0.55 : 1 }}>{uploading ? "Importing…" : "Import Excel tracker"}</label></div></div>{data.tracker_import ? <p className="mt-4 text-xs" style={{ color: "var(--text-secondary)" }}>Current snapshot: {data.tracker_import.source_filename} · imported {fmtDate(data.tracker_import.imported_at)}</p> : <p className="mt-4 rounded-lg border px-3 py-3 text-sm" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}>No tracker imported yet. Choose your .xlsx file above.</p>}</section>{data.tracker_import ? <TrackerView data={data.tracker_import.snapshot} onOpenChart={openImportedChart} /> : null}</section> : null}
 
