@@ -514,6 +514,23 @@ echo "JOVADO is ready: http://localhost:$frontend_port"
 echo "Open: $dashboard_url"
 echo "API log: $backend_log"
 echo "Web log: $frontend_log"
-if ! open "$dashboard_url"; then
-  echo "Open this address in your browser: $dashboard_url"
+open_dashboard() {
+  # Some Macs have no default handler registered for localhost URLs. Use an
+  # installed browser explicitly before falling back to macOS' default route.
+  local browser chrome_executable
+  chrome_executable="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  if [[ -x "$chrome_executable" ]]; then
+    "$chrome_executable" --new-window "$dashboard_url" >/dev/null 2>&1 &
+    return 0
+  fi
+  for browser in "Google Chrome" "Safari" "Microsoft Edge"; do
+    if open -Ra "$browser" >/dev/null 2>&1 && open -a "$browser" "$dashboard_url"; then
+      return 0
+    fi
+  done
+  open "$dashboard_url"
+}
+
+if ! open_dashboard; then
+  echo "Open this address in Google Chrome: $dashboard_url"
 fi
