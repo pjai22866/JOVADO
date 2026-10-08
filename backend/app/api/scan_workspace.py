@@ -21,10 +21,14 @@ from app.db.models.scanner_workspace import (
     ManualWatchlistFlag,
     ManualWatchlistItem,
     PersonalFilter,
+    PositionRecord,
+    RiskPlan,
     ScannerMembership,
     ScannerRun,
     StrategyMembership,
     StrategyMembershipEvent,
+    WatchlistList,
+    WatchlistListMember,
 )
 from app.db.models.prices import Price
 from app.domains.research_v2.scanner_catalog import SCANNER_CATALOG, SCANNER_CATALOG_BY_ID
@@ -113,6 +117,33 @@ class WatchlistItemRequest(BaseModel):
     symbol: str
     notes: str | None = None
     flags: list[str] = Field(default_factory=list)
+
+
+class DeskWatchlistItemRequest(WatchlistItemRequest):
+    list_id: str = "my-watchlist"
+    source: str = "manual"
+
+
+class RiskPlanRequest(BaseModel):
+    symbol: str
+    direction: str = "LONG"
+    capital_available: float = Field(gt=0)
+    max_loss: float = Field(gt=0)
+    entry_price: float = Field(gt=0)
+    stop_loss: float = Field(gt=0)
+    target_price: float | None = Field(default=None, gt=0)
+    notes: str | None = None
+
+
+class PositionRecordRequest(BaseModel):
+    symbol: str
+    direction: str = "LONG"
+    opened_on: date
+    entry_price: float = Field(gt=0)
+    quantity: int = Field(gt=0)
+    stop_loss: float = Field(gt=0)
+    target_price: float | None = Field(default=None, gt=0)
+    notes: str | None = None
 
 
 def _catalog_item(scanner_id: str):
@@ -410,3 +441,121 @@ def remove_watchlist_item(symbol: str, db: Session = Depends(get_db)):
     if row:
         db.delete(row)
         db.commit()
+
+
+def _desk_flags(db: Session) -> dict[str, list[dict[str, str]]]:
+    flags = db.scalars(select(ManualWatchlistFlag)).all()
+    by_symbol: dict[str, list[dict[str, str]]] = {}
+    for flag in flags:
+        by_symbol.setdefault(flag.symbol, []).append({"key": flag.flag_key, "label": flag.label, "color": flag.color})
+    return by_symbol
+
+
+def _desk_closes(db: Session, symbols: list[str]) -> dict[str, dict[str, object]]:
+    if not symbols:
+        return {}
+    rows = db.scalars(select(Price).where(Price.symbol.in_(symbols)).order_by(Price.date.desc())).all()
+    latest: dict[str, dict[str, object]] = {}
+    for row in rows:
+        if row.symbol not in latest:
+            latest[row.symbol] = {"close": float(row.close) if row.close is not None else None, "as_of": row.date}
+    return latest
+
+
+def _risk_plan_values(payload: RiskPlanRequest) -> tuple[str, int, float, float | None]:
+    direction = payload.direction.strip().upper()
+    if direction not in {"LONG", "SHORT"}:
+        raise HTTPException(status_code=422, detail="Direction must be LONG or SHORT")
+    risk_per_share = abs(payload.entry_price - payload.stop_loss)
+    if risk_per_share == 0:
+        raise HTTPException(status_code=422, detail="Entry and stop loss must be different")
+    if direction == "LONG" and payload.stop_loss >= payload.entry_price:
+        raise HTTPException(status_code=422, detail="For a long plan, stop loss must be below entry")
+    if direction == "SHORT" and payload.stop_loss <= payload.entry_price:
+        raise HTTPException(status_code=422, detail="For a short plan, stop loss must be above entry")
+    if payload.target_price is not None and ((direction == "LONG" and payload.target_price <= payload.entry_price) or (direction == "SHORT" and payload.target_price >= payload.entry_price)):
+        raise HTTPException(status_code=422, detail="Target must be on the reward side of entry")
+    quantity = int(min(payload.capital_available // payload.entry_price, payload.max_loss // risk_per_share))
+    if quantity < 1:
+        raise HTTPException(status_code=422, detail="Capital or maximum loss does not cover one share at this entry and stop")
+    reward_risk = abs(payload.target_price - payload.entry_price) / risk_per_share if payload.target_price is not None else None
+    return direction, quantity, risk_per_share, reward_risk
+
+
+@router.get("/desk")
+def get_watchlist_desk(db: Session = Depends(get_db)):
+    """Personal desk data only; scanner memberships and source outputs stay read-only."""
+    rows = db.scalars(select(ManualWatchlistItem).order_by(ManualWatchlistItem.updated_at.desc())).all()
+    symbols = [row.symbol for row in rows]
+    flags = _desk_flags(db)
+    memberships = db.scalars(select(WatchlistListMember)).all()
+    lists_by_symbol: dict[str, list[dict[str, str]]] = {}
+    list_rows = db.scalars(select(WatchlistList).order_by(WatchlistList.sort_order, WatchlistList.name)).all()
+    list_names = {row.list_id: row.name for row in list_rows}
+    for member in memberships:
+        if member.list_id in list_names:
+            lists_by_symbol.setdefault(member.symbol, []).append({"list_id": member.list_id, "name": list_names[member.list_id], "source": member.source})
+    positions = db.scalars(select(PositionRecord).where(PositionRecord.status == "OPEN").order_by(desc(PositionRecord.opened_on))).all()
+    closes = _desk_closes(db, list({*symbols, *(row.symbol for row in positions)}))
+    plans = db.scalars(select(RiskPlan).order_by(desc(RiskPlan.created_at)).limit(12)).all()
+    return {
+        "lists": [{"list_id": row.list_id, "name": row.name, "sort_order": row.sort_order} for row in list_rows],
+        "items": [{"symbol": row.symbol, "notes": row.notes, "flags": flags.get(row.symbol, []), "lists": lists_by_symbol.get(row.symbol, []), "last_close": closes.get(row.symbol, {}).get("close"), "last_close_as_of": closes.get(row.symbol, {}).get("as_of"), "created_at": row.created_at, "updated_at": row.updated_at} for row in rows],
+        "available_flags": MANUAL_FLAGS,
+        "risk_plans": [{"plan_id": row.plan_id, "symbol": row.symbol, "direction": row.direction, "capital_available": float(row.capital_available), "max_loss": float(row.max_loss), "entry_price": float(row.entry_price), "stop_loss": float(row.stop_loss), "target_price": float(row.target_price) if row.target_price is not None else None, "quantity": row.quantity, "notes": row.notes, "created_at": row.created_at} for row in plans],
+        "positions": [{"position_id": row.position_id, "symbol": row.symbol, "direction": row.direction, "opened_on": row.opened_on, "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss), "target_price": float(row.target_price) if row.target_price is not None else None, "notes": row.notes, "last_close": closes.get(row.symbol, {}).get("close"), "last_close_as_of": closes.get(row.symbol, {}).get("as_of")} for row in positions],
+    }
+
+
+@router.post("/desk/items")
+def save_desk_watchlist_item(payload: DeskWatchlistItemRequest, db: Session = Depends(get_db)):
+    symbol = payload.symbol.strip().upper()
+    if not symbol:
+        raise HTTPException(status_code=422, detail="Symbol is required")
+    if db.get(WatchlistList, payload.list_id) is None:
+        raise HTTPException(status_code=422, detail="Unknown watchlist")
+    allowed = {item["key"]: item for item in MANUAL_FLAGS}
+    unknown = sorted(set(payload.flags) - set(allowed))
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown flag: {', '.join(unknown)}")
+    now = datetime.now(timezone.utc)
+    row = db.get(ManualWatchlistItem, symbol)
+    if row is None:
+        row = ManualWatchlistItem(symbol=symbol, notes=payload.notes, created_at=now, updated_at=now)
+        db.add(row)
+        db.flush()
+    else:
+        row.notes = payload.notes
+        row.updated_at = now
+    existing = {flag.flag_key: flag for flag in db.scalars(select(ManualWatchlistFlag).where(ManualWatchlistFlag.symbol == symbol)).all()}
+    for key, flag in existing.items():
+        if key not in payload.flags:
+            db.delete(flag)
+    for key in payload.flags:
+        if key not in existing:
+            spec = allowed[key]
+            db.add(ManualWatchlistFlag(flag_id=str(uuid4()), symbol=symbol, flag_key=key, label=spec["label"], color=spec["color"]))
+    if db.scalar(select(WatchlistListMember).where(WatchlistListMember.list_id == payload.list_id, WatchlistListMember.symbol == symbol)) is None:
+        db.add(WatchlistListMember(membership_id=str(uuid4()), list_id=payload.list_id, symbol=symbol, source=payload.source.strip()[:80] or "manual", added_at=now))
+    db.commit()
+    return {"symbol": symbol, "list_id": payload.list_id}
+
+
+@router.post("/desk/risk-plans", status_code=status.HTTP_201_CREATED)
+def create_risk_plan(payload: RiskPlanRequest, db: Session = Depends(get_db)):
+    direction, quantity, risk_per_share, reward_risk = _risk_plan_values(payload)
+    row = RiskPlan(plan_id=str(uuid4()), symbol=payload.symbol.strip().upper(), direction=direction, capital_available=payload.capital_available, max_loss=payload.max_loss, entry_price=payload.entry_price, stop_loss=payload.stop_loss, target_price=payload.target_price, quantity=quantity, notes=payload.notes)
+    db.add(row)
+    db.commit()
+    return {"plan_id": row.plan_id, "symbol": row.symbol, "quantity": quantity, "risk_per_share": risk_per_share, "capital_required": quantity * payload.entry_price, "maximum_loss": quantity * risk_per_share, "reward_risk": reward_risk}
+
+
+@router.post("/desk/positions", status_code=status.HTTP_201_CREATED)
+def create_position_record(payload: PositionRecordRequest, db: Session = Depends(get_db)):
+    direction = payload.direction.strip().upper()
+    if direction not in {"LONG", "SHORT"}:
+        raise HTTPException(status_code=422, detail="Direction must be LONG or SHORT")
+    row = PositionRecord(position_id=str(uuid4()), symbol=payload.symbol.strip().upper(), direction=direction, opened_on=payload.opened_on, entry_price=payload.entry_price, quantity=payload.quantity, stop_loss=payload.stop_loss, target_price=payload.target_price, notes=payload.notes)
+    db.add(row)
+    db.commit()
+    return {"position_id": row.position_id, "symbol": row.symbol}

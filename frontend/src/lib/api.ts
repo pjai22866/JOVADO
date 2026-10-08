@@ -712,3 +712,37 @@ export function saveManualWatchlistItem(symbol: string, notes: string | null, fl
 export function removeManualWatchlistItem(symbol: string): Promise<void> {
   return scannerWorkspaceFetch(`/watchlist/${encodeURIComponent(symbol)}`, { method: "DELETE" });
 }
+
+export interface WatchlistDeskItem extends WatchlistItem {
+  lists: { list_id: string; name: string; source: string }[];
+  last_close: number | null;
+  last_close_as_of: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WatchlistDeskData {
+  lists: { list_id: string; name: string; sort_order: number }[];
+  items: WatchlistDeskItem[];
+  available_flags: { key: string; label: string; color: string }[];
+  risk_plans: { plan_id: string; symbol: string; direction: "LONG" | "SHORT"; capital_available: number; max_loss: number; entry_price: number; stop_loss: number; target_price: number | null; quantity: number; notes: string | null; created_at: string }[];
+  positions: { position_id: string; symbol: string; direction: "LONG" | "SHORT"; opened_on: string; entry_price: number; quantity: number; stop_loss: number; target_price: number | null; notes: string | null; last_close: number | null; last_close_as_of: string | null }[];
+}
+
+export function getWatchlistDesk(): Promise<WatchlistDeskData> {
+  return scannerWorkspaceFetch("/desk");
+}
+
+export function saveDeskWatchlistItem(payload: { symbol: string; notes: string | null; flags: string[]; list_id: string; source?: string }): Promise<{ symbol: string; list_id: string }> {
+  return scannerWorkspaceFetch("/desk/items", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export interface RiskPlanInput { symbol: string; direction: "LONG" | "SHORT"; capital_available: number; max_loss: number; entry_price: number; stop_loss: number; target_price: number | null; notes: string | null; }
+
+export function saveRiskPlan(payload: RiskPlanInput): Promise<{ plan_id: string; symbol: string; quantity: number; risk_per_share: number; capital_required: number; maximum_loss: number; reward_risk: number | null }> {
+  return scannerWorkspaceFetch("/desk/risk-plans", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export function savePositionRecord(payload: { symbol: string; direction: "LONG" | "SHORT"; opened_on: string; entry_price: number; quantity: number; stop_loss: number; target_price: number | null; notes: string | null }): Promise<{ position_id: string; symbol: string }> {
+  return scannerWorkspaceFetch("/desk/positions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}

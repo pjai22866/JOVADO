@@ -49,6 +49,10 @@ from app.db.models.scanner_workspace import (
     ScannerRun,
     StrategyMembership,
     StrategyMembershipEvent,
+    WatchlistList,
+    WatchlistListMember,
+    RiskPlan,
+    PositionRecord,
 )
 
 __all__ = [
@@ -108,4 +112,8 @@ __all__ = [
     "PersonalFilter",
     "ManualWatchlistItem",
     "ManualWatchlistFlag",
+    "WatchlistList",
+    "WatchlistListMember",
+    "RiskPlan",
+    "PositionRecord",
 ]

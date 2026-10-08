@@ -114,3 +114,65 @@ class ManualWatchlistFlag(Base):
     label: Mapped[str] = mapped_column(String, nullable=False)
     color: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class WatchlistList(Base):
+    """A user-visible grouping for the existing personal watchlist.
+
+    The legacy manual_watchlist_items table remains the canonical record for
+    symbols, notes and flags.  Lists are deliberately a separate mapping so a
+    symbol can be in more than one list without duplicating or losing it.
+    """
+
+    __tablename__ = "watchlist_lists"
+    __table_args__ = (UniqueConstraint("name", name="uq_watchlist_list_name"), {"schema": "india"})
+
+    list_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class WatchlistListMember(Base):
+    __tablename__ = "watchlist_list_members"
+    __table_args__ = (UniqueConstraint("list_id", "symbol", name="uq_watchlist_list_member"), {"schema": "india"})
+
+    membership_id: Mapped[str] = mapped_column(String, primary_key=True)
+    list_id: Mapped[str] = mapped_column(ForeignKey("india.watchlist_lists.list_id", ondelete="CASCADE"), nullable=False)
+    symbol: Mapped[str] = mapped_column(ForeignKey("india.manual_watchlist_items.symbol", ondelete="CASCADE"), nullable=False)
+    source: Mapped[str] = mapped_column(String, nullable=False, server_default="manual")
+    added_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class RiskPlan(Base):
+    __tablename__ = "risk_plans"
+    __table_args__ = ({"schema": "india"},)
+
+    plan_id: Mapped[str] = mapped_column(String, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String, nullable=False)
+    direction: Mapped[str] = mapped_column(String, nullable=False)
+    capital_available: Mapped[float] = mapped_column(nullable=False)
+    max_loss: Mapped[float] = mapped_column(nullable=False)
+    entry_price: Mapped[float] = mapped_column(nullable=False)
+    stop_loss: Mapped[float] = mapped_column(nullable=False)
+    target_price: Mapped[float | None] = mapped_column(nullable=True)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class PositionRecord(Base):
+    __tablename__ = "position_records"
+    __table_args__ = ({"schema": "india"},)
+
+    position_id: Mapped[str] = mapped_column(String, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String, nullable=False)
+    direction: Mapped[str] = mapped_column(String, nullable=False)
+    opened_on: Mapped[date] = mapped_column(Date, nullable=False)
+    entry_price: Mapped[float] = mapped_column(nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    stop_loss: Mapped[float] = mapped_column(nullable=False)
+    target_price: Mapped[float | None] = mapped_column(nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False, server_default="OPEN")
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
