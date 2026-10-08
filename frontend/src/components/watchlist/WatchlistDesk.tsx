@@ -92,6 +92,12 @@ function TrackerTable({ title, rows, columns, onOpenChart }: { title: string; ro
   return <section className="rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><header className="border-b px-4 py-3" style={{ borderColor: "var(--border)" }}><h2 className="font-semibold">{title}</h2><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{rows.length} imported records</p></header><div className="overflow-x-auto"><table className="w-full min-w-[620px] text-left text-sm"><thead style={{ color: "var(--text-secondary)" }}><tr>{columns.map((column) => <th key={column.key} className="px-3 py-3 font-semibold">{column.label}</th>)}{onOpenChart ? <th className="px-3 py-3">Chart</th> : null}</tr></thead><tbody>{rows.map((row, index) => <tr key={`${row.Symbol ?? "row"}-${index}`} className="border-t" style={{ borderColor: "var(--border)" }}>{columns.map((column) => { const value = row[column.key]; return <td key={column.key} className="max-w-64 px-3 py-3 align-top tabular-nums">{column.money ? money(asNumber(value)) : column.date ? fmtDate(typeof value === "string" ? value : null) : value === null || value === undefined || value === "" ? "—" : String(value)}</td>; })}{onOpenChart ? <td className="px-3 py-3"><button type="button" onClick={() => typeof row.Symbol === "string" && onOpenChart(row.Symbol)} disabled={typeof row.Symbol !== "string"} className="min-h-11 rounded-lg border px-3 text-xs font-semibold disabled:opacity-50" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Open chart</button></td> : null}</tr>)}</tbody></table></div></section>;
 }
 
+function WatchlistBoard({ data, selectedList, selectedSymbol, onOpen }: { data: WatchlistDeskData; selectedList: string; selectedSymbol: string | null; onOpen: (listId: string, symbol: string) => void }) {
+  const cards = data.lists.map((list) => ({ list, items: data.items.filter((item) => item.lists.some((entry) => entry.list_id === list.list_id)) }));
+  if (!cards.length) return null;
+  return <section aria-label="Watchlist Board" className="space-y-3"><div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Watchlist Board</p><h2 className="mt-1 text-xl font-bold">Your saved lists</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Choose any stock to open its saved research chart below.</p></div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>{data.items.length} saved stocks</p></div><div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">{cards.map(({ list, items }) => <section key={list.list_id} className="min-w-0 rounded-xl border" style={{ borderColor: selectedList === list.list_id ? "var(--accent-up)" : "var(--border)", backgroundColor: "var(--surface)" }}><header className="flex items-center justify-between gap-3 border-b px-4 py-3" style={{ borderColor: "var(--border)" }}><button type="button" onClick={() => items[0] && onOpen(list.list_id, items[0].symbol)} disabled={!items.length} className="min-h-11 text-left text-sm font-bold disabled:opacity-50">{list.name}</button><span className="text-xs" style={{ color: "var(--text-secondary)" }}>{items.length} stocks</span></header>{items.length ? <div>{items.slice(0, 5).map((item) => <button key={item.symbol} type="button" onClick={() => onOpen(list.list_id, item.symbol)} aria-pressed={selectedSymbol === item.symbol} className="flex min-h-14 w-full items-center justify-between gap-3 border-b px-4 py-2 text-left transition-opacity hover:opacity-80 focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: selectedSymbol === item.symbol ? "var(--accent-dim)" : "transparent", outlineColor: "var(--accent-up)" }}><span className="min-w-0"><span className="block font-mono text-sm font-bold">{item.symbol}</span><span className="mt-1 block truncate text-xs" style={{ color: "var(--text-secondary)" }}>{item.flags.map((flag) => flag.label).join(", ") || item.notes || "Manual watchlist"}</span></span><span className="shrink-0 text-right text-xs font-semibold tabular-nums">{money(item.last_close)}<span className="mt-1 block text-[10px] font-normal" style={{ color: "var(--text-secondary)" }}>{fmtDate(item.last_close_as_of)}</span></span></button>)}{items.length > 5 ? <button type="button" onClick={() => onOpen(list.list_id, items[0].symbol)} className="min-h-11 w-full px-4 text-left text-xs font-semibold" style={{ color: "var(--accent-up-text)" }}>View all {items.length} stocks</button> : null}</div> : <p className="px-4 py-7 text-sm" style={{ color: "var(--text-secondary)" }}>No saved stocks in this list.</p>}</section>)}</div></section>;
+}
+
 export function WatchlistDesk() {
   const [tab, setTab] = useState<DeskTab>("watchlist");
   const [data, setData] = useState<WatchlistDeskData | null>(null);
@@ -108,6 +114,7 @@ export function WatchlistDesk() {
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const chartSection = useRef<HTMLElement>(null);
 
   async function load() {
     try {
@@ -134,6 +141,11 @@ export function WatchlistDesk() {
   const validDirection = plan.direction === "LONG" ? plan.stop_loss < plan.entry_price : plan.stop_loss > plan.entry_price;
 
   function selectStock(next: string) { setSymbol(next); setSelectedSymbol(next); }
+  function openBoardStock(listId: string, next: string) {
+    setSelectedList(listId);
+    selectStock(next);
+    window.requestAnimationFrame(() => chartSection.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
   function updatePlan(key: keyof RiskPlanInput, value: string) {
     setPlan((current) => ({ ...current, [key]: ["symbol", "direction", "notes"].includes(key) ? value : value === "" ? (key === "target_price" ? null : 0) : Number(value) }));
   }
@@ -181,7 +193,8 @@ export function WatchlistDesk() {
     {!data && !error ? <div className="h-72 animate-pulse rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--skeleton-bg)" }} /> : null}
 
     {data && tab === "watchlist" ? (
-      <section className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+      <section className="space-y-5"><WatchlistBoard data={data} selectedList={selectedList} selectedSymbol={selectedSymbol} onOpen={openBoardStock} />
+      <section ref={chartSection} className="overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
         <div className="grid min-h-[700px] lg:grid-cols-[minmax(0,1fr)_340px]">
           <section className="min-w-0 border-b lg:border-b-0 lg:border-r" style={{ borderColor: "var(--border)" }}>
             <div className="flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3" style={{ borderColor: "var(--border)" }}>
@@ -219,7 +232,7 @@ export function WatchlistDesk() {
             <div className="max-h-[720px] overflow-y-auto"><CompactRows rows={visible} selected={selectedSymbol} onSelect={selectStock} /></div>
           </aside>
         </div>
-      </section>
+      </section></section>
     ) : null}
 
     {data && tab === "tracker" ? <section className="space-y-5"><section className="rounded-xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><div className="flex flex-wrap items-start justify-between gap-4"><div><h2 className="text-xl font-bold">Excel Trading Tracker</h2><p className="mt-1 max-w-2xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Import a private .xlsx snapshot. It stays separate from your original spreadsheet and gives the same records a chart-first JOVADO view.</p></div><div><input ref={fileInput} id="tracker-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" onChange={(event) => void uploadTracker(event.target.files?.[0])} /><label htmlFor="tracker-file" className="inline-flex min-h-11 cursor-pointer items-center rounded-lg px-4 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: uploading ? 0.55 : 1 }}>{uploading ? "Importing…" : "Import Excel tracker"}</label></div></div>{data.tracker_import ? <p className="mt-4 text-xs" style={{ color: "var(--text-secondary)" }}>Current snapshot: {data.tracker_import.source_filename} · imported {fmtDate(data.tracker_import.imported_at)}</p> : <p className="mt-4 rounded-lg border px-3 py-3 text-sm" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}>No tracker imported yet. Choose your .xlsx file above.</p>}</section>{data.tracker_import ? <TrackerView data={data.tracker_import.snapshot} onOpenChart={openImportedChart} /> : null}</section> : null}
