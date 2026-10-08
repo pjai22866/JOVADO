@@ -721,12 +721,27 @@ export interface WatchlistDeskItem extends WatchlistItem {
   updated_at: string;
 }
 
+export type TrackerValue = string | number | null;
+export type TrackerRow = Record<string, TrackerValue>;
+
+export interface TradingTrackerSnapshot {
+  positions: TrackerRow[];
+  partial_exits: TrackerRow[];
+  trade_journal: TrackerRow[];
+  watchlist: TrackerRow[];
+  risk_settings: Record<string, TrackerValue>;
+  charges: Record<string, TrackerValue>;
+  performance: Record<string, TrackerValue>;
+  warnings: string[];
+}
+
 export interface WatchlistDeskData {
   lists: { list_id: string; name: string; sort_order: number }[];
   items: WatchlistDeskItem[];
   available_flags: { key: string; label: string; color: string }[];
   risk_plans: { plan_id: string; symbol: string; direction: "LONG" | "SHORT"; capital_available: number; max_loss: number; entry_price: number; stop_loss: number; target_price: number | null; quantity: number; notes: string | null; created_at: string }[];
   positions: { position_id: string; symbol: string; direction: "LONG" | "SHORT"; opened_on: string; entry_price: number; quantity: number; stop_loss: number; target_price: number | null; notes: string | null; last_close: number | null; last_close_as_of: string | null }[];
+  tracker_import: { import_id: string; source_filename: string; imported_at: string; snapshot: TradingTrackerSnapshot } | null;
 }
 
 export function getWatchlistDesk(): Promise<WatchlistDeskData> {
@@ -745,4 +760,15 @@ export function saveRiskPlan(payload: RiskPlanInput): Promise<{ plan_id: string;
 
 export function savePositionRecord(payload: { symbol: string; direction: "LONG" | "SHORT"; opened_on: string; entry_price: number; quantity: number; stop_loss: number; target_price: number | null; notes: string | null }): Promise<{ position_id: string; symbol: string }> {
   return scannerWorkspaceFetch("/desk/positions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+
+export function importTradingTracker(file: File): Promise<{ import_id: string; source_filename: string; counts: { watchlist: number; positions: number; partial_exits: number; trade_journal: number } }> {
+  return scannerWorkspaceFetch("/desk/tracker-import", {
+    method: "POST",
+    headers: {
+      "Content-Type": file.type || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "x-jovado-filename": file.name,
+    },
+    body: file,
+  });
 }

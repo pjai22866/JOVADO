@@ -5,11 +5,16 @@ const WORKSPACE_API = "http://localhost:8021/api/scan-workspace";
 async function forward(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
   const target = `${WORKSPACE_API}/${path.map(encodeURIComponent).join("/")}${request.nextUrl.search}`;
-  const body = request.method === "GET" || request.method === "DELETE" ? undefined : await request.text();
+  // Keep binary workbook uploads intact. JSON requests use the same byte path,
+  // so existing Scanner Workspace calls remain unchanged.
+  const body = request.method === "GET" || request.method === "DELETE" ? undefined : await request.arrayBuffer();
   try {
     const response = await fetch(target, {
       method: request.method,
-      headers: body ? { "Content-Type": request.headers.get("content-type") ?? "application/json" } : undefined,
+      headers: body ? {
+        "Content-Type": request.headers.get("content-type") ?? "application/json",
+        ...(request.headers.get("x-jovado-filename") ? { "x-jovado-filename": request.headers.get("x-jovado-filename")! } : {}),
+      } : undefined,
       body,
       cache: "no-store",
     });

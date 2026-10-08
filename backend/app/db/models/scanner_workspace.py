@@ -176,3 +176,20 @@ class PositionRecord(Base):
     status: Mapped[str] = mapped_column(String, nullable=False, server_default="OPEN")
     notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class TradingTrackerImport(Base):
+    """Read-only snapshot of a user-imported personal tracker workbook.
+
+    The workbook remains the user's source file.  JOVADO stores only the
+    parsed tracker fields required to present it alongside the private
+    watchlist and research chart.
+    """
+
+    __tablename__ = "trading_tracker_imports"
+    __table_args__ = ({"schema": "india"},)
+
+    import_id: Mapped[str] = mapped_column(String, primary_key=True)
+    source_filename: Mapped[str] = mapped_column(String, nullable=False)
+    snapshot_json: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    imported_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())

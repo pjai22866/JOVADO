@@ -8,10 +8,12 @@ be inspected separately before their deduplicated Combined Radar is used.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from io import BytesIO
 from hashlib import sha256
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from openpyxl import load_workbook
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -29,6 +31,7 @@ from app.db.models.scanner_workspace import (
     StrategyMembershipEvent,
     WatchlistList,
     WatchlistListMember,
+    TradingTrackerImport,
 )
 from app.db.models.prices import Price
 from app.domains.research_v2.scanner_catalog import SCANNER_CATALOG, SCANNER_CATALOG_BY_ID
@@ -462,6 +465,123 @@ def _desk_closes(db: Session, symbols: list[str]) -> dict[str, dict[str, object]
     return latest
 
 
+def _tracker_sheet(workbook, token: str):
+    return next((sheet for sheet in workbook.worksheets if token in sheet.title.casefold()), None)
+
+
+def _tracker_value(value):
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float):
+        return round(value, 8)
+    return value
+
+
+def _tracker_number(value) -> float | None:
+    try:
+        return float(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _tracker_rows(sheet, header_name: str = "Symbol") -> list[dict[str, object]]:
+    """Read populated tracker rows below a named header, never blank formula rows."""
+    if sheet is None:
+        return []
+    header_row = None
+    headers: list[str] = []
+    for row_index, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+        cleaned = [str(value).replace("\n", " ").strip() if value is not None else "" for value in row]
+        if header_name in cleaned:
+            header_row = row_index
+            headers = cleaned
+            break
+    if header_row is None:
+        return []
+    records: list[dict[str, object]] = []
+    for row in sheet.iter_rows(min_row=header_row + 1, values_only=True):
+        values = [_tracker_value(value) for value in row]
+        record = {headers[index]: values[index] for index in range(min(len(headers), len(values))) if headers[index]}
+        if record.get(header_name) not in (None, ""):
+            records.append(record)
+    return records
+
+
+def _tracker_value_by_label(sheet, label: str):
+    if sheet is None:
+        return None
+    for row in sheet.iter_rows(values_only=True):
+        if row and str(row[0]).strip() == label:
+            return _tracker_value(row[1] if len(row) > 1 else None)
+    return None
+
+
+def _tracker_dashboard(journal: list[dict[str, object]]) -> dict[str, object]:
+    pnl = [_tracker_number(row.get("Net P&L (₹)")) for row in journal]
+    pnl = [value for value in pnl if value is not None]
+    wins = [value for value in pnl if value > 0]
+    losses = [value for value in pnl if value < 0]
+    gross_loss = abs(sum(losses))
+    return {
+        "total_trades": len(pnl),
+        "win_rate": round(len(wins) / len(pnl) * 100, 2) if pnl else None,
+        "net_pnl": round(sum(pnl), 2),
+        "average_win": round(sum(wins) / len(wins), 2) if wins else None,
+        "average_loss": round(sum(losses) / len(losses), 2) if losses else None,
+        "profit_factor": round(sum(wins) / gross_loss, 2) if gross_loss else None,
+    }
+
+
+def _parse_trading_tracker_snapshot(payload: bytes) -> dict[str, object]:
+    try:
+        workbook = load_workbook(BytesIO(payload), data_only=True, read_only=True)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Choose a valid .xlsx Trading Tracker file.") from exc
+
+    positions = _tracker_rows(_tracker_sheet(workbook, "position tracker"))
+    partial_exits = _tracker_rows(_tracker_sheet(workbook, "partial exits"))
+    journal = _tracker_rows(_tracker_sheet(workbook, "trade journal"))
+    watchlist = _tracker_rows(_tracker_sheet(workbook, "watchlist"))
+    risk_sheet = _tracker_sheet(workbook, "risk management")
+    charges_sheet = _tracker_sheet(workbook, "charges calculator")
+    capital = _tracker_number(_tracker_value_by_label(risk_sheet, "Total Capital (₹)"))
+    risk_pct = _tracker_number(_tracker_value_by_label(risk_sheet, "Max Risk per Trade (%)"))
+    daily_loss_pct = _tracker_number(_tracker_value_by_label(risk_sheet, "Max Daily Loss Limit (%)"))
+    return {
+        "positions": positions,
+        "partial_exits": partial_exits,
+        "trade_journal": journal,
+        "watchlist": watchlist,
+        "risk_settings": {
+            "capital": capital,
+            "max_risk_per_trade_pct": risk_pct,
+            "max_loss_per_trade": round(capital * risk_pct / 100, 2) if capital is not None and risk_pct is not None else None,
+            "max_daily_loss_pct": daily_loss_pct,
+            "max_daily_loss": round(capital * daily_loss_pct / 100, 2) if capital is not None and daily_loss_pct is not None else None,
+            "max_open_positions": _tracker_value_by_label(risk_sheet, "Max Open Positions"),
+            "max_sector_concentration_pct": _tracker_value_by_label(risk_sheet, "Max Sector Concentration (%)"),
+        },
+        "charges": {
+            "buy_price": _tracker_value_by_label(charges_sheet, "Buy Price (₹)"),
+            "sell_price": _tracker_value_by_label(charges_sheet, "Sell Price (₹)"),
+            "quantity": _tracker_value_by_label(charges_sheet, "Quantity"),
+            "segment": _tracker_value_by_label(charges_sheet, "Segment"),
+            "brokerage_per_trade": _tracker_value_by_label(charges_sheet, "Brokerage/Trade"),
+            "total_charges": _tracker_value_by_label(charges_sheet, "TOTAL CHARGES"),
+            "net_pnl": _tracker_value_by_label(charges_sheet, "Net P&L (after charges)"),
+            "break_even_price": _tracker_value_by_label(charges_sheet, "Break-even Price (₹)"),
+        },
+        "performance": _tracker_dashboard(journal),
+        "warnings": [
+            "Imported values are a saved Excel snapshot. JOVADO does not alter the original workbook.",
+            "Performance is recalculated from completed Trade Journal rows only, not blank formula rows.",
+            "Risk percentages are treated as percentages: 1 means 1%, not 100%.",
+        ],
+    }
+
+
 def _risk_plan_values(payload: RiskPlanRequest) -> tuple[str, int, float, float | None]:
     direction = payload.direction.strip().upper()
     if direction not in {"LONG", "SHORT"}:
@@ -498,12 +618,39 @@ def get_watchlist_desk(db: Session = Depends(get_db)):
     positions = db.scalars(select(PositionRecord).where(PositionRecord.status == "OPEN").order_by(desc(PositionRecord.opened_on))).all()
     closes = _desk_closes(db, list({*symbols, *(row.symbol for row in positions)}))
     plans = db.scalars(select(RiskPlan).order_by(desc(RiskPlan.created_at)).limit(12)).all()
+    tracker = db.scalar(select(TradingTrackerImport).order_by(desc(TradingTrackerImport.imported_at)).limit(1))
     return {
         "lists": [{"list_id": row.list_id, "name": row.name, "sort_order": row.sort_order} for row in list_rows],
         "items": [{"symbol": row.symbol, "notes": row.notes, "flags": flags.get(row.symbol, []), "lists": lists_by_symbol.get(row.symbol, []), "last_close": closes.get(row.symbol, {}).get("close"), "last_close_as_of": closes.get(row.symbol, {}).get("as_of"), "created_at": row.created_at, "updated_at": row.updated_at} for row in rows],
         "available_flags": MANUAL_FLAGS,
         "risk_plans": [{"plan_id": row.plan_id, "symbol": row.symbol, "direction": row.direction, "capital_available": float(row.capital_available), "max_loss": float(row.max_loss), "entry_price": float(row.entry_price), "stop_loss": float(row.stop_loss), "target_price": float(row.target_price) if row.target_price is not None else None, "quantity": row.quantity, "notes": row.notes, "created_at": row.created_at} for row in plans],
         "positions": [{"position_id": row.position_id, "symbol": row.symbol, "direction": row.direction, "opened_on": row.opened_on, "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss), "target_price": float(row.target_price) if row.target_price is not None else None, "notes": row.notes, "last_close": closes.get(row.symbol, {}).get("close"), "last_close_as_of": closes.get(row.symbol, {}).get("as_of")} for row in positions],
+        "tracker_import": ({"import_id": tracker.import_id, "source_filename": tracker.source_filename, "imported_at": tracker.imported_at, "snapshot": tracker.snapshot_json} if tracker else None),
+    }
+
+
+@router.post("/desk/tracker-import", status_code=status.HTTP_201_CREATED)
+async def import_trading_tracker(request: Request, db: Session = Depends(get_db)):
+    """Save a parsed personal tracker snapshot without modifying its workbook."""
+    content = await request.body()
+    if not content:
+        raise HTTPException(status_code=422, detail="Choose an Excel file before importing.")
+    if len(content) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="This tracker is too large. Use an .xlsx file under 8 MB.")
+    snapshot = _parse_trading_tracker_snapshot(content)
+    filename = (request.headers.get("x-jovado-filename") or "Trading_Tracker.xlsx").strip()[:240]
+    row = TradingTrackerImport(import_id=str(uuid4()), source_filename=filename, snapshot_json=snapshot)
+    db.add(row)
+    db.commit()
+    return {
+        "import_id": row.import_id,
+        "source_filename": row.source_filename,
+        "counts": {
+            "watchlist": len(snapshot["watchlist"]),
+            "positions": len(snapshot["positions"]),
+            "partial_exits": len(snapshot["partial_exits"]),
+            "trade_journal": len(snapshot["trade_journal"]),
+        },
     }
 
 

@@ -10,3 +10,4 @@ upstox-python-sdk>=2.29
 pandas>=2.2
 numpy>=2.0
 yfinance>=0.2
+openpyxl>=3.1

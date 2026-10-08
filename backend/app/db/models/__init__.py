@@ -53,6 +53,7 @@ from app.db.models.scanner_workspace import (
     WatchlistListMember,
     RiskPlan,
     PositionRecord,
+    TradingTrackerImport,
 )
 
 __all__ = [
@@ -116,4 +117,5 @@ __all__ = [
     "WatchlistListMember",
     "RiskPlan",
     "PositionRecord",
+    "TradingTrackerImport",
 ]
