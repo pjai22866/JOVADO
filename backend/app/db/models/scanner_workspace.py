@@ -182,6 +182,21 @@ class PositionRecord(Base):
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
 
 
+class PositionExit(Base):
+    """A realised full or partial exit against one manually recorded position."""
+
+    __tablename__ = "position_exits"
+    __table_args__ = (Index("ix_position_exits_position", "position_id", "exited_on"), {"schema": "india"})
+
+    exit_id: Mapped[str] = mapped_column(String, primary_key=True)
+    position_id: Mapped[str] = mapped_column(ForeignKey("india.position_records.position_id", ondelete="CASCADE"), nullable=False)
+    exited_on: Mapped[date] = mapped_column(Date, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    exit_price: Mapped[float] = mapped_column(nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
 class Portfolio(Base):
     """A separately protected personal capital account.
 

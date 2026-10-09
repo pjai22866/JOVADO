@@ -773,8 +773,8 @@ export function savePositionRecord(payload: { symbol: string; direction: "LONG" 
 export interface PortfolioProfile { portfolio_id: string; name: string; created_at?: string; }
 export interface PortfolioOverview {
   portfolio: { portfolio_id: string; name: string; initial_capital: number };
-  summary: { capital: number; deployed: number; free_cash: number; open_risk: number; open_pnl: number; position_count: number };
-  positions: (WatchlistDeskData["positions"][number] & { unrealised_pnl: number | null; maximum_loss: number; capital_deployed: number })[];
+  summary: { capital: number; deployed: number; free_cash: number; open_risk: number; open_pnl: number; booked_pnl: number; position_count: number };
+  positions: (WatchlistDeskData["positions"][number] & { unrealised_pnl: number | null; maximum_loss: number; capital_deployed: number; booked_pnl: number; exits: { exit_id: string; exited_on: string; quantity: number; exit_price: number; notes: string | null; realised_pnl: number }[] })[];
 }
 
 function portfolioHeaders(token: string) { return { "Content-Type": "application/json", "x-jovado-portfolio-session": token }; }
@@ -797,6 +797,10 @@ export function getPortfolioOverview(portfolioId: string, token: string): Promis
 
 export function savePortfolioPosition(portfolioId: string, token: string, payload: { symbol: string; direction: "LONG" | "SHORT"; opened_on: string; entry_price: number; quantity: number; stop_loss: number; target_price: number | null; notes: string | null }): Promise<{ position_id: string; symbol: string; portfolio_id: string }> {
   return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/positions`, { method: "POST", headers: portfolioHeaders(token), body: JSON.stringify(payload) });
+}
+
+export function recordPortfolioPartialExit(portfolioId: string, positionId: string, token: string, payload: { exited_on: string; quantity: number; exit_price: number; notes: string | null }): Promise<{ exit_id: string; position_id: string; remaining_quantity: number; status: string; realised_pnl: number }> {
+  return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/positions/${encodeURIComponent(positionId)}/partial-exits`, { method: "POST", headers: portfolioHeaders(token), body: JSON.stringify(payload) });
 }
 
 export function importTradingTracker(file: File): Promise<{ import_id: string; source_filename: string; counts: { watchlist: number; positions: number; partial_exits: number; trade_journal: number } }> {

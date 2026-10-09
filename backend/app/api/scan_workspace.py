@@ -27,6 +27,7 @@ from app.db.models.scanner_workspace import (
     ManualWatchlistItem,
     PersonalFilter,
     PositionRecord,
+    PositionExit,
     Portfolio,
     PortfolioSession,
     RiskPlan,
@@ -158,6 +159,13 @@ class PositionRecordRequest(BaseModel):
     notes: str | None = None
 
 
+class PositionExitRequest(BaseModel):
+    exited_on: date
+    quantity: int = Field(gt=0)
+    exit_price: float = Field(gt=0)
+    notes: str | None = None
+
+
 class PortfolioCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=48)
     password: str = Field(min_length=8, max_length=256)
@@ -195,19 +203,22 @@ def _portfolio_session(db: Session, request: Request, portfolio_id: str) -> Port
     return session
 
 
-def _open_position_payload(row: PositionRecord, close: dict[str, object] | None) -> dict[str, object]:
+def _open_position_payload(row: PositionRecord, close: dict[str, object] | None, exits: list[PositionExit]) -> dict[str, object]:
     last_close = close.get("close") if close else None
     unrealised = None
     if last_close is not None:
         unrealised = (float(last_close) - float(row.entry_price)) * row.quantity if row.direction == "LONG" else (float(row.entry_price) - float(last_close)) * row.quantity
     maximum_loss = abs(float(row.entry_price) - float(row.stop_loss)) * row.quantity
     capital_deployed = float(row.entry_price) * row.quantity
+    booked_pnl = sum(((float(exit_row.exit_price) - float(row.entry_price)) if row.direction == "LONG" else (float(row.entry_price) - float(exit_row.exit_price))) * exit_row.quantity for exit_row in exits)
     return {
         "position_id": row.position_id, "symbol": row.symbol, "direction": row.direction, "opened_on": row.opened_on,
         "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss),
         "target_price": float(row.target_price) if row.target_price is not None else None, "notes": row.notes,
         "last_close": last_close, "last_close_as_of": close.get("as_of") if close else None,
         "unrealised_pnl": unrealised, "maximum_loss": maximum_loss, "capital_deployed": capital_deployed,
+        "booked_pnl": round(booked_pnl, 2),
+        "exits": [{"exit_id": exit_row.exit_id, "exited_on": exit_row.exited_on, "quantity": exit_row.quantity, "exit_price": float(exit_row.exit_price), "notes": exit_row.notes, "realised_pnl": round(((float(exit_row.exit_price) - float(row.entry_price)) if row.direction == "LONG" else (float(row.entry_price) - float(exit_row.exit_price))) * exit_row.quantity, 2)} for exit_row in exits],
     }
 
 
@@ -708,16 +719,26 @@ def portfolio_overview(portfolio_id: str, request: Request, db: Session = Depend
     portfolio = db.get(Portfolio, portfolio_id)
     if portfolio is None:
         raise HTTPException(status_code=404, detail="Portfolio not found")
-    rows = db.scalars(select(PositionRecord).where(PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN").order_by(desc(PositionRecord.opened_on))).all()
+    portfolio_rows = db.scalars(select(PositionRecord).where(PositionRecord.portfolio_id == portfolio_id).order_by(desc(PositionRecord.opened_on))).all()
+    rows = [row for row in portfolio_rows if row.status == "OPEN"]
     closes = _desk_closes(db, [row.symbol for row in rows])
-    positions = [_open_position_payload(row, closes.get(row.symbol)) for row in rows]
+    exit_rows = db.scalars(select(PositionExit).where(PositionExit.position_id.in_([row.position_id for row in portfolio_rows])).order_by(desc(PositionExit.exited_on), desc(PositionExit.created_at))).all() if portfolio_rows else []
+    exits_by_position: dict[str, list[PositionExit]] = {}
+    for exit_row in exit_rows:
+        exits_by_position.setdefault(exit_row.position_id, []).append(exit_row)
+    positions = [_open_position_payload(row, closes.get(row.symbol), exits_by_position.get(row.position_id, [])) for row in rows]
     deployed = round(sum(float(row["capital_deployed"]) for row in positions), 2)
     open_risk = round(sum(float(row["maximum_loss"]) for row in positions), 2)
     open_pnl = round(sum(float(row["unrealised_pnl"] or 0) for row in positions), 2)
+    position_by_id = {row.position_id: row for row in portfolio_rows}
+    booked_pnl = round(sum(((float(exit_row.exit_price) - float(position_by_id[exit_row.position_id].entry_price)) if position_by_id[exit_row.position_id].direction == "LONG" else (float(position_by_id[exit_row.position_id].entry_price) - float(exit_row.exit_price))) * exit_row.quantity for exit_row in exit_rows), 2)
     capital = float(portfolio.initial_capital)
     return {
         "portfolio": {"portfolio_id": portfolio.portfolio_id, "name": portfolio.name, "initial_capital": capital},
-        "summary": {"capital": capital, "deployed": deployed, "free_cash": round(capital - deployed, 2), "open_risk": open_risk, "open_pnl": open_pnl, "position_count": len(positions)},
+        # Remaining deployment is held at its entry cost.  Realised profit or
+        # loss is cash again, so it belongs in free cash rather than being
+        # silently lost when a user records a partial exit.
+        "summary": {"capital": capital, "deployed": deployed, "free_cash": round(capital - deployed + booked_pnl, 2), "open_risk": open_risk, "open_pnl": open_pnl, "booked_pnl": booked_pnl, "position_count": len(positions)},
         "positions": positions,
     }
 
@@ -734,6 +755,24 @@ def create_portfolio_position(portfolio_id: str, payload: PositionRecordRequest,
     db.add(row)
     db.commit()
     return {"position_id": row.position_id, "symbol": row.symbol, "portfolio_id": portfolio_id}
+
+
+@router.post("/portfolios/{portfolio_id}/positions/{position_id}/partial-exits", status_code=status.HTTP_201_CREATED)
+def record_partial_exit(portfolio_id: str, position_id: str, payload: PositionExitRequest, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    position = db.scalar(select(PositionRecord).where(PositionRecord.position_id == position_id, PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN"))
+    if position is None:
+        raise HTTPException(status_code=404, detail="Open Portfolio position not found")
+    if payload.quantity > position.quantity:
+        raise HTTPException(status_code=422, detail=f"Only {position.quantity} shares remain in this position")
+    exit_row = PositionExit(exit_id=str(uuid4()), position_id=position.position_id, exited_on=payload.exited_on, quantity=payload.quantity, exit_price=payload.exit_price, notes=payload.notes)
+    position.quantity -= payload.quantity
+    if position.quantity == 0:
+        position.status = "CLOSED"
+    db.add(exit_row)
+    db.commit()
+    realised = ((payload.exit_price - float(position.entry_price)) if position.direction == "LONG" else (float(position.entry_price) - payload.exit_price)) * payload.quantity
+    return {"exit_id": exit_row.exit_id, "position_id": position.position_id, "remaining_quantity": position.quantity, "status": position.status, "realised_pnl": round(realised, 2)}
 
 
 @router.get("/desk")

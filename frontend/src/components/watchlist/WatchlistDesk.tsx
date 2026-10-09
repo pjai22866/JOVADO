@@ -10,10 +10,12 @@ import {
   getWatchlistDesk,
   getPortfolioOverview,
   getPortfolios,
+  getLiveChartQuote,
   importTradingTracker,
   createPortfolio,
   saveDeskWatchlistItem,
   savePortfolioPosition,
+  recordPortfolioPartialExit,
   saveRiskPlan,
   unlockPortfolio,
   type PortfolioOverview,
@@ -111,6 +113,81 @@ function PortfolioOverviewPanel({ profiles, activeProfile, overview, busy, onCre
   if (!activeProfile) return <section className="mx-auto max-w-xl rounded-xl border p-6" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Private capital record</p><h2 className="mt-1 text-2xl font-bold">Portfolio Overview</h2><p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Each Portfolio is separate and opens only with its own password. Plans do not appear here until you explicitly record an open position.</p><div className="mt-5 flex gap-2"><button type="button" onClick={() => setMode("unlock")} disabled={!profiles.length} className="min-h-10 rounded-lg px-4 text-sm font-semibold disabled:opacity-40" style={{ backgroundColor: mode === "unlock" ? "var(--accent-dim)" : "transparent" }}>Unlock Portfolio</button><button type="button" onClick={() => setMode("create")} className="min-h-10 rounded-lg px-4 text-sm font-semibold" style={{ backgroundColor: mode === "create" ? "var(--accent-dim)" : "transparent" }}>Create Portfolio</button></div>{mode === "create" ? <form onSubmit={(event) => { event.preventDefault(); onCreate(name, password, Number(capital)); }} className="mt-5 space-y-3"><Field label="Portfolio name" type="text" value={name} onChange={setName} hint="For example: Jaimin — Core Capital" /><Field label="Starting capital (₹)" value={capital} onChange={setCapital} /><Field label="Portfolio password" type="password" value={password} onChange={setPassword} hint="At least 8 characters. It is not stored as plain text." /><button disabled={busy || !name.trim() || password.length < 8 || Number(capital) <= 0} className="min-h-11 w-full rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy ? "Creating…" : "Create and unlock"}</button></form> : <form onSubmit={(event) => { event.preventDefault(); if (targetId) onUnlock(targetId, unlockPassword); }} className="mt-5 space-y-3"><label className="block"><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Portfolio</span><select value={targetId} onChange={(event) => setSelected(event.target.value)} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }}>{profiles.map((profile) => <option key={profile.portfolio_id} value={profile.portfolio_id}>{profile.name}</option>)}</select></label><Field label="Password" type="password" value={unlockPassword} onChange={setUnlockPassword} /><button disabled={busy || !targetId || !unlockPassword} className="min-h-11 w-full rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy ? "Unlocking…" : "Unlock Portfolio"}</button></form>}</section>;
   const summary = overview?.summary;
   return <section className="space-y-5"><header className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Private capital record</p><h2 className="mt-1 text-2xl font-bold">{activeProfile.name}</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Only positions you explicitly record in this Portfolio appear here.</p></div><button type="button" onClick={onLock} className="min-h-11 rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}>Lock Portfolio</button></header><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><Metric label="Total capital" value={money(summary?.capital)} /><Metric label="Deployed" value={money(summary?.deployed)} /><Metric label="Free cash" value={money(summary?.free_cash)} tone="up" /><Metric label="Open risk at stops" value={money(summary?.open_risk)} tone="down" /><Metric label="Open P&L" value={money(summary?.open_pnl)} tone={(summary?.open_pnl ?? 0) >= 0 ? "up" : "down"} /></div><section className="rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><header className="border-b px-4 py-3" style={{ borderColor: "var(--border)" }}><h3 className="font-semibold">Open positions</h3><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{summary?.position_count ?? 0} recorded position{summary?.position_count === 1 ? "" : "s"} · P&L uses the latest local close, not broker data.</p></header><div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm"><thead style={{ color: "var(--text-secondary)" }}><tr><th className="px-3 py-3">Stock</th><th className="px-3 py-3">Opened</th><th className="px-3 py-3">Entry / Stop</th><th className="px-3 py-3">Qty</th><th className="px-3 py-3">Deployed</th><th className="px-3 py-3">At-risk</th><th className="px-3 py-3">Open P&amp;L</th></tr></thead><tbody>{(overview?.positions ?? []).map((position) => <tr key={position.position_id} className="border-t" style={{ borderColor: "var(--border)" }}><td className="px-3 py-3 font-mono font-bold">{position.symbol}<span className="mt-1 block font-sans text-xs font-normal" style={{ color: "var(--text-secondary)" }}>{position.direction}</span></td><td className="px-3 py-3">{fmtDate(position.opened_on)}</td><td className="px-3 py-3 tabular-nums">{money(position.entry_price)}<span className="mt-1 block text-xs" style={{ color: "var(--text-secondary)" }}>Stop {money(position.stop_loss)}</span></td><td className="px-3 py-3">{position.quantity}</td><td className="px-3 py-3 tabular-nums">{money(position.capital_deployed)}</td><td className="px-3 py-3 tabular-nums" style={{ color: "var(--down-text)" }}>{money(position.maximum_loss)}</td><td className="px-3 py-3 font-semibold tabular-nums" style={{ color: (position.unrealised_pnl ?? 0) >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>{money(position.unrealised_pnl)}</td></tr>)}{!overview?.positions.length ? <tr><td colSpan={7} className="px-3 py-10 text-center" style={{ color: "var(--text-secondary)" }}>No actual positions in this Portfolio yet. Use Trade Plans, then choose “Save as open position”.</td></tr> : null}</tbody></table></div></section></section>;
+}
+
+type DisplayPrice = { price: number; asOf: string | null; live: boolean };
+
+function portfolioPnl(position: PortfolioOverview["positions"][number], price: number | null | undefined) {
+  if (price === null || price === undefined) return null;
+  return (position.direction === "LONG" ? price - position.entry_price : position.entry_price - price) * position.quantity;
+}
+
+function PortfolioOpenPositions({ profiles, activeProfile, overview, busy, prices, pricesRefreshing, onCreate, onUnlock, onLock, onRefreshPrices, onPartialExit }: {
+  profiles: PortfolioProfile[]; activeProfile: PortfolioProfile | null; overview: PortfolioOverview | null; busy: boolean;
+  prices: Record<string, DisplayPrice>; pricesRefreshing: boolean;
+  onCreate: (name: string, password: string, capital: number) => void; onUnlock: (portfolioId: string, password: string) => void; onLock: () => void;
+  onRefreshPrices: () => void;
+  onPartialExit: (positionId: string, payload: { exited_on: string; quantity: number; exit_price: number; notes: string | null }) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [capital, setCapital] = useState("");
+  const [password, setPassword] = useState("");
+  const [selectedProfile, setSelectedProfile] = useState("");
+  const [unlockPassword, setUnlockPassword] = useState("");
+  const [mode, setMode] = useState<"unlock" | "create">(profiles.length ? "unlock" : "create");
+  const [selectedPositionId, setSelectedPositionId] = useState("");
+  const [exitDate, setExitDate] = useState(todayDdMmYyyy());
+  const [exitQuantity, setExitQuantity] = useState("");
+  const [exitPrice, setExitPrice] = useState("");
+  const [exitNotes, setExitNotes] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const targetId = selectedProfile || profiles[0]?.portfolio_id || "";
+  const positions = overview?.positions ?? [];
+  const selectedPosition = positions.find((position) => position.position_id === selectedPositionId) ?? positions[0] ?? null;
+  const selectedDisplayPrice = selectedPosition ? prices[selectedPosition.symbol]?.price ?? selectedPosition.last_close : null;
+  const displayedOpenPnl = positions.reduce((total, position) => total + (portfolioPnl(position, prices[position.symbol]?.price ?? position.last_close) ?? 0), 0);
+  const totalEquity = (overview?.summary.capital ?? 0) + (overview?.summary.booked_pnl ?? 0) + displayedOpenPnl;
+
+  useEffect(() => {
+    if (selectedPosition && selectedPosition.position_id !== selectedPositionId) setSelectedPositionId(selectedPosition.position_id);
+  }, [selectedPosition, selectedPositionId]);
+
+  useEffect(() => {
+    if (!selectedPosition) return;
+    setExitQuantity("");
+    setExitPrice(selectedDisplayPrice === null || selectedDisplayPrice === undefined ? "" : String(selectedDisplayPrice));
+    setExitDate(todayDdMmYyyy());
+    setExitNotes("");
+    setFormError(null);
+  }, [selectedPosition?.position_id]);
+
+  if (!activeProfile) return <section className="mx-auto max-w-xl rounded-xl border p-6" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+    <p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Private capital record</p><h2 className="mt-1 text-2xl font-bold">Portfolio Overview</h2>
+    <p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Each Portfolio is separate and opens only with its own password. Trade Plans stay separate until you record an actual entry.</p>
+    <div className="mt-5 flex gap-2"><button type="button" onClick={() => setMode("unlock")} disabled={!profiles.length} className="min-h-10 rounded-lg px-4 text-sm font-semibold disabled:opacity-40" style={{ backgroundColor: mode === "unlock" ? "var(--accent-dim)" : "transparent" }}>Unlock Portfolio</button><button type="button" onClick={() => setMode("create")} className="min-h-10 rounded-lg px-4 text-sm font-semibold" style={{ backgroundColor: mode === "create" ? "var(--accent-dim)" : "transparent" }}>Create Portfolio</button></div>
+    {mode === "create" ? <form onSubmit={(event) => { event.preventDefault(); onCreate(name, password, Number(capital)); }} className="mt-5 space-y-3"><Field label="Portfolio name" type="text" value={name} onChange={setName} hint="For example: Jaimin — Core Capital" /><Field label="Starting capital (₹)" value={capital} onChange={setCapital} /><Field label="Portfolio password" type="password" value={password} onChange={setPassword} hint="At least 8 characters. It is not stored as plain text." /><button disabled={busy || !name.trim() || password.length < 8 || Number(capital) <= 0} className="min-h-11 w-full rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy ? "Creating…" : "Create and unlock"}</button></form> : <form onSubmit={(event) => { event.preventDefault(); if (targetId) onUnlock(targetId, unlockPassword); }} className="mt-5 space-y-3"><label className="block"><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Portfolio</span><select value={targetId} onChange={(event) => setSelectedProfile(event.target.value)} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }}>{profiles.map((profile) => <option key={profile.portfolio_id} value={profile.portfolio_id}>{profile.name}</option>)}</select></label><Field label="Password" type="password" value={unlockPassword} onChange={setUnlockPassword} /><button disabled={busy || !targetId || !unlockPassword} className="min-h-11 w-full rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy ? "Unlocking…" : "Unlock Portfolio"}</button></form>}
+  </section>;
+
+  const submitExit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const isoDate = toIsoDate(exitDate);
+    const quantity = Number(exitQuantity);
+    const price = Number(exitPrice);
+    if (!selectedPosition) return;
+    if (!isoDate) return setFormError("Use DD-MM-YYYY for the booking date.");
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > selectedPosition.quantity) return setFormError(`Enter a whole quantity from 1 to ${selectedPosition.quantity}.`);
+    if (!Number.isFinite(price) || price <= 0) return setFormError("Enter a valid booking price.");
+    setFormError(null);
+    await onPartialExit(selectedPosition.position_id, { exited_on: isoDate, quantity, exit_price: price, notes: exitNotes.trim() || null });
+  };
+
+  return <section className="space-y-5">
+    <header className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Private capital record</p><h2 className="mt-1 text-2xl font-bold">{activeProfile.name}</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Record actual entries from Trade Plans; manage every partial or full exit here.</p></div><div className="flex gap-2"><button type="button" onClick={onRefreshPrices} disabled={pricesRefreshing || !positions.length} className="min-h-11 rounded-lg px-4 text-sm font-semibold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{pricesRefreshing ? "Refreshing…" : "Refresh prices"}</button><button type="button" onClick={onLock} className="min-h-11 rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}>Lock Portfolio</button></div></header>
+    <p className="rounded-lg border px-3 py-2 text-xs" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)", color: "var(--text-secondary)" }}>Prices refresh only when you press the button. Nothing keeps running in the background.</p>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6"><Metric label="Total capital" value={money(overview?.summary.capital)} /><Metric label="Deployed" value={money(overview?.summary.deployed)} /><Metric label="Free cash" value={money(overview?.summary.free_cash)} tone="up" /><Metric label="Realised P&L" value={money(overview?.summary.booked_pnl)} tone={(overview?.summary.booked_pnl ?? 0) >= 0 ? "up" : "down"} /><Metric label="Open P&L" value={money(displayedOpenPnl)} tone={displayedOpenPnl >= 0 ? "up" : "down"} /><Metric label="Indicative equity" value={money(totalEquity)} tone={totalEquity >= (overview?.summary.capital ?? 0) ? "up" : "down"} /></div>
+    <section className="rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><header className="border-b px-4 py-3" style={{ borderColor: "var(--border)" }}><h3 className="font-semibold">Open positions</h3><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{overview?.summary.position_count ?? 0} recorded position{overview?.summary.position_count === 1 ? "" : "s"} · Current price is live only after manual refresh; otherwise it is the latest confirmed close.</p></header><div className="overflow-x-auto"><table className="w-full min-w-[1050px] text-left text-sm"><thead style={{ color: "var(--text-secondary)" }}><tr><th className="px-3 py-3">Stock</th><th className="px-3 py-3">Current price</th><th className="px-3 py-3">Remaining</th><th className="px-3 py-3">Entry / Stop</th><th className="px-3 py-3">Booked P&amp;L</th><th className="px-3 py-3">Open P&amp;L</th><th className="px-3 py-3">Action</th></tr></thead><tbody>{positions.map((position) => { const display = prices[position.symbol]; const current = display?.price ?? position.last_close; const pnl = portfolioPnl(position, current); return <tr key={position.position_id} className="border-t" style={{ borderColor: "var(--border)", backgroundColor: selectedPosition?.position_id === position.position_id ? "var(--accent-dim)" : "transparent" }}><td className="px-3 py-3 font-mono font-bold">{position.symbol}<span className="mt-1 block font-sans text-xs font-normal" style={{ color: "var(--text-secondary)" }}>{position.direction} · opened {fmtDate(position.opened_on)}</span></td><td className="px-3 py-3 tabular-nums">{money(current)}<span className="mt-1 block text-xs" style={{ color: "var(--text-secondary)" }}>{display?.live ? `Live${display.asOf ? ` · ${display.asOf}` : ""}` : `Close · ${fmtDate(position.last_close_as_of)}`}</span></td><td className="px-3 py-3 font-semibold tabular-nums">{position.quantity}</td><td className="px-3 py-3 tabular-nums">{money(position.entry_price)}<span className="mt-1 block text-xs" style={{ color: "var(--text-secondary)" }}>Stop {money(position.stop_loss)}</span></td><td className="px-3 py-3 font-semibold tabular-nums" style={{ color: position.booked_pnl >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>{money(position.booked_pnl)}</td><td className="px-3 py-3 font-semibold tabular-nums" style={{ color: (pnl ?? 0) >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>{money(pnl)}</td><td className="px-3 py-3"><button type="button" onClick={() => setSelectedPositionId(position.position_id)} className="min-h-10 rounded-lg border px-3 text-xs font-semibold" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Manage</button></td></tr>; })}{!positions.length ? <tr><td colSpan={7} className="px-3 py-10 text-center" style={{ color: "var(--text-secondary)" }}>No actual positions in this Portfolio yet. Use Trade Plans, then choose “Save as open position”.</td></tr> : null}</tbody></table></div></section>
+    {selectedPosition ? <section className="rounded-xl border p-4" style={{ borderColor: "var(--accent-up)", backgroundColor: "var(--surface)" }}><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Position management</p><h3 className="mt-1 text-xl font-bold">Partial profit booking — {selectedPosition.symbol}</h3><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Remaining: {selectedPosition.quantity} shares · Entry {money(selectedPosition.entry_price)} · Current {money(selectedDisplayPrice)}</p></div><p className="text-sm font-semibold tabular-nums" style={{ color: selectedPosition.booked_pnl >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>Booked so far: {money(selectedPosition.booked_pnl)}</p></div><form onSubmit={(event) => void submitExit(event)} className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-5"><Field label="Booking date" type="text" value={exitDate} onChange={setExitDate} hint="DD-MM-YYYY" /><Field label={`Quantity (max ${selectedPosition.quantity})`} value={exitQuantity} onChange={setExitQuantity} /><Field label="Exit price (₹)" value={exitPrice} onChange={setExitPrice} /><Field label="Notes" type="text" value={exitNotes} onChange={setExitNotes} hint="Optional" /><div className="flex flex-col justify-end"><button disabled={busy || !exitQuantity || !exitPrice} className="min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy ? "Saving…" : "Record partial booking"}</button></div></form>{formError ? <p role="alert" className="mt-3 text-sm font-medium" style={{ color: "var(--down-text)" }}>{formError}</p> : null}<p className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>Estimated realised P&amp;L: <span className="font-semibold tabular-nums" style={{ color: (selectedPosition.direction === "LONG" ? Number(exitPrice) - selectedPosition.entry_price : selectedPosition.entry_price - Number(exitPrice)) * Number(exitQuantity || 0) >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>{money((selectedPosition.direction === "LONG" ? Number(exitPrice) - selectedPosition.entry_price : selectedPosition.entry_price - Number(exitPrice)) * Number(exitQuantity || 0))}</span></p>{selectedPosition.exits.length ? <div className="mt-4 overflow-x-auto border-t pt-4" style={{ borderColor: "var(--border)" }}><p className="mb-2 text-sm font-semibold">Booking history</p><table className="w-full min-w-[560px] text-left text-sm"><thead style={{ color: "var(--text-secondary)" }}><tr><th className="py-2">Date</th><th className="py-2">Qty</th><th className="py-2">Exit price</th><th className="py-2">Realised P&amp;L</th><th className="py-2">Notes</th></tr></thead><tbody>{selectedPosition.exits.map((exit) => <tr key={exit.exit_id} className="border-t" style={{ borderColor: "var(--border)" }}><td className="py-2">{fmtDate(exit.exited_on)}</td><td className="py-2">{exit.quantity}</td><td className="py-2 tabular-nums">{money(exit.exit_price)}</td><td className="py-2 font-semibold tabular-nums" style={{ color: exit.realised_pnl >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>{money(exit.realised_pnl)}</td><td className="py-2">{exit.notes || "—"}</td></tr>)}</tbody></table></div> : null}</section> : null}
+  </section>;
 }
 
 function WatchlistBoard({ data, selectedList, selectedSymbol, onOpen, newListName, onNewListNameChange, onCreateList, creatingList }: { data: WatchlistDeskData; selectedList: string; selectedSymbol: string | null; onOpen: (listId: string, symbol: string) => void; newListName: string; onNewListNameChange: (value: string) => void; onCreateList: (event: React.FormEvent) => void; creatingList: boolean }) {
@@ -322,6 +399,8 @@ export function PortfolioOverviewDesk() {
   const [overview, setOverview] = useState<PortfolioOverview | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [prices, setPrices] = useState<Record<string, DisplayPrice>>({});
+  const [pricesRefreshing, setPricesRefreshing] = useState(false);
 
   async function refresh(profile: PortfolioProfile, sessionToken: string) {
     const next = await getPortfolioOverview(profile.portfolio_id, sessionToken);
@@ -371,7 +450,33 @@ export function PortfolioOverviewDesk() {
     sessionStorage.removeItem("jovado-active-portfolio");
     setActiveProfile(null); setToken(null); setOverview(null); setNotice("Portfolio locked.");
   }
-  return <main className="mx-auto max-w-[1900px] space-y-5 px-4 py-6 md:px-6 md:py-8"><header><p className="text-xs font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Private capital workspace</p><h1 className="mt-1 font-[family-name:var(--font-heading)] text-3xl font-bold">Portfolio Overview</h1><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Capital, open positions, risk and indicative P&amp;L are kept separate for each protected Portfolio.</p></header>{notice ? <p role="status" className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: "var(--accent-up)", backgroundColor: "var(--accent-dim)", color: "var(--text-primary)" }}>{notice}</p> : null}<PortfolioOverviewPanel profiles={profiles} activeProfile={activeProfile} overview={overview} busy={busy} onCreate={createNew} onUnlock={unlockExisting} onLock={lock} /></main>;
+  async function refreshPrices() {
+    if (!overview?.positions.length) return;
+    try {
+      setPricesRefreshing(true);
+      const results = await Promise.allSettled(overview.positions.map(async (position) => ({ symbol: position.symbol, quote: await getLiveChartQuote(position.symbol) })));
+      const next: Record<string, DisplayPrice> = {};
+      for (const result of results) {
+        if (result.status !== "fulfilled") continue;
+        const { symbol, quote } = result.value;
+        if (quote.status === "LIVE" && typeof quote.ltp === "number") next[symbol] = { price: quote.ltp, asOf: quote.retrieved_at ?? null, live: true };
+      }
+      setPrices((current) => ({ ...current, ...next }));
+      setNotice(Object.keys(next).length ? `Updated live prices for ${Object.keys(next).length} position${Object.keys(next).length === 1 ? "" : "s"}.` : "Live prices are unavailable right now. Showing the latest confirmed closes.");
+    } catch { setNotice("Live prices are unavailable right now. Showing the latest confirmed closes."); }
+    finally { setPricesRefreshing(false); }
+  }
+  async function partialExit(positionId: string, payload: { exited_on: string; quantity: number; exit_price: number; notes: string | null }) {
+    if (!activeProfile || !token) return;
+    try {
+      setBusy(true);
+      const result = await recordPortfolioPartialExit(activeProfile.portfolio_id, positionId, token, payload);
+      await refresh(activeProfile, token);
+      setNotice(`${result.remaining_quantity} share${result.remaining_quantity === 1 ? "" : "s"} remain open. Realised P&L: ${money(result.realised_pnl)}.`);
+    } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not record this partial booking."); }
+    finally { setBusy(false); }
+  }
+  return <main className="mx-auto max-w-[1900px] space-y-5 px-4 py-6 md:px-6 md:py-8"><header><p className="text-xs font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Private capital workspace</p><h1 className="mt-1 font-[family-name:var(--font-heading)] text-3xl font-bold">Portfolio Overview</h1><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Capital, open positions, risk and indicative P&amp;L are kept separate for each protected Portfolio.</p></header>{notice ? <p role="status" className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: "var(--accent-up)", backgroundColor: "var(--accent-dim)", color: "var(--text-primary)" }}>{notice}</p> : null}<PortfolioOpenPositions profiles={profiles} activeProfile={activeProfile} overview={overview} busy={busy} prices={prices} pricesRefreshing={pricesRefreshing} onCreate={createNew} onUnlock={unlockExisting} onLock={lock} onRefreshPrices={() => void refreshPrices()} onPartialExit={partialExit} /></main>;
 }
 
 function TrackerView({ data, onOpenChart }: { data: NonNullable<WatchlistDeskData["tracker_import"]>["snapshot"]; onOpenChart: (symbol: string) => void }) {
