@@ -157,6 +157,14 @@ class RiskPlan(Base):
     stop_loss: Mapped[float] = mapped_column(nullable=False)
     target_price: Mapped[float | None] = mapped_column(nullable=True)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    sizing_mode: Mapped[str] = mapped_column(String, nullable=False, server_default="MAX_LOSS")
+    instrument_type: Mapped[str] = mapped_column(String, nullable=False, server_default="EQUITY")
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    strike_price: Mapped[float | None] = mapped_column(nullable=True)
+    option_side: Mapped[str | None] = mapped_column(String)
+    lot_size: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    setup: Mapped[str | None] = mapped_column(String)
+    thesis: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)
     # Plans are intentionally allowed to remain outside a portfolio. A plan is
     # research until the user explicitly records a real position.
@@ -177,6 +185,13 @@ class PositionRecord(Base):
     stop_loss: Mapped[float] = mapped_column(nullable=False)
     target_price: Mapped[float | None] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(String, nullable=False, server_default="OPEN")
+    instrument_type: Mapped[str] = mapped_column(String, nullable=False, server_default="EQUITY")
+    expiry_date: Mapped[date | None] = mapped_column(Date)
+    strike_price: Mapped[float | None] = mapped_column(nullable=True)
+    option_side: Mapped[str | None] = mapped_column(String)
+    lot_size: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    setup: Mapped[str | None] = mapped_column(String)
+    thesis: Mapped[str | None] = mapped_column(Text)
     notes: Mapped[str | None] = mapped_column(Text)
     portfolio_id: Mapped[str | None] = mapped_column(ForeignKey("india.portfolios.portfolio_id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
@@ -197,6 +212,8 @@ class PositionExit(Base):
     # rewrite the realised history of an earlier parcel.
     cost_basis: Mapped[float | None] = mapped_column(nullable=True)
     charges: Mapped[float] = mapped_column(nullable=False, server_default="0")
+    exit_reason: Mapped[str | None] = mapped_column(String)
+    is_final_exit: Mapped[bool] = mapped_column(nullable=False, server_default="false")
     notes: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
 

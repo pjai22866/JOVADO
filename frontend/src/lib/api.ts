@@ -760,13 +760,13 @@ export function saveDeskWatchlistItem(payload: { symbol: string; notes: string |
   return scannerWorkspaceFetch("/desk/items", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 }
 
-export interface RiskPlanInput { symbol: string; direction: "LONG" | "SHORT"; capital_available: number; max_loss: number; entry_price: number; stop_loss: number; target_price: number | null; notes: string | null; }
+export interface RiskPlanInput { symbol: string; direction: "LONG" | "SHORT"; sizing_mode: "QUANTITY" | "FIXED_CAPITAL" | "MAX_LOSS"; sizing_value: number; entry_price: number; stop_loss: number; target_price: number | null; instrument_type: "EQUITY" | "INDEX" | "FUTURE" | "STOCK_OPTION" | "INDEX_OPTION" | "OTHER"; expiry_date: string | null; strike_price: number | null; option_side: "CALL" | "PUT" | null; lot_size: number; setup: string | null; thesis: string | null; notes: string | null; }
 
 export function saveRiskPlan(payload: RiskPlanInput): Promise<{ plan_id: string; symbol: string; quantity: number; risk_per_share: number; capital_required: number; maximum_loss: number; reward_risk: number | null }> {
   return scannerWorkspaceFetch("/desk/risk-plans", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 }
 
-export function savePositionRecord(payload: { symbol: string; direction: "LONG" | "SHORT"; opened_on: string; entry_price: number; quantity: number; stop_loss: number; target_price: number | null; notes: string | null }): Promise<{ position_id: string; symbol: string }> {
+export function savePositionRecord(payload: Omit<RiskPlanInput, "sizing_mode" | "sizing_value"> & { opened_on: string; quantity: number }): Promise<{ position_id: string; symbol: string }> {
   return scannerWorkspaceFetch("/desk/positions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 }
 
@@ -795,11 +795,11 @@ export function getPortfolioOverview(portfolioId: string, token: string): Promis
   return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/overview`, { headers: portfolioHeaders(token) });
 }
 
-export function savePortfolioPosition(portfolioId: string, token: string, payload: { symbol: string; direction: "LONG" | "SHORT"; opened_on: string; entry_price: number; quantity: number; stop_loss: number; target_price: number | null; notes: string | null }): Promise<{ position_id: string; symbol: string; portfolio_id: string }> {
+export function savePortfolioPosition(portfolioId: string, token: string, payload: Omit<RiskPlanInput, "sizing_mode" | "sizing_value"> & { opened_on: string; quantity: number }): Promise<{ position_id: string; symbol: string; portfolio_id: string }> {
   return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/positions`, { method: "POST", headers: portfolioHeaders(token), body: JSON.stringify(payload) });
 }
 
-export function recordPortfolioPartialExit(portfolioId: string, positionId: string, token: string, payload: { exited_on: string; quantity: number; exit_price: number; charges: number; notes: string | null }): Promise<{ exit_id: string; position_id: string; remaining_quantity: number; status: string; gross_pnl: number; charges: number; realised_pnl: number }> {
+export function recordPortfolioPartialExit(portfolioId: string, positionId: string, token: string, payload: { exited_on: string; quantity: number; exit_price: number; charges: number; exit_reason: string | null; notes: string | null }): Promise<{ exit_id: string; position_id: string; remaining_quantity: number; status: string; gross_pnl: number; charges: number; realised_pnl: number }> {
   return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/positions/${encodeURIComponent(positionId)}/partial-exits`, { method: "POST", headers: portfolioHeaders(token), body: JSON.stringify(payload) });
 }
 
@@ -810,8 +810,8 @@ export function addPortfolioPositionShares(portfolioId: string, positionId: stri
 export interface TradeGateData { symbol: string; as_of: string | null; last_close: number | null; checks: { key: string; label: string; source: "automatic" | "manual"; status: "PASS" | "FAIL" | "NOT_CHECKED"; detail: string }[]; saved_review?: { review_id: string; setup: string | null; decision: string; checklist: Record<string, "PASS" | "FAIL" | "NOT_CHECKED">; notes: string | null; reviewed_on: string }; }
 export function getPortfolioTradeGate(portfolioId: string, token: string, symbol: string): Promise<TradeGateData> { return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/trade-gate/${encodeURIComponent(symbol)}`, { headers: portfolioHeaders(token) }); }
 export function savePortfolioTradeGate(portfolioId: string, token: string, payload: { symbol: string; setup: string | null; decision: "SEND_TO_TRADE_PLAN" | "WATCH" | "DO_NOT_TRADE" | "OVERRIDE"; checklist: Record<string, "PASS" | "FAIL" | "NOT_CHECKED">; notes: string | null; reviewed_on: string }): Promise<{ review_id: string; symbol: string; decision: string; reviewed_on: string }> { return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/trade-gate`, { method: "POST", headers: portfolioHeaders(token), body: JSON.stringify(payload) }); }
-export interface PortfolioPerformance { summary: { realised_events: number; win_rate: number | null; net_pnl: number; average_win: number | null; average_loss: number | null; profit_factor: number | null }; ledger: { event: string; symbol: string; date: string; quantity: number; entry_price?: number; exit_price?: number; gross_pnl?: number; charges: number; realised_pnl?: number; notes: string | null }[]; }
-export function getPortfolioPerformance(portfolioId: string, token: string): Promise<PortfolioPerformance> { return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/performance`, { headers: portfolioHeaders(token) }); }
+export interface PortfolioPerformance { summary: { realised_events: number; win_rate: number | null; net_pnl: number; average_win: number | null; average_loss: number | null; profit_factor: number | null; today_pnl: number; week_pnl: number; month_pnl: number }; calendar: { date: string; net_pnl: number; exit_count: number }[]; calendar_month: { year: number; month: number }; setup_analysis: { setup: string; trades: number; wins: number; losses: number; win_rate: number | null; net_pnl: number; average_r: number | null }[]; ledger: { event: string; symbol: string; date: string; quantity: number; instrument_type?: string; setup?: string; thesis?: string | null; entry_price?: number; exit_price?: number; gross_pnl?: number; charges: number; realised_pnl?: number; exit_reason?: string | null; r_multiple?: number | null; notes: string | null }[]; }
+export function getPortfolioPerformance(portfolioId: string, token: string, year?: number, month?: number): Promise<PortfolioPerformance> { const query = year && month ? `?year=${year}&month=${month}` : ""; return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/performance${query}`, { headers: portfolioHeaders(token) }); }
 export interface DailyJournalEntry { journal_id: string; entry_date: string; notes: string; }
 export function getPortfolioJournal(portfolioId: string, token: string): Promise<{ entries: DailyJournalEntry[] }> { return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/journal`, { headers: portfolioHeaders(token) }); }
 export function savePortfolioJournal(portfolioId: string, token: string, payload: { entry_date: string; notes: string }): Promise<DailyJournalEntry> { return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(portfolioId)}/journal`, { method: "POST", headers: portfolioHeaders(token), body: JSON.stringify(payload) }); }

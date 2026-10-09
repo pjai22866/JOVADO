@@ -143,11 +143,18 @@ class WatchlistListRequest(BaseModel):
 class RiskPlanRequest(BaseModel):
     symbol: str
     direction: str = "LONG"
-    capital_available: float = Field(gt=0)
-    max_loss: float = Field(gt=0)
+    sizing_mode: str = "MAX_LOSS"
+    sizing_value: float = Field(gt=0)
     entry_price: float = Field(gt=0)
     stop_loss: float = Field(gt=0)
     target_price: float | None = Field(default=None, gt=0)
+    instrument_type: str = "EQUITY"
+    expiry_date: date | None = None
+    strike_price: float | None = Field(default=None, gt=0)
+    option_side: str | None = None
+    lot_size: int = Field(default=1, gt=0)
+    setup: str | None = Field(default=None, max_length=80)
+    thesis: str | None = None
     notes: str | None = None
 
 
@@ -159,6 +166,13 @@ class PositionRecordRequest(BaseModel):
     quantity: int = Field(gt=0)
     stop_loss: float = Field(gt=0)
     target_price: float | None = Field(default=None, gt=0)
+    instrument_type: str = "EQUITY"
+    expiry_date: date | None = None
+    strike_price: float | None = Field(default=None, gt=0)
+    option_side: str | None = None
+    lot_size: int = Field(default=1, gt=0)
+    setup: str | None = Field(default=None, max_length=80)
+    thesis: str | None = None
     notes: str | None = None
 
 
@@ -167,6 +181,7 @@ class PositionExitRequest(BaseModel):
     quantity: int = Field(gt=0)
     exit_price: float = Field(gt=0)
     charges: float = Field(default=0, ge=0)
+    exit_reason: str | None = Field(default=None, max_length=80)
     notes: str | None = None
 
 
@@ -237,7 +252,9 @@ def _exit_payload(row: PositionRecord, exit_row: PositionExit) -> dict[str, obje
     basis = _exit_cost_basis(row, exit_row)
     gross = ((float(exit_row.exit_price) - basis) if row.direction == "LONG" else (basis - float(exit_row.exit_price))) * exit_row.quantity
     charges = float(exit_row.charges or 0)
-    return {"exit_id": exit_row.exit_id, "exited_on": exit_row.exited_on, "quantity": exit_row.quantity, "exit_price": float(exit_row.exit_price), "cost_basis": basis, "gross_pnl": round(gross, 2), "charges": charges, "notes": exit_row.notes, "realised_pnl": round(gross - charges, 2)}
+    risk_per_unit = abs(basis - float(row.stop_loss))
+    realised = round(gross - charges, 2)
+    return {"exit_id": exit_row.exit_id, "exited_on": exit_row.exited_on, "quantity": exit_row.quantity, "exit_price": float(exit_row.exit_price), "cost_basis": basis, "gross_pnl": round(gross, 2), "charges": charges, "exit_reason": exit_row.exit_reason, "is_final_exit": bool(exit_row.is_final_exit), "notes": exit_row.notes, "realised_pnl": realised, "r_multiple": round(realised / (risk_per_unit * exit_row.quantity), 2) if risk_per_unit else None}
 
 
 def _open_position_payload(row: PositionRecord, close: dict[str, object] | None, exits: list[PositionExit], additions: list[PositionAddition]) -> dict[str, object]:
@@ -251,7 +268,7 @@ def _open_position_payload(row: PositionRecord, close: dict[str, object] | None,
     booked_pnl = sum(float(exit_row["realised_pnl"]) for exit_row in exit_payloads)
     return {
         "position_id": row.position_id, "symbol": row.symbol, "direction": row.direction, "opened_on": row.opened_on,
-        "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss),
+        "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss), "instrument_type": row.instrument_type, "expiry_date": row.expiry_date, "strike_price": float(row.strike_price) if row.strike_price is not None else None, "option_side": row.option_side, "lot_size": row.lot_size, "setup": row.setup, "thesis": row.thesis,
         "target_price": float(row.target_price) if row.target_price is not None else None, "notes": row.notes,
         "last_close": last_close, "last_close_as_of": close.get("as_of") if close else None,
         "unrealised_pnl": unrealised, "maximum_loss": maximum_loss, "capital_deployed": capital_deployed,
@@ -696,7 +713,7 @@ def _parse_trading_tracker_snapshot(payload: bytes) -> dict[str, object]:
     }
 
 
-def _risk_plan_values(payload: RiskPlanRequest) -> tuple[str, int, float, float | None]:
+def _risk_plan_values(payload: RiskPlanRequest) -> tuple[str, str, int, float, float | None, float, float]:
     direction = payload.direction.strip().upper()
     if direction not in {"LONG", "SHORT"}:
         raise HTTPException(status_code=422, detail="Direction must be LONG or SHORT")
@@ -709,11 +726,35 @@ def _risk_plan_values(payload: RiskPlanRequest) -> tuple[str, int, float, float 
         raise HTTPException(status_code=422, detail="For a short plan, stop loss must be above entry")
     if payload.target_price is not None and ((direction == "LONG" and payload.target_price <= payload.entry_price) or (direction == "SHORT" and payload.target_price >= payload.entry_price)):
         raise HTTPException(status_code=422, detail="Target must be on the reward side of entry")
-    quantity = int(min(payload.capital_available // payload.entry_price, payload.max_loss // risk_per_share))
+    sizing_mode = payload.sizing_mode.strip().upper()
+    if sizing_mode not in {"QUANTITY", "FIXED_CAPITAL", "MAX_LOSS"}:
+        raise HTTPException(status_code=422, detail="Sizing mode must be QUANTITY, FIXED_CAPITAL or MAX_LOSS")
+    if sizing_mode == "QUANTITY":
+        quantity = int(payload.sizing_value)
+    elif sizing_mode == "FIXED_CAPITAL":
+        quantity = int(payload.sizing_value // payload.entry_price)
+    else:
+        quantity = int(payload.sizing_value // risk_per_share)
     if quantity < 1:
-        raise HTTPException(status_code=422, detail="Capital or maximum loss does not cover one share at this entry and stop")
+        raise HTTPException(status_code=422, detail="The selected sizing value does not cover one unit at this entry and stop")
     reward_risk = abs(payload.target_price - payload.entry_price) / risk_per_share if payload.target_price is not None else None
-    return direction, quantity, risk_per_share, reward_risk
+    capital_required = quantity * payload.entry_price
+    maximum_loss = quantity * risk_per_share
+    return direction, sizing_mode, quantity, risk_per_share, reward_risk, capital_required, maximum_loss
+
+
+def _instrument_fields(instrument_type: str, expiry_date: date | None, strike_price: float | None, option_side: str | None, lot_size: int) -> tuple[str, date | None, float | None, str | None, int]:
+    kind = instrument_type.strip().upper()
+    allowed = {"EQUITY", "INDEX", "FUTURE", "STOCK_OPTION", "INDEX_OPTION", "OTHER"}
+    if kind not in allowed:
+        raise HTTPException(status_code=422, detail="Choose a valid instrument type")
+    side = option_side.strip().upper() if option_side else None
+    if kind in {"STOCK_OPTION", "INDEX_OPTION"}:
+        if expiry_date is None or strike_price is None or side not in {"CALL", "PUT"}:
+            raise HTTPException(status_code=422, detail="Options need expiry, strike price and Call or Put")
+    elif side is not None:
+        raise HTTPException(status_code=422, detail="Call or Put applies only to options")
+    return kind, expiry_date, strike_price, side, lot_size
 
 
 @router.get("/portfolios")
@@ -796,7 +837,8 @@ def create_portfolio_position(portfolio_id: str, payload: PositionRecordRequest,
     direction = payload.direction.strip().upper()
     if direction not in {"LONG", "SHORT"}:
         raise HTTPException(status_code=422, detail="Direction must be LONG or SHORT")
-    row = PositionRecord(position_id=str(uuid4()), portfolio_id=portfolio_id, symbol=payload.symbol.strip().upper(), direction=direction, opened_on=payload.opened_on, entry_price=payload.entry_price, quantity=payload.quantity, stop_loss=payload.stop_loss, target_price=payload.target_price, notes=payload.notes)
+    instrument_type, expiry_date, strike_price, option_side, lot_size = _instrument_fields(payload.instrument_type, payload.expiry_date, payload.strike_price, payload.option_side, payload.lot_size)
+    row = PositionRecord(position_id=str(uuid4()), portfolio_id=portfolio_id, symbol=payload.symbol.strip().upper(), direction=direction, opened_on=payload.opened_on, entry_price=payload.entry_price, quantity=payload.quantity, stop_loss=payload.stop_loss, target_price=payload.target_price, instrument_type=instrument_type, expiry_date=expiry_date, strike_price=strike_price, option_side=option_side, lot_size=lot_size, setup=payload.setup.strip() if payload.setup else None, thesis=payload.thesis.strip() if payload.thesis else None, notes=payload.notes)
     db.add(row)
     db.commit()
     return {"position_id": row.position_id, "symbol": row.symbol, "portfolio_id": portfolio_id}
@@ -810,7 +852,8 @@ def record_partial_exit(portfolio_id: str, position_id: str, payload: PositionEx
         raise HTTPException(status_code=404, detail="Open Portfolio position not found")
     if payload.quantity > position.quantity:
         raise HTTPException(status_code=422, detail=f"Only {position.quantity} shares remain in this position")
-    exit_row = PositionExit(exit_id=str(uuid4()), position_id=position.position_id, exited_on=payload.exited_on, quantity=payload.quantity, exit_price=payload.exit_price, cost_basis=position.entry_price, charges=payload.charges, notes=payload.notes)
+    is_final_exit = payload.quantity == position.quantity
+    exit_row = PositionExit(exit_id=str(uuid4()), position_id=position.position_id, exited_on=payload.exited_on, quantity=payload.quantity, exit_price=payload.exit_price, cost_basis=position.entry_price, charges=payload.charges, exit_reason=payload.exit_reason.strip() if payload.exit_reason else None, is_final_exit=is_final_exit, notes=payload.notes)
     position.quantity -= payload.quantity
     if position.quantity == 0:
         position.status = "CLOSED"
@@ -901,18 +944,42 @@ def save_trade_gate(portfolio_id: str, payload: TradeGateReviewRequest, request:
 
 
 @router.get("/portfolios/{portfolio_id}/performance")
-def portfolio_performance(portfolio_id: str, request: Request, db: Session = Depends(get_db)):
+def portfolio_performance(portfolio_id: str, request: Request, year: int | None = None, month: int | None = None, db: Session = Depends(get_db)):
     _portfolio_session(db, request, portfolio_id)
     positions = db.scalars(select(PositionRecord).where(PositionRecord.portfolio_id == portfolio_id)).all()
     position_map = {position.position_id: position for position in positions}
     exits = db.scalars(select(PositionExit).where(PositionExit.position_id.in_(list(position_map))).order_by(desc(PositionExit.exited_on), desc(PositionExit.created_at))).all() if position_map else []
     additions = db.scalars(select(PositionAddition).where(PositionAddition.position_id.in_(list(position_map))).order_by(desc(PositionAddition.added_on), desc(PositionAddition.created_at))).all() if position_map else []
-    exit_events = [{"event": "Partial exit" if position_map[exit_row.position_id].status == "OPEN" else "Exit", "symbol": position_map[exit_row.position_id].symbol, "date": exit_row.exited_on, **_exit_payload(position_map[exit_row.position_id], exit_row)} for exit_row in exits]
+    exit_events = [{"event": "Exit" if exit_row.is_final_exit else "Partial exit", "symbol": position_map[exit_row.position_id].symbol, "instrument_type": position_map[exit_row.position_id].instrument_type, "setup": position_map[exit_row.position_id].setup or "Unclassified", "thesis": position_map[exit_row.position_id].thesis, "date": exit_row.exited_on, **_exit_payload(position_map[exit_row.position_id], exit_row)} for exit_row in exits]
     addition_events = [{"event": "Added shares", "symbol": position_map[addition.position_id].symbol, "date": addition.added_on, "quantity": addition.quantity, "entry_price": float(addition.entry_price), "charges": float(addition.charges or 0), "notes": addition.notes} for addition in additions]
     net_values = [float(event["realised_pnl"]) for event in exit_events]
     wins = [value for value in net_values if value > 0]
     losses = [value for value in net_values if value < 0]
-    return {"summary": {"realised_events": len(exit_events), "win_rate": round(len(wins) / len(net_values) * 100, 1) if net_values else None, "net_pnl": round(sum(net_values), 2), "average_win": round(sum(wins) / len(wins), 2) if wins else None, "average_loss": round(sum(losses) / len(losses), 2) if losses else None, "profit_factor": round(sum(wins) / abs(sum(losses)), 2) if losses else None}, "ledger": sorted(exit_events + addition_events, key=lambda event: event["date"], reverse=True)}
+    today = date.today()
+    week_start = today.fromordinal(today.toordinal() - today.weekday())
+    month_start = today.replace(day=1)
+    def realised_since(start: date) -> float:
+        return round(sum(float(event["realised_pnl"]) for event in exit_events if event["date"] >= start), 2)
+    by_day: dict[date, dict[str, object]] = {}
+    for event in exit_events:
+        entry = by_day.setdefault(event["date"], {"date": event["date"], "net_pnl": 0.0, "exit_count": 0})
+        entry["net_pnl"] = round(float(entry["net_pnl"]) + float(event["realised_pnl"]), 2)
+        entry["exit_count"] = int(entry["exit_count"]) + 1
+    setups: dict[str, list[dict[str, object]]] = {}
+    for event in exit_events:
+        setups.setdefault(str(event["setup"]), []).append(event)
+    setup_analysis = []
+    for setup, events in setups.items():
+        values = [float(event["realised_pnl"]) for event in events]
+        wins_for_setup = [value for value in values if value > 0]
+        r_values = [float(event["r_multiple"]) for event in events if event["r_multiple"] is not None]
+        setup_analysis.append({"setup": setup, "trades": len(events), "wins": len(wins_for_setup), "losses": len([value for value in values if value < 0]), "win_rate": round(len(wins_for_setup) / len(events) * 100, 1) if events else None, "net_pnl": round(sum(values), 2), "average_r": round(sum(r_values) / len(r_values), 2) if r_values else None})
+    selected_year = year or today.year
+    selected_month = month or today.month
+    if not 1 <= selected_month <= 12:
+        raise HTTPException(status_code=422, detail="Month must be between 1 and 12")
+    calendar = [entry for entry in by_day.values() if entry["date"].year == selected_year and entry["date"].month == selected_month]
+    return {"summary": {"realised_events": len(exit_events), "win_rate": round(len(wins) / len(net_values) * 100, 1) if net_values else None, "net_pnl": round(sum(net_values), 2), "average_win": round(sum(wins) / len(wins), 2) if wins else None, "average_loss": round(sum(losses) / len(losses), 2) if losses else None, "profit_factor": round(sum(wins) / abs(sum(losses)), 2) if losses else None, "today_pnl": realised_since(today), "week_pnl": realised_since(week_start), "month_pnl": realised_since(month_start)}, "calendar": sorted(calendar, key=lambda entry: entry["date"]), "calendar_month": {"year": selected_year, "month": selected_month}, "setup_analysis": sorted(setup_analysis, key=lambda entry: float(entry["net_pnl"]), reverse=True), "ledger": sorted(exit_events + addition_events, key=lambda event: event["date"], reverse=True)}
 
 
 @router.get("/portfolios/{portfolio_id}/journal")
@@ -1041,11 +1108,12 @@ def save_desk_watchlist_item(payload: DeskWatchlistItemRequest, db: Session = De
 
 @router.post("/desk/risk-plans", status_code=status.HTTP_201_CREATED)
 def create_risk_plan(payload: RiskPlanRequest, db: Session = Depends(get_db)):
-    direction, quantity, risk_per_share, reward_risk = _risk_plan_values(payload)
-    row = RiskPlan(plan_id=str(uuid4()), symbol=payload.symbol.strip().upper(), direction=direction, capital_available=payload.capital_available, max_loss=payload.max_loss, entry_price=payload.entry_price, stop_loss=payload.stop_loss, target_price=payload.target_price, quantity=quantity, notes=payload.notes)
+    direction, sizing_mode, quantity, risk_per_share, reward_risk, capital_required, maximum_loss = _risk_plan_values(payload)
+    instrument_type, expiry_date, strike_price, option_side, lot_size = _instrument_fields(payload.instrument_type, payload.expiry_date, payload.strike_price, payload.option_side, payload.lot_size)
+    row = RiskPlan(plan_id=str(uuid4()), symbol=payload.symbol.strip().upper(), direction=direction, capital_available=capital_required, max_loss=maximum_loss, entry_price=payload.entry_price, stop_loss=payload.stop_loss, target_price=payload.target_price, quantity=quantity, sizing_mode=sizing_mode, instrument_type=instrument_type, expiry_date=expiry_date, strike_price=strike_price, option_side=option_side, lot_size=lot_size, setup=payload.setup.strip() if payload.setup else None, thesis=payload.thesis.strip() if payload.thesis else None, notes=payload.notes)
     db.add(row)
     db.commit()
-    return {"plan_id": row.plan_id, "symbol": row.symbol, "quantity": quantity, "risk_per_share": risk_per_share, "capital_required": quantity * payload.entry_price, "maximum_loss": quantity * risk_per_share, "reward_risk": reward_risk}
+    return {"plan_id": row.plan_id, "symbol": row.symbol, "quantity": quantity, "risk_per_share": risk_per_share, "capital_required": capital_required, "maximum_loss": maximum_loss, "reward_risk": reward_risk}
 
 
 @router.post("/desk/positions", status_code=status.HTTP_201_CREATED)
@@ -1053,7 +1121,8 @@ def create_position_record(payload: PositionRecordRequest, db: Session = Depends
     direction = payload.direction.strip().upper()
     if direction not in {"LONG", "SHORT"}:
         raise HTTPException(status_code=422, detail="Direction must be LONG or SHORT")
-    row = PositionRecord(position_id=str(uuid4()), symbol=payload.symbol.strip().upper(), direction=direction, opened_on=payload.opened_on, entry_price=payload.entry_price, quantity=payload.quantity, stop_loss=payload.stop_loss, target_price=payload.target_price, notes=payload.notes)
+    instrument_type, expiry_date, strike_price, option_side, lot_size = _instrument_fields(payload.instrument_type, payload.expiry_date, payload.strike_price, payload.option_side, payload.lot_size)
+    row = PositionRecord(position_id=str(uuid4()), symbol=payload.symbol.strip().upper(), direction=direction, opened_on=payload.opened_on, entry_price=payload.entry_price, quantity=payload.quantity, stop_loss=payload.stop_loss, target_price=payload.target_price, instrument_type=instrument_type, expiry_date=expiry_date, strike_price=strike_price, option_side=option_side, lot_size=lot_size, setup=payload.setup.strip() if payload.setup else None, thesis=payload.thesis.strip() if payload.thesis else None, notes=payload.notes)
     db.add(row)
     db.commit()
     return {"position_id": row.position_id, "symbol": row.symbol}
