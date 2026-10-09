@@ -901,15 +901,30 @@ def _auto_trade_gate(db: Session, symbol: str) -> dict[str, object]:
     latest_close = float(latest.close) if latest and latest.close is not None else None
     latest_volume = float(latest.volume) if latest and latest.volume is not None else None
     avg_volume = sum(volumes[-20:]) / min(len(volumes), 20) if volumes else None
+    recent = candles[-20:]
+    support = min((float(candle.low) for candle in recent if candle.low is not None), default=None)
+    resistance = max((float(candle.high) for candle in recent if candle.high is not None), default=None)
+    technical_bias = "NEUTRAL"
+    if latest_close is not None and sma20 is not None and sma50 is not None:
+        technical_bias = "BULLISH" if latest_close > sma20 and latest_close > sma50 else "BEARISH" if latest_close < sma20 and latest_close < sma50 else "NEUTRAL"
+    trade_levels: dict[str, float | str | None] = {"direction": technical_bias, "entry": latest_close, "stop": None, "target": None, "support": support, "resistance": resistance}
+    if technical_bias == "BULLISH" and latest_close is not None and support is not None and support < latest_close:
+        risk = latest_close - support
+        trade_levels.update({"stop": round(support, 2), "target": round(latest_close + 2 * risk, 2)})
+    elif technical_bias == "BEARISH" and latest_close is not None and resistance is not None and resistance > latest_close:
+        risk = resistance - latest_close
+        trade_levels.update({"stop": round(resistance, 2), "target": round(latest_close - 2 * risk, 2)})
     def automatic(key: str, label: str, passed: bool | None, detail: str) -> dict[str, object]:
         return {"key": key, "label": label, "source": "automatic", "status": "PASS" if passed is True else "FAIL" if passed is False else "NOT_CHECKED", "detail": detail}
     return {
         "symbol": symbol,
         "as_of": latest.date if latest else None,
         "last_close": latest_close,
+        "technical_bias": technical_bias,
+        "trade_levels": trade_levels,
         "checks": [
-            automatic("weekly_structure", "Weekly structure", latest_close > sma50 if latest_close is not None and sma50 is not None else None, f"Close vs 50-day trend proxy: {round(sma50, 2) if sma50 is not None else 'unavailable'}"),
-            automatic("daily_structure", "Daily structure", latest_close > sma20 if latest_close is not None and sma20 is not None else None, f"Close vs 20-day average: {round(sma20, 2) if sma20 is not None else 'unavailable'}"),
+            automatic("weekly_structure", "Weekly structure", latest_close > sma50 if latest_close is not None and sma50 is not None else None, f"{technical_bias} · close vs 50-day trend proxy: {round(sma50, 2) if sma50 is not None else 'unavailable'}"),
+            automatic("daily_structure", "Daily structure", latest_close > sma20 if latest_close is not None and sma20 is not None else None, f"{technical_bias} · close vs 20-day average: {round(sma20, 2) if sma20 is not None else 'unavailable'}"),
             automatic("rsi", "RSI (14)", rsi >= 50 if rsi is not None else None, f"RSI: {rsi if rsi is not None else 'unavailable'}"),
             automatic("volume_liquidity", "Volume and liquidity", latest_volume >= avg_volume if latest_volume is not None and avg_volume is not None else None, f"Latest volume vs 20-day average: {int(latest_volume) if latest_volume is not None else 'unavailable'}"),
             {"key": "intraday_confirmation", "label": "15-minute confirmation", "source": "manual", "status": "NOT_CHECKED", "detail": "Review chart manually"},
@@ -960,11 +975,28 @@ def portfolio_performance(portfolio_id: str, request: Request, year: int | None 
     month_start = today.replace(day=1)
     def realised_since(start: date) -> float:
         return round(sum(float(event["realised_pnl"]) for event in exit_events if event["date"] >= start), 2)
+    def instrument_category(instrument_type: str) -> str:
+        if instrument_type == "INDEX":
+            return "Index"
+        if instrument_type == "FUTURE":
+            return "Future"
+        if instrument_type in {"INDEX_OPTION", "STOCK_OPTION"}:
+            return "Option"
+        if instrument_type == "EQUITY":
+            return "Stock"
+        return "Other"
     by_day: dict[date, dict[str, object]] = {}
     for event in exit_events:
-        entry = by_day.setdefault(event["date"], {"date": event["date"], "net_pnl": 0.0, "exit_count": 0})
+        entry = by_day.setdefault(event["date"], {"date": event["date"], "net_pnl": 0.0, "exit_count": 0, "categories": {}, "events": []})
         entry["net_pnl"] = round(float(entry["net_pnl"]) + float(event["realised_pnl"]), 2)
         entry["exit_count"] = int(entry["exit_count"]) + 1
+        category = instrument_category(str(event["instrument_type"]))
+        categories = entry["categories"]
+        assert isinstance(categories, dict)
+        categories[category] = round(float(categories.get(category, 0)) + float(event["realised_pnl"]), 2)
+        events = entry["events"]
+        assert isinstance(events, list)
+        events.append({"symbol": event["symbol"], "category": category, "instrument_type": event["instrument_type"], "setup": event["setup"], "event": event["event"], "quantity": event["quantity"], "exit_price": event["exit_price"], "charges": event["charges"], "realised_pnl": event["realised_pnl"], "exit_reason": event["exit_reason"], "notes": event["notes"]})
     setups: dict[str, list[dict[str, object]]] = {}
     for event in exit_events:
         setups.setdefault(str(event["setup"]), []).append(event)
