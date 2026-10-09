@@ -193,7 +193,58 @@ class PositionExit(Base):
     exited_on: Mapped[date] = mapped_column(Date, nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     exit_price: Mapped[float] = mapped_column(nullable=False)
+    # Store the basis at the time of the exit. Later averaging-in must never
+    # rewrite the realised history of an earlier parcel.
+    cost_basis: Mapped[float | None] = mapped_column(nullable=True)
+    charges: Mapped[float] = mapped_column(nullable=False, server_default="0")
     notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class PositionAddition(Base):
+    """An extra purchase added to an already-open Portfolio position."""
+
+    __tablename__ = "position_additions"
+    __table_args__ = (Index("ix_position_additions_position", "position_id", "added_on"), {"schema": "india"})
+
+    addition_id: Mapped[str] = mapped_column(String, primary_key=True)
+    position_id: Mapped[str] = mapped_column(ForeignKey("india.position_records.position_id", ondelete="CASCADE"), nullable=False)
+    added_on: Mapped[date] = mapped_column(Date, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    entry_price: Mapped[float] = mapped_column(nullable=False)
+    charges: Mapped[float] = mapped_column(nullable=False, server_default="0")
+    notes: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class TradeGateReview(Base):
+    """Saved hybrid automatic/manual pre-trade checklist for one symbol."""
+
+    __tablename__ = "trade_gate_reviews"
+    __table_args__ = (Index("ix_trade_gate_reviews_portfolio_symbol", "portfolio_id", "symbol"), {"schema": "india"})
+
+    review_id: Mapped[str] = mapped_column(String, primary_key=True)
+    portfolio_id: Mapped[str] = mapped_column(ForeignKey("india.portfolios.portfolio_id", ondelete="CASCADE"), nullable=False)
+    symbol: Mapped[str] = mapped_column(String, nullable=False)
+    setup: Mapped[str | None] = mapped_column(String)
+    decision: Mapped[str] = mapped_column(String, nullable=False, server_default="WATCH")
+    checklist_json: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    notes: Mapped[str | None] = mapped_column(Text)
+    reviewed_on: Mapped[date] = mapped_column(Date, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class DailyJournalEntry(Base):
+    """Short daily discipline note scoped to a protected Portfolio."""
+
+    __tablename__ = "daily_journal_entries"
+    __table_args__ = (Index("ix_daily_journal_entries_portfolio_date", "portfolio_id", "entry_date"), {"schema": "india"})
+
+    journal_id: Mapped[str] = mapped_column(String, primary_key=True)
+    portfolio_id: Mapped[str] = mapped_column(ForeignKey("india.portfolios.portfolio_id", ondelete="CASCADE"), nullable=False)
+    entry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    notes: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
 
 

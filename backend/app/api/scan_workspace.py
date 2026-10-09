@@ -28,9 +28,12 @@ from app.db.models.scanner_workspace import (
     PersonalFilter,
     PositionRecord,
     PositionExit,
+    PositionAddition,
     Portfolio,
     PortfolioSession,
     RiskPlan,
+    TradeGateReview,
+    DailyJournalEntry,
     ScannerMembership,
     ScannerRun,
     StrategyMembership,
@@ -163,7 +166,30 @@ class PositionExitRequest(BaseModel):
     exited_on: date
     quantity: int = Field(gt=0)
     exit_price: float = Field(gt=0)
+    charges: float = Field(default=0, ge=0)
     notes: str | None = None
+
+
+class PositionAdditionRequest(BaseModel):
+    added_on: date
+    quantity: int = Field(gt=0)
+    entry_price: float = Field(gt=0)
+    charges: float = Field(default=0, ge=0)
+    notes: str | None = None
+
+
+class TradeGateReviewRequest(BaseModel):
+    symbol: str = Field(min_length=1, max_length=64)
+    setup: str | None = Field(default=None, max_length=80)
+    decision: str = Field(min_length=1, max_length=32)
+    checklist: dict = Field(default_factory=dict)
+    notes: str | None = None
+    reviewed_on: date
+
+
+class DailyJournalRequest(BaseModel):
+    entry_date: date
+    notes: str = Field(min_length=1, max_length=4000)
 
 
 class PortfolioCreateRequest(BaseModel):
@@ -203,14 +229,26 @@ def _portfolio_session(db: Session, request: Request, portfolio_id: str) -> Port
     return session
 
 
-def _open_position_payload(row: PositionRecord, close: dict[str, object] | None, exits: list[PositionExit]) -> dict[str, object]:
+def _exit_cost_basis(row: PositionRecord, exit_row: PositionExit) -> float:
+    return float(exit_row.cost_basis) if exit_row.cost_basis is not None else float(row.entry_price)
+
+
+def _exit_payload(row: PositionRecord, exit_row: PositionExit) -> dict[str, object]:
+    basis = _exit_cost_basis(row, exit_row)
+    gross = ((float(exit_row.exit_price) - basis) if row.direction == "LONG" else (basis - float(exit_row.exit_price))) * exit_row.quantity
+    charges = float(exit_row.charges or 0)
+    return {"exit_id": exit_row.exit_id, "exited_on": exit_row.exited_on, "quantity": exit_row.quantity, "exit_price": float(exit_row.exit_price), "cost_basis": basis, "gross_pnl": round(gross, 2), "charges": charges, "notes": exit_row.notes, "realised_pnl": round(gross - charges, 2)}
+
+
+def _open_position_payload(row: PositionRecord, close: dict[str, object] | None, exits: list[PositionExit], additions: list[PositionAddition]) -> dict[str, object]:
     last_close = close.get("close") if close else None
     unrealised = None
     if last_close is not None:
         unrealised = (float(last_close) - float(row.entry_price)) * row.quantity if row.direction == "LONG" else (float(row.entry_price) - float(last_close)) * row.quantity
     maximum_loss = abs(float(row.entry_price) - float(row.stop_loss)) * row.quantity
     capital_deployed = float(row.entry_price) * row.quantity
-    booked_pnl = sum(((float(exit_row.exit_price) - float(row.entry_price)) if row.direction == "LONG" else (float(row.entry_price) - float(exit_row.exit_price))) * exit_row.quantity for exit_row in exits)
+    exit_payloads = [_exit_payload(row, exit_row) for exit_row in exits]
+    booked_pnl = sum(float(exit_row["realised_pnl"]) for exit_row in exit_payloads)
     return {
         "position_id": row.position_id, "symbol": row.symbol, "direction": row.direction, "opened_on": row.opened_on,
         "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss),
@@ -218,7 +256,10 @@ def _open_position_payload(row: PositionRecord, close: dict[str, object] | None,
         "last_close": last_close, "last_close_as_of": close.get("as_of") if close else None,
         "unrealised_pnl": unrealised, "maximum_loss": maximum_loss, "capital_deployed": capital_deployed,
         "booked_pnl": round(booked_pnl, 2),
-        "exits": [{"exit_id": exit_row.exit_id, "exited_on": exit_row.exited_on, "quantity": exit_row.quantity, "exit_price": float(exit_row.exit_price), "notes": exit_row.notes, "realised_pnl": round(((float(exit_row.exit_price) - float(row.entry_price)) if row.direction == "LONG" else (float(row.entry_price) - float(exit_row.exit_price))) * exit_row.quantity, 2)} for exit_row in exits],
+        "total_sold_quantity": sum(exit_row.quantity for exit_row in exits),
+        "average_exit_price": round(sum(float(exit_row.exit_price) * exit_row.quantity for exit_row in exits) / sum(exit_row.quantity for exit_row in exits), 2) if exits else None,
+        "additions": [{"addition_id": addition.addition_id, "added_on": addition.added_on, "quantity": addition.quantity, "entry_price": float(addition.entry_price), "charges": float(addition.charges or 0), "notes": addition.notes} for addition in additions],
+        "exits": exit_payloads,
     }
 
 
@@ -723,15 +764,19 @@ def portfolio_overview(portfolio_id: str, request: Request, db: Session = Depend
     rows = [row for row in portfolio_rows if row.status == "OPEN"]
     closes = _desk_closes(db, [row.symbol for row in rows])
     exit_rows = db.scalars(select(PositionExit).where(PositionExit.position_id.in_([row.position_id for row in portfolio_rows])).order_by(desc(PositionExit.exited_on), desc(PositionExit.created_at))).all() if portfolio_rows else []
+    addition_rows = db.scalars(select(PositionAddition).where(PositionAddition.position_id.in_([row.position_id for row in portfolio_rows])).order_by(desc(PositionAddition.added_on), desc(PositionAddition.created_at))).all() if portfolio_rows else []
     exits_by_position: dict[str, list[PositionExit]] = {}
     for exit_row in exit_rows:
         exits_by_position.setdefault(exit_row.position_id, []).append(exit_row)
-    positions = [_open_position_payload(row, closes.get(row.symbol), exits_by_position.get(row.position_id, [])) for row in rows]
+    additions_by_position: dict[str, list[PositionAddition]] = {}
+    for addition_row in addition_rows:
+        additions_by_position.setdefault(addition_row.position_id, []).append(addition_row)
+    positions = [_open_position_payload(row, closes.get(row.symbol), exits_by_position.get(row.position_id, []), additions_by_position.get(row.position_id, [])) for row in rows]
     deployed = round(sum(float(row["capital_deployed"]) for row in positions), 2)
     open_risk = round(sum(float(row["maximum_loss"]) for row in positions), 2)
     open_pnl = round(sum(float(row["unrealised_pnl"] or 0) for row in positions), 2)
     position_by_id = {row.position_id: row for row in portfolio_rows}
-    booked_pnl = round(sum(((float(exit_row.exit_price) - float(position_by_id[exit_row.position_id].entry_price)) if position_by_id[exit_row.position_id].direction == "LONG" else (float(position_by_id[exit_row.position_id].entry_price) - float(exit_row.exit_price))) * exit_row.quantity for exit_row in exit_rows), 2)
+    booked_pnl = round(sum(float(_exit_payload(position_by_id[exit_row.position_id], exit_row)["realised_pnl"]) for exit_row in exit_rows), 2)
     capital = float(portfolio.initial_capital)
     return {
         "portfolio": {"portfolio_id": portfolio.portfolio_id, "name": portfolio.name, "initial_capital": capital},
@@ -765,14 +810,125 @@ def record_partial_exit(portfolio_id: str, position_id: str, payload: PositionEx
         raise HTTPException(status_code=404, detail="Open Portfolio position not found")
     if payload.quantity > position.quantity:
         raise HTTPException(status_code=422, detail=f"Only {position.quantity} shares remain in this position")
-    exit_row = PositionExit(exit_id=str(uuid4()), position_id=position.position_id, exited_on=payload.exited_on, quantity=payload.quantity, exit_price=payload.exit_price, notes=payload.notes)
+    exit_row = PositionExit(exit_id=str(uuid4()), position_id=position.position_id, exited_on=payload.exited_on, quantity=payload.quantity, exit_price=payload.exit_price, cost_basis=position.entry_price, charges=payload.charges, notes=payload.notes)
     position.quantity -= payload.quantity
     if position.quantity == 0:
         position.status = "CLOSED"
     db.add(exit_row)
     db.commit()
-    realised = ((payload.exit_price - float(position.entry_price)) if position.direction == "LONG" else (float(position.entry_price) - payload.exit_price)) * payload.quantity
-    return {"exit_id": exit_row.exit_id, "position_id": position.position_id, "remaining_quantity": position.quantity, "status": position.status, "realised_pnl": round(realised, 2)}
+    gross = ((payload.exit_price - float(position.entry_price)) if position.direction == "LONG" else (float(position.entry_price) - payload.exit_price)) * payload.quantity
+    return {"exit_id": exit_row.exit_id, "position_id": position.position_id, "remaining_quantity": position.quantity, "status": position.status, "gross_pnl": round(gross, 2), "charges": payload.charges, "realised_pnl": round(gross - payload.charges, 2)}
+
+
+@router.post("/portfolios/{portfolio_id}/positions/{position_id}/additions", status_code=status.HTTP_201_CREATED)
+def record_position_addition(portfolio_id: str, position_id: str, payload: PositionAdditionRequest, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    position = db.scalar(select(PositionRecord).where(PositionRecord.position_id == position_id, PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN"))
+    if position is None:
+        raise HTTPException(status_code=404, detail="Open Portfolio position not found")
+    prior_quantity = position.quantity
+    position.entry_price = ((float(position.entry_price) * prior_quantity) + (payload.entry_price * payload.quantity) + payload.charges) / (prior_quantity + payload.quantity)
+    position.quantity += payload.quantity
+    addition = PositionAddition(addition_id=str(uuid4()), position_id=position.position_id, added_on=payload.added_on, quantity=payload.quantity, entry_price=payload.entry_price, charges=payload.charges, notes=payload.notes)
+    db.add(addition)
+    db.commit()
+    return {"addition_id": addition.addition_id, "position_id": position.position_id, "quantity": position.quantity, "average_entry_price": round(float(position.entry_price), 4)}
+
+
+def _rsi_14(closes: list[float]) -> float | None:
+    if len(closes) < 15:
+        return None
+    gains = [max(closes[index] - closes[index - 1], 0) for index in range(1, 15)]
+    losses = [max(closes[index - 1] - closes[index], 0) for index in range(1, 15)]
+    average_gain, average_loss = sum(gains) / 14, sum(losses) / 14
+    if average_loss == 0:
+        return 100.0
+    relative_strength = average_gain / average_loss
+    return round(100 - (100 / (1 + relative_strength)), 2)
+
+
+def _auto_trade_gate(db: Session, symbol: str) -> dict[str, object]:
+    candles = list(reversed(db.scalars(select(Price).where(Price.symbol == symbol).order_by(desc(Price.date)).limit(60)).all()))
+    closes = [float(candle.close) for candle in candles if candle.close is not None]
+    volumes = [float(candle.volume) for candle in candles if candle.volume is not None]
+    latest = candles[-1] if candles else None
+    sma20 = sum(closes[-20:]) / 20 if len(closes) >= 20 else None
+    sma50 = sum(closes[-50:]) / 50 if len(closes) >= 50 else None
+    rsi = _rsi_14(closes)
+    latest_close = float(latest.close) if latest and latest.close is not None else None
+    latest_volume = float(latest.volume) if latest and latest.volume is not None else None
+    avg_volume = sum(volumes[-20:]) / min(len(volumes), 20) if volumes else None
+    def automatic(key: str, label: str, passed: bool | None, detail: str) -> dict[str, object]:
+        return {"key": key, "label": label, "source": "automatic", "status": "PASS" if passed is True else "FAIL" if passed is False else "NOT_CHECKED", "detail": detail}
+    return {
+        "symbol": symbol,
+        "as_of": latest.date if latest else None,
+        "last_close": latest_close,
+        "checks": [
+            automatic("weekly_structure", "Weekly structure", latest_close > sma50 if latest_close is not None and sma50 is not None else None, f"Close vs 50-day trend proxy: {round(sma50, 2) if sma50 is not None else 'unavailable'}"),
+            automatic("daily_structure", "Daily structure", latest_close > sma20 if latest_close is not None and sma20 is not None else None, f"Close vs 20-day average: {round(sma20, 2) if sma20 is not None else 'unavailable'}"),
+            automatic("rsi", "RSI (14)", rsi >= 50 if rsi is not None else None, f"RSI: {rsi if rsi is not None else 'unavailable'}"),
+            automatic("volume_liquidity", "Volume and liquidity", latest_volume >= avg_volume if latest_volume is not None and avg_volume is not None else None, f"Latest volume vs 20-day average: {int(latest_volume) if latest_volume is not None else 'unavailable'}"),
+            {"key": "intraday_confirmation", "label": "15-minute confirmation", "source": "manual", "status": "NOT_CHECKED", "detail": "Review chart manually"},
+            {"key": "entry_stop_target", "label": "Entry, stop and target", "source": "manual", "status": "NOT_CHECKED", "detail": "Set in Trade Plan"},
+            {"key": "sector_context", "label": "Sector context", "source": "manual", "status": "NOT_CHECKED", "detail": "Review Market Maps"},
+            {"key": "gcd_seasonality", "label": "GCD and seasonality", "source": "manual", "status": "NOT_CHECKED", "detail": "Review GCD Cycles"},
+            {"key": "news_risk", "label": "News / event risk", "source": "manual", "status": "NOT_CHECKED", "detail": "Manual review"},
+        ],
+    }
+
+
+@router.get("/portfolios/{portfolio_id}/trade-gate/{symbol}")
+def get_trade_gate(portfolio_id: str, symbol: str, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    result = _auto_trade_gate(db, symbol.strip().upper())
+    review = db.scalar(select(TradeGateReview).where(TradeGateReview.portfolio_id == portfolio_id, TradeGateReview.symbol == result["symbol"]).order_by(desc(TradeGateReview.updated_at)))
+    if review:
+        result["saved_review"] = {"review_id": review.review_id, "setup": review.setup, "decision": review.decision, "checklist": review.checklist_json, "notes": review.notes, "reviewed_on": review.reviewed_on}
+    return result
+
+
+@router.post("/portfolios/{portfolio_id}/trade-gate")
+def save_trade_gate(portfolio_id: str, payload: TradeGateReviewRequest, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    allowed = {"SEND_TO_TRADE_PLAN", "WATCH", "DO_NOT_TRADE", "OVERRIDE"}
+    if payload.decision not in allowed:
+        raise HTTPException(status_code=422, detail="Invalid Trade Gate decision")
+    row = TradeGateReview(review_id=str(uuid4()), portfolio_id=portfolio_id, symbol=payload.symbol.strip().upper(), setup=payload.setup, decision=payload.decision, checklist_json=payload.checklist, notes=payload.notes, reviewed_on=payload.reviewed_on)
+    db.add(row)
+    db.commit()
+    return {"review_id": row.review_id, "symbol": row.symbol, "decision": row.decision, "reviewed_on": row.reviewed_on}
+
+
+@router.get("/portfolios/{portfolio_id}/performance")
+def portfolio_performance(portfolio_id: str, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    positions = db.scalars(select(PositionRecord).where(PositionRecord.portfolio_id == portfolio_id)).all()
+    position_map = {position.position_id: position for position in positions}
+    exits = db.scalars(select(PositionExit).where(PositionExit.position_id.in_(list(position_map))).order_by(desc(PositionExit.exited_on), desc(PositionExit.created_at))).all() if position_map else []
+    additions = db.scalars(select(PositionAddition).where(PositionAddition.position_id.in_(list(position_map))).order_by(desc(PositionAddition.added_on), desc(PositionAddition.created_at))).all() if position_map else []
+    exit_events = [{"event": "Partial exit" if position_map[exit_row.position_id].status == "OPEN" else "Exit", "symbol": position_map[exit_row.position_id].symbol, "date": exit_row.exited_on, **_exit_payload(position_map[exit_row.position_id], exit_row)} for exit_row in exits]
+    addition_events = [{"event": "Added shares", "symbol": position_map[addition.position_id].symbol, "date": addition.added_on, "quantity": addition.quantity, "entry_price": float(addition.entry_price), "charges": float(addition.charges or 0), "notes": addition.notes} for addition in additions]
+    net_values = [float(event["realised_pnl"]) for event in exit_events]
+    wins = [value for value in net_values if value > 0]
+    losses = [value for value in net_values if value < 0]
+    return {"summary": {"realised_events": len(exit_events), "win_rate": round(len(wins) / len(net_values) * 100, 1) if net_values else None, "net_pnl": round(sum(net_values), 2), "average_win": round(sum(wins) / len(wins), 2) if wins else None, "average_loss": round(sum(losses) / len(losses), 2) if losses else None, "profit_factor": round(sum(wins) / abs(sum(losses)), 2) if losses else None}, "ledger": sorted(exit_events + addition_events, key=lambda event: event["date"], reverse=True)}
+
+
+@router.get("/portfolios/{portfolio_id}/journal")
+def get_daily_journal(portfolio_id: str, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    rows = db.scalars(select(DailyJournalEntry).where(DailyJournalEntry.portfolio_id == portfolio_id).order_by(desc(DailyJournalEntry.entry_date), desc(DailyJournalEntry.created_at)).limit(60)).all()
+    return {"entries": [{"journal_id": row.journal_id, "entry_date": row.entry_date, "notes": row.notes} for row in rows]}
+
+
+@router.post("/portfolios/{portfolio_id}/journal", status_code=status.HTTP_201_CREATED)
+def save_daily_journal(portfolio_id: str, payload: DailyJournalRequest, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    row = DailyJournalEntry(journal_id=str(uuid4()), portfolio_id=portfolio_id, entry_date=payload.entry_date, notes=payload.notes.strip())
+    db.add(row)
+    db.commit()
+    return {"journal_id": row.journal_id, "entry_date": row.entry_date, "notes": row.notes}
 
 
 @router.get("/desk")
