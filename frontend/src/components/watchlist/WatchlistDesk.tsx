@@ -31,11 +31,12 @@ const PriceChart = dynamic(
   { ssr: false, loading: () => <div className="m-3 h-[520px] animate-pulse rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--skeleton-bg)" }} /> },
 );
 
-type DeskTab = "watchlist" | "portfolio" | "positions" | "journal" | "tracker" | "risk";
+type DeskTab = "watchlist" | "positions" | "journal" | "tracker" | "risk";
 type Direction = "LONG" | "SHORT";
 
 const DEFAULT_PLAN: RiskPlanInput = { symbol: "", direction: "LONG", capital_available: 0, max_loss: 0, entry_price: 0, stop_loss: 0, target_price: null, notes: null };
 const MONTHS: Record<string, string> = { Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09", Oct: "10", Nov: "11", Dec: "12" };
+function todayDdMmYyyy() { const now = new Date(); return `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${now.getFullYear()}`; }
 
 function money(value: number | null | undefined) {
   return value === null || value === undefined ? "—" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value);
@@ -141,15 +142,12 @@ export function WatchlistDesk() {
   const [newListName, setNewListName] = useState("");
   const [selectedFlags, setSelectedFlags] = useState<string[]>([]);
   const [plan, setPlan] = useState<RiskPlanInput>(DEFAULT_PLAN);
-  const [positionDate, setPositionDate] = useState("");
+  const [positionDate, setPositionDate] = useState(todayDdMmYyyy);
   const [saving, setSaving] = useState(false);
   const [creatingList, setCreatingList] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [profiles, setProfiles] = useState<PortfolioProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<PortfolioProfile | null>(null);
   const [portfolioToken, setPortfolioToken] = useState<string | null>(null);
-  const [portfolioOverview, setPortfolioOverview] = useState<PortfolioOverview | null>(null);
-  const [portfolioBusy, setPortfolioBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const chartSection = useRef<HTMLElement>(null);
 
@@ -162,7 +160,15 @@ export function WatchlistDesk() {
     } catch (cause) { setError(cause instanceof ApiError ? cause.message : "Watchlist Desk could not load."); }
   }
   useEffect(() => { void load(); }, []);
-  useEffect(() => { void getPortfolios().then((result) => setProfiles(result.portfolios)).catch(() => undefined); }, []);
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem("jovado-active-portfolio");
+      if (!saved) return;
+      const profile = JSON.parse(saved) as PortfolioProfile;
+      const token = sessionStorage.getItem(`jovado-portfolio:${profile.portfolio_id}`);
+      if (profile.portfolio_id && token) { setActiveProfile(profile); setPortfolioToken(token); }
+    } catch { /* An invalid local session simply starts locked. */ }
+  }, []);
   useEffect(() => {
     const settings = data?.tracker_import?.snapshot.risk_settings;
     if (!settings || plan.capital_available > 0 || plan.max_loss > 0) return;
@@ -225,20 +231,9 @@ export function WatchlistDesk() {
     event.preventDefault();
     const openedOn = toIsoDate(positionDate);
     if (!openedOn) { setNotice("Opened-on date must use DD-MM-YYYY."); return; }
-    if (!activeProfile || !portfolioToken) { setNotice("Unlock the target Portfolio before recording an actual position."); setTab("portfolio"); return; }
-    try { setSaving(true); await savePortfolioPosition(activeProfile.portfolio_id, portfolioToken, { symbol: plan.symbol, direction: plan.direction, opened_on: openedOn, entry_price: plan.entry_price, quantity: calculatedQty, stop_loss: plan.stop_loss, target_price: plan.target_price || null, notes: plan.notes || null }); await refreshPortfolio(activeProfile, portfolioToken); setNotice(`${plan.symbol} is now recorded in ${activeProfile.name}.`); } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not record this position."); } finally { setSaving(false); }
+    if (!activeProfile || !portfolioToken) { setNotice("Open Portfolio Overview and unlock the Portfolio before recording an actual position."); return; }
+    try { setSaving(true); await savePortfolioPosition(activeProfile.portfolio_id, portfolioToken, { symbol: plan.symbol, direction: plan.direction, opened_on: openedOn, entry_price: plan.entry_price, quantity: calculatedQty, stop_loss: plan.stop_loss, target_price: plan.target_price || null, notes: plan.notes || null }); setNotice(`${plan.symbol} is now recorded in ${activeProfile.name}.`); } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not record this position."); } finally { setSaving(false); }
   }
-  async function refreshPortfolio(profile: PortfolioProfile, token: string) {
-    const result = await getPortfolioOverview(profile.portfolio_id, token);
-    setPortfolioOverview(result);
-  }
-  async function createNewPortfolio(name: string, password: string, capital: number) {
-    try { setPortfolioBusy(true); const result = await createPortfolio({ name, password, initial_capital: capital }); setProfiles((current) => [...current, result.portfolio]); setActiveProfile(result.portfolio); setPortfolioToken(result.session_token); sessionStorage.setItem(`jovado-portfolio:${result.portfolio.portfolio_id}`, result.session_token); await refreshPortfolio(result.portfolio, result.session_token); setNotice(`${result.portfolio.name} is protected and ready.`); } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not create this Portfolio."); } finally { setPortfolioBusy(false); }
-  }
-  async function unlockExistingPortfolio(portfolioId: string, password: string) {
-    try { setPortfolioBusy(true); const result = await unlockPortfolio(portfolioId, password); setActiveProfile(result.portfolio); setPortfolioToken(result.session_token); sessionStorage.setItem(`jovado-portfolio:${result.portfolio.portfolio_id}`, result.session_token); await refreshPortfolio(result.portfolio, result.session_token); setNotice(`${result.portfolio.name} is unlocked for this session.`); } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not unlock this Portfolio."); } finally { setPortfolioBusy(false); }
-  }
-  function lockPortfolio() { if (activeProfile) sessionStorage.removeItem(`jovado-portfolio:${activeProfile.portfolio_id}`); setActiveProfile(null); setPortfolioToken(null); setPortfolioOverview(null); setNotice("Portfolio locked."); }
   async function uploadTracker(file: File | undefined) {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith(".xlsx")) { setNotice("Choose an .xlsx tracker file."); return; }
@@ -261,7 +256,7 @@ export function WatchlistDesk() {
 
   return <main className="mx-auto max-w-[1900px] space-y-5 px-4 py-6 md:px-6 md:py-8">
     <header className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Personal trading workspace</p><h1 className="mt-1 font-[family-name:var(--font-heading)] text-3xl font-bold">Watchlist &amp; Portfolio Desk</h1><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Private lists, saved research charts, risk-based quantity and protected Portfolio records. JOVADO never places a broker order.</p></div><Link href="/research/stock-profile" className="inline-flex min-h-11 items-center rounded-lg border px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)", outlineColor: "var(--accent-up)" }}>Open research</Link></header>
-    <div className="flex flex-wrap gap-2" role="tablist" aria-label="Watchlist Desk section">{tabButton("watchlist", "Watchlist Board")}{tabButton("risk", "Trade Plans")}{tabButton("portfolio", "Portfolio Overview")}{tabButton("positions", "Legacy Position Ledger")}{tabButton("journal", "Journal & Performance")}{tabButton("tracker", "Tracker")}</div>
+    <div className="flex flex-wrap gap-2" role="tablist" aria-label="Watchlist Desk section">{tabButton("watchlist", "Watchlist Board")}{tabButton("risk", "Trade Plans")}{tabButton("positions", "Legacy Position Ledger")}{tabButton("journal", "Journal & Performance")}{tabButton("tracker", "Tracker")}</div>
     {notice ? <p role="status" className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: "var(--accent-up)", backgroundColor: "var(--accent-dim)", color: "var(--text-primary)" }}>{notice}</p> : null}
     {error ? <section className="rounded-xl border p-5" role="alert" style={{ borderColor: "var(--down-text)" }}><p style={{ color: "var(--down-text)" }}>{error}</p><button type="button" onClick={() => void load()} className="mt-3 min-h-11 rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--down-text)", color: "var(--down-text)" }}>Try again</button></section> : null}
     {!data && !error ? <div className="h-72 animate-pulse rounded-xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--skeleton-bg)" }} /> : null}
@@ -309,16 +304,74 @@ export function WatchlistDesk() {
       </section></section>
     ) : null}
 
-    {tab === "portfolio" ? <PortfolioOverviewPanel profiles={profiles} activeProfile={activeProfile} overview={portfolioOverview} busy={portfolioBusy} onCreate={createNewPortfolio} onUnlock={unlockExistingPortfolio} onLock={lockPortfolio} /> : null}
 
     {data && tab === "journal" ? <JournalPerformanceView snapshot={data.tracker_import} onOpenChart={openImportedChart} onOpenTracker={() => setTab("tracker")} /> : null}
 
     {data && tab === "tracker" ? <section className="space-y-5"><section className="rounded-xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><div className="flex flex-wrap items-start justify-between gap-4"><div><h2 className="text-xl font-bold">Excel Trading Tracker</h2><p className="mt-1 max-w-2xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Import a private .xlsx snapshot. It stays separate from your original spreadsheet and gives the same records a chart-first JOVADO view.</p></div><div><input ref={fileInput} id="tracker-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" onChange={(event) => void uploadTracker(event.target.files?.[0])} /><label htmlFor="tracker-file" className="inline-flex min-h-11 cursor-pointer items-center rounded-lg px-4 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: uploading ? 0.55 : 1 }}>{uploading ? "Importing…" : "Import Excel tracker"}</label></div></div>{data.tracker_import ? <p className="mt-4 text-xs" style={{ color: "var(--text-secondary)" }}>Current snapshot: {data.tracker_import.source_filename} · imported {fmtDate(data.tracker_import.imported_at)}</p> : <p className="mt-4 rounded-lg border px-3 py-3 text-sm" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}>No tracker imported yet. Choose your .xlsx file above.</p>}</section>{data.tracker_import ? <TrackerView data={data.tracker_import.snapshot} onOpenChart={openImportedChart} /> : null}</section> : null}
 
-    {data && tab === "risk" ? <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]"><form onSubmit={savePlan} className="rounded-xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Manual calculation only</p><h2 className="mt-1 text-xl font-bold">Trade Plan &amp; Risk</h2><p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Quantity is capped by your available capital and your maximum loss. Saving a plan never creates a broker order or Portfolio position.</p><div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"><div><SymbolSearch showLabel onSelect={(picked) => { selectStock(picked); updatePlan("symbol", picked); }} />{plan.symbol ? <p className="mt-2 text-xs font-semibold" style={{ color: "var(--accent-up-text)" }}>Selected: {plan.symbol}</p> : null}</div><label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Direction</span><select value={plan.direction} onChange={(event) => setPlan((current) => ({ ...current, direction: event.target.value as Direction }))} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }}><option value="LONG">Long</option><option value="SHORT">Short</option></select></label><Field label="Available capital (₹)" value={numberInput(plan.capital_available)} onChange={(value) => updatePlan("capital_available", value)} /><Field label="Maximum loss (₹)" value={numberInput(plan.max_loss)} onChange={(value) => updatePlan("max_loss", value)} hint="Your own stop-loss limit for this plan." /><Field label="Entry price (₹)" value={numberInput(plan.entry_price)} onChange={(value) => updatePlan("entry_price", value)} /><Field label="Stop loss (₹)" value={numberInput(plan.stop_loss)} onChange={(value) => updatePlan("stop_loss", value)} /><Field label="Target price (₹, optional)" value={numberInput(plan.target_price)} onChange={(value) => updatePlan("target_price", value)} /><label className="block sm:col-span-2 lg:col-span-3"><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Plan note</span><input value={plan.notes ?? ""} onChange={(event) => updatePlan("notes", event.target.value)} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} placeholder="Your setup or invalidation context" /></label></div><button disabled={saving || !plan.symbol || calculatedQty < 1 || !validDirection} className="mt-5 min-h-11 rounded-lg px-5 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{saving ? "Saving…" : "Save trade plan"}</button>{!validDirection && plan.entry_price > 0 && plan.stop_loss > 0 ? <p className="mt-2 text-sm" role="alert" style={{ color: "var(--down-text)" }}>For {plan.direction.toLowerCase()}, the stop must be on the risk side of entry.</p> : null}</form><aside className="rounded-xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><h2 className="text-lg font-bold">Plan summary</h2><dl className="mt-4 space-y-3 text-sm"><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Risk per share</dt><dd className="font-semibold tabular-nums">{money(riskPerShare || null)}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Maximum quantity</dt><dd className="font-semibold tabular-nums">{calculatedQty || "—"}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Capital needed</dt><dd className="font-semibold tabular-nums">{money(calculatedQty * plan.entry_price || null)}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Maximum loss</dt><dd className="font-semibold tabular-nums">{money(calculatedQty * riskPerShare || null)}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Reward : risk</dt><dd className="font-semibold tabular-nums">{rewardRisk ? `${rewardRisk.toFixed(2)}R` : "Add target"}</dd></div></dl><form onSubmit={savePosition} className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}><p className="text-sm font-semibold">Move to Portfolio</p><p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{activeProfile ? `This will add an actual open position to ${activeProfile.name}.` : "Unlock a Portfolio first; the plan will remain separate."}</p><div className="mt-3"><Field label="Opened on" type="text" value={positionDate} onChange={setPositionDate} hint="DD-MM-YYYY" /></div><button disabled={saving || !activeProfile || !plan.symbol || calculatedQty < 1 || !toIsoDate(positionDate)} className="mt-3 min-h-11 w-full rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>Save as open position</button>{!activeProfile ? <button type="button" onClick={() => setTab("portfolio")} className="mt-2 min-h-10 w-full rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}>Open Portfolio Overview</button> : null}</form></aside></section> : null}
+    {data && tab === "risk" ? <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]"><form onSubmit={savePlan} className="rounded-xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Manual calculation only</p><h2 className="mt-1 text-xl font-bold">Trade Plan &amp; Risk</h2><p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Quantity is capped by your available capital and your maximum loss. Saving a plan never creates a broker order or Portfolio position.</p><div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"><div><SymbolSearch showLabel onSelect={(picked) => { selectStock(picked); updatePlan("symbol", picked); }} />{plan.symbol ? <p className="mt-2 text-xs font-semibold" style={{ color: "var(--accent-up-text)" }}>Selected: {plan.symbol}</p> : null}</div><label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Direction</span><select value={plan.direction} onChange={(event) => setPlan((current) => ({ ...current, direction: event.target.value as Direction }))} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }}><option value="LONG">Long</option><option value="SHORT">Short</option></select></label><Field label="Available capital (₹)" value={numberInput(plan.capital_available)} onChange={(value) => updatePlan("capital_available", value)} /><Field label="Maximum loss (₹)" value={numberInput(plan.max_loss)} onChange={(value) => updatePlan("max_loss", value)} hint="Your own stop-loss limit for this plan." /><Field label="Entry price (₹)" value={numberInput(plan.entry_price)} onChange={(value) => updatePlan("entry_price", value)} /><Field label="Stop loss (₹)" value={numberInput(plan.stop_loss)} onChange={(value) => updatePlan("stop_loss", value)} /><Field label="Target price (₹, optional)" value={numberInput(plan.target_price)} onChange={(value) => updatePlan("target_price", value)} /><label className="block sm:col-span-2 lg:col-span-3"><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Plan note</span><input value={plan.notes ?? ""} onChange={(event) => updatePlan("notes", event.target.value)} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} placeholder="Your setup or invalidation context" /></label></div><button disabled={saving || !plan.symbol || calculatedQty < 1 || !validDirection} className="mt-5 min-h-11 rounded-lg px-5 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{saving ? "Saving…" : "Save trade plan"}</button>{!validDirection && plan.entry_price > 0 && plan.stop_loss > 0 ? <p className="mt-2 text-sm" role="alert" style={{ color: "var(--down-text)" }}>For {plan.direction.toLowerCase()}, the stop must be on the risk side of entry.</p> : null}</form><aside className="rounded-xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><h2 className="text-lg font-bold">Plan summary</h2><dl className="mt-4 space-y-3 text-sm"><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Risk per share</dt><dd className="font-semibold tabular-nums">{money(riskPerShare || null)}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Maximum quantity</dt><dd className="font-semibold tabular-nums">{calculatedQty || "—"}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Capital needed</dt><dd className="font-semibold tabular-nums">{money(calculatedQty * plan.entry_price || null)}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Maximum loss</dt><dd className="font-semibold tabular-nums">{money(calculatedQty * riskPerShare || null)}</dd></div><div className="flex justify-between gap-3"><dt style={{ color: "var(--text-secondary)" }}>Reward : risk</dt><dd className="font-semibold tabular-nums">{rewardRisk ? `${rewardRisk.toFixed(2)}R` : "Add target"}</dd></div></dl><form onSubmit={savePosition} className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}><p className="text-sm font-semibold">Move to Portfolio</p><p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{activeProfile ? `This will add an actual open position to ${activeProfile.name}.` : "Unlock a Portfolio first; the plan will remain separate."}</p><div className="mt-3"><Field label="Opened on" type="text" value={positionDate} onChange={setPositionDate} hint="DD-MM-YYYY" /></div><button disabled={saving || !activeProfile || !plan.symbol || calculatedQty < 1 || !toIsoDate(positionDate)} className="mt-3 min-h-11 w-full rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>Save as open position</button>{!activeProfile ? <Link href="/portfolio-overview" className="mt-2 inline-flex min-h-10 w-full items-center justify-center rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}>Open Portfolio Overview</Link> : null}</form></aside></section> : null}
 
     {data && tab === "positions" ? <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]"><div className="rounded-xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><h2 className="text-lg font-bold">Open positions</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Manual records only. Latest local daily close is shown when available.</p><div className="mt-4 overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead style={{ color: "var(--text-secondary)" }}><tr className="border-b" style={{ borderColor: "var(--border)" }}><th className="px-3 py-3">Stock</th><th className="px-3 py-3">Opened</th><th className="px-3 py-3">Entry / Stop</th><th className="px-3 py-3">Quantity</th><th className="px-3 py-3">Last close</th><th className="px-3 py-3">Open P&amp;L*</th></tr></thead><tbody>{data.positions.map((position) => { const pnl = position.last_close === null ? null : (position.direction === "LONG" ? position.last_close - position.entry_price : position.entry_price - position.last_close) * position.quantity; return <tr key={position.position_id} className="border-b" style={{ borderColor: "var(--border)" }}><td className="px-3 py-3 font-mono font-bold">{position.symbol}<span className="mt-1 block font-sans text-xs font-normal" style={{ color: "var(--text-secondary)" }}>{position.direction}</span></td><td className="px-3 py-3">{fmtDate(position.opened_on)}</td><td className="px-3 py-3 tabular-nums">{money(position.entry_price)}<span className="mt-1 block text-xs" style={{ color: "var(--text-secondary)" }}>Stop {money(position.stop_loss)}</span></td><td className="px-3 py-3 tabular-nums">{position.quantity}</td><td className="px-3 py-3 tabular-nums">{money(position.last_close)}<span className="mt-1 block text-xs" style={{ color: "var(--text-secondary)" }}>{fmtDate(position.last_close_as_of)}</span></td><td className="px-3 py-3 font-semibold tabular-nums" style={{ color: pnl === null ? "var(--text-secondary)" : pnl >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>{pnl === null ? "Unavailable" : money(pnl)}</td></tr>; })}{data.positions.length === 0 ? <tr><td colSpan={6} className="px-3 py-12 text-center" style={{ color: "var(--text-secondary)" }}>No open positions recorded.</td></tr> : null}</tbody></table></div><p className="mt-3 text-xs" style={{ color: "var(--text-secondary)" }}>*Indicative daily-close view, not live broker P&amp;L.</p></div><form onSubmit={savePosition} className="rounded-xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><h2 className="text-lg font-bold">Record a position</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>Uses values currently entered in Risk Planner.</p><div className="mt-4 space-y-3"><p className="rounded-lg border px-3 py-2 text-sm" style={{ borderColor: "var(--border)" }}>{plan.symbol || "Select a stock in Risk Planner first"} · {plan.direction} · Qty {calculatedQty || "—"}</p><Field label="Opened on" type="text" value={positionDate} onChange={setPositionDate} hint="DD-MM-YYYY, for example 08-10-2026." /></div><button disabled={saving || !plan.symbol || !toIsoDate(positionDate) || calculatedQty < 1} className="mt-5 min-h-11 w-full rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{saving ? "Saving…" : "Record open position"}</button></form></section> : null}
   </main>;
+}
+
+export function PortfolioOverviewDesk() {
+  const [profiles, setProfiles] = useState<PortfolioProfile[]>([]);
+  const [activeProfile, setActiveProfile] = useState<PortfolioProfile | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [overview, setOverview] = useState<PortfolioOverview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  async function refresh(profile: PortfolioProfile, sessionToken: string) {
+    const next = await getPortfolioOverview(profile.portfolio_id, sessionToken);
+    setOverview(next);
+  }
+  useEffect(() => {
+    void getPortfolios().then((result) => {
+      setProfiles(result.portfolios);
+      try {
+        const raw = sessionStorage.getItem("jovado-active-portfolio");
+        if (!raw) return;
+        const saved = JSON.parse(raw) as PortfolioProfile;
+        const sessionToken = sessionStorage.getItem(`jovado-portfolio:${saved.portfolio_id}`);
+        if (!sessionToken || !result.portfolios.some((profile) => profile.portfolio_id === saved.portfolio_id)) return;
+        setActiveProfile(saved); setToken(sessionToken);
+        void refresh(saved, sessionToken).catch(() => { setActiveProfile(null); setToken(null); setOverview(null); });
+      } catch { /* Invalid browser state is treated as locked. */ }
+    }).catch(() => setNotice("Portfolio service is unavailable. Restart JOVADO and try again."));
+  }, []);
+  async function createNew(name: string, password: string, capital: number) {
+    try {
+      setBusy(true);
+      const result = await createPortfolio({ name, password, initial_capital: capital });
+      setProfiles((current) => [...current, result.portfolio]);
+      setActiveProfile(result.portfolio); setToken(result.session_token);
+      sessionStorage.setItem(`jovado-portfolio:${result.portfolio.portfolio_id}`, result.session_token);
+      sessionStorage.setItem("jovado-active-portfolio", JSON.stringify(result.portfolio));
+      await refresh(result.portfolio, result.session_token);
+      setNotice(`${result.portfolio.name} is protected and ready.`);
+    } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not create this Portfolio."); }
+    finally { setBusy(false); }
+  }
+  async function unlockExisting(portfolioId: string, password: string) {
+    try {
+      setBusy(true);
+      const result = await unlockPortfolio(portfolioId, password);
+      setActiveProfile(result.portfolio); setToken(result.session_token);
+      sessionStorage.setItem(`jovado-portfolio:${result.portfolio.portfolio_id}`, result.session_token);
+      sessionStorage.setItem("jovado-active-portfolio", JSON.stringify(result.portfolio));
+      await refresh(result.portfolio, result.session_token);
+      setNotice(`${result.portfolio.name} is unlocked for this session.`);
+    } catch (cause) { setNotice(cause instanceof ApiError ? cause.message : "Could not unlock this Portfolio."); }
+    finally { setBusy(false); }
+  }
+  function lock() {
+    if (activeProfile) sessionStorage.removeItem(`jovado-portfolio:${activeProfile.portfolio_id}`);
+    sessionStorage.removeItem("jovado-active-portfolio");
+    setActiveProfile(null); setToken(null); setOverview(null); setNotice("Portfolio locked.");
+  }
+  return <main className="mx-auto max-w-[1900px] space-y-5 px-4 py-6 md:px-6 md:py-8"><header><p className="text-xs font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Private capital workspace</p><h1 className="mt-1 font-[family-name:var(--font-heading)] text-3xl font-bold">Portfolio Overview</h1><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Capital, open positions, risk and indicative P&amp;L are kept separate for each protected Portfolio.</p></header>{notice ? <p role="status" className="rounded-lg border px-4 py-3 text-sm" style={{ borderColor: "var(--accent-up)", backgroundColor: "var(--accent-dim)", color: "var(--text-primary)" }}>{notice}</p> : null}<PortfolioOverviewPanel profiles={profiles} activeProfile={activeProfile} overview={overview} busy={busy} onCreate={createNew} onUnlock={unlockExisting} onLock={lock} /></main>;
 }
 
 function TrackerView({ data, onOpenChart }: { data: NonNullable<WatchlistDeskData["tracker_import"]>["snapshot"]; onOpenChart: (symbol: string) => void }) {
