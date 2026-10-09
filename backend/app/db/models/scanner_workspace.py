@@ -158,6 +158,9 @@ class RiskPlan(Base):
     target_price: Mapped[float | None] = mapped_column(nullable=True)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     notes: Mapped[str | None] = mapped_column(Text)
+    # Plans are intentionally allowed to remain outside a portfolio. A plan is
+    # research until the user explicitly records a real position.
+    portfolio_id: Mapped[str | None] = mapped_column(ForeignKey("india.portfolios.portfolio_id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
 
 
@@ -175,6 +178,35 @@ class PositionRecord(Base):
     target_price: Mapped[float | None] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(String, nullable=False, server_default="OPEN")
     notes: Mapped[str | None] = mapped_column(Text)
+    portfolio_id: Mapped[str | None] = mapped_column(ForeignKey("india.portfolios.portfolio_id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class Portfolio(Base):
+    """A separately protected personal capital account.
+
+    Passwords are never stored directly. The server keeps only a salted
+    derived hash and short-lived session token hashes.
+    """
+
+    __tablename__ = "portfolios"
+    __table_args__ = (UniqueConstraint("name", name="uq_portfolio_name"), {"schema": "india"})
+
+    portfolio_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    initial_capital: Mapped[float] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class PortfolioSession(Base):
+    __tablename__ = "portfolio_sessions"
+    __table_args__ = (Index("ix_portfolio_sessions_token", "token_hash"), {"schema": "india"})
+
+    session_id: Mapped[str] = mapped_column(String, primary_key=True)
+    portfolio_id: Mapped[str] = mapped_column(ForeignKey("india.portfolios.portfolio_id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
 
 

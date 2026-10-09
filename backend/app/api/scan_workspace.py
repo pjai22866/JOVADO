@@ -7,9 +7,12 @@ be inspected separately before their deduplicated Combined Radar is used.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
-from hashlib import sha256
+from hashlib import scrypt, sha256
+from base64 import b64decode, b64encode
+from hmac import compare_digest
+from secrets import token_bytes, token_urlsafe
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -24,6 +27,8 @@ from app.db.models.scanner_workspace import (
     ManualWatchlistItem,
     PersonalFilter,
     PositionRecord,
+    Portfolio,
+    PortfolioSession,
     RiskPlan,
     ScannerMembership,
     ScannerRun,
@@ -151,6 +156,59 @@ class PositionRecordRequest(BaseModel):
     stop_loss: float = Field(gt=0)
     target_price: float | None = Field(default=None, gt=0)
     notes: str | None = None
+
+
+class PortfolioCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=48)
+    password: str = Field(min_length=8, max_length=256)
+    initial_capital: float = Field(gt=0)
+
+
+class PortfolioUnlockRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _password_hash(password: str) -> str:
+    salt = token_bytes(16)
+    derived = scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return f"scrypt$16384$8$1${b64encode(salt).decode()}${b64encode(derived).decode()}"
+
+
+def _password_matches(password: str, stored: str) -> bool:
+    try:
+        algorithm, n, r, p, salt, expected = stored.split("$", 6)
+        if algorithm != "scrypt":
+            return False
+        actual = scrypt(password.encode("utf-8"), salt=b64decode(salt), n=int(n), r=int(r), p=int(p), dklen=len(b64decode(expected)))
+        return compare_digest(actual, b64decode(expected))
+    except (TypeError, ValueError):
+        return False
+
+
+def _portfolio_session(db: Session, request: Request, portfolio_id: str) -> PortfolioSession:
+    token = request.headers.get("x-jovado-portfolio-session", "").strip()
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unlock this Portfolio first")
+    session = db.scalar(select(PortfolioSession).where(PortfolioSession.token_hash == sha256(token.encode()).hexdigest(), PortfolioSession.portfolio_id == portfolio_id))
+    if session is None or session.expires_at <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Portfolio session has expired. Unlock it again.")
+    return session
+
+
+def _open_position_payload(row: PositionRecord, close: dict[str, object] | None) -> dict[str, object]:
+    last_close = close.get("close") if close else None
+    unrealised = None
+    if last_close is not None:
+        unrealised = (float(last_close) - float(row.entry_price)) * row.quantity if row.direction == "LONG" else (float(row.entry_price) - float(last_close)) * row.quantity
+    maximum_loss = abs(float(row.entry_price) - float(row.stop_loss)) * row.quantity
+    capital_deployed = float(row.entry_price) * row.quantity
+    return {
+        "position_id": row.position_id, "symbol": row.symbol, "direction": row.direction, "opened_on": row.opened_on,
+        "entry_price": float(row.entry_price), "quantity": row.quantity, "stop_loss": float(row.stop_loss),
+        "target_price": float(row.target_price) if row.target_price is not None else None, "notes": row.notes,
+        "last_close": last_close, "last_close_as_of": close.get("as_of") if close else None,
+        "unrealised_pnl": unrealised, "maximum_loss": maximum_loss, "capital_deployed": capital_deployed,
+    }
 
 
 def _catalog_item(scanner_id: str):
@@ -604,6 +662,78 @@ def _risk_plan_values(payload: RiskPlanRequest) -> tuple[str, int, float, float 
         raise HTTPException(status_code=422, detail="Capital or maximum loss does not cover one share at this entry and stop")
     reward_risk = abs(payload.target_price - payload.entry_price) / risk_per_share if payload.target_price is not None else None
     return direction, quantity, risk_per_share, reward_risk
+
+
+@router.get("/portfolios")
+def list_portfolios(db: Session = Depends(get_db)):
+    """List only safe profile metadata; never return account data while locked."""
+    rows = db.scalars(select(Portfolio).order_by(Portfolio.created_at)).all()
+    return {"portfolios": [{"portfolio_id": row.portfolio_id, "name": row.name, "created_at": row.created_at} for row in rows]}
+
+
+@router.post("/portfolios", status_code=status.HTTP_201_CREATED)
+def create_portfolio(payload: PortfolioCreateRequest, db: Session = Depends(get_db)):
+    name = " ".join(payload.name.split())
+    if not name:
+        raise HTTPException(status_code=422, detail="Portfolio name is required")
+    if db.scalar(select(Portfolio).where(func.lower(Portfolio.name) == name.lower())) is not None:
+        raise HTTPException(status_code=409, detail="A Portfolio with this name already exists")
+    row = Portfolio(portfolio_id=str(uuid4()), name=name, password_hash=_password_hash(payload.password), initial_capital=payload.initial_capital)
+    db.add(row)
+    db.flush()
+    token = token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
+    db.add(PortfolioSession(session_id=str(uuid4()), portfolio_id=row.portfolio_id, token_hash=sha256(token.encode()).hexdigest(), expires_at=expires_at))
+    db.commit()
+    return {"portfolio": {"portfolio_id": row.portfolio_id, "name": row.name, "created_at": row.created_at}, "session_token": token, "expires_at": expires_at}
+
+
+@router.post("/portfolios/{portfolio_id}/unlock")
+def unlock_portfolio(portfolio_id: str, payload: PortfolioUnlockRequest, db: Session = Depends(get_db)):
+    row = db.get(Portfolio, portfolio_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Portfolio not found")
+    if not _password_matches(payload.password, row.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect Portfolio password")
+    token = token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
+    db.add(PortfolioSession(session_id=str(uuid4()), portfolio_id=row.portfolio_id, token_hash=sha256(token.encode()).hexdigest(), expires_at=expires_at))
+    db.commit()
+    return {"portfolio": {"portfolio_id": row.portfolio_id, "name": row.name}, "session_token": token, "expires_at": expires_at}
+
+
+@router.get("/portfolios/{portfolio_id}/overview")
+def portfolio_overview(portfolio_id: str, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    portfolio = db.get(Portfolio, portfolio_id)
+    if portfolio is None:
+        raise HTTPException(status_code=404, detail="Portfolio not found")
+    rows = db.scalars(select(PositionRecord).where(PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN").order_by(desc(PositionRecord.opened_on))).all()
+    closes = _desk_closes(db, [row.symbol for row in rows])
+    positions = [_open_position_payload(row, closes.get(row.symbol)) for row in rows]
+    deployed = round(sum(float(row["capital_deployed"]) for row in positions), 2)
+    open_risk = round(sum(float(row["maximum_loss"]) for row in positions), 2)
+    open_pnl = round(sum(float(row["unrealised_pnl"] or 0) for row in positions), 2)
+    capital = float(portfolio.initial_capital)
+    return {
+        "portfolio": {"portfolio_id": portfolio.portfolio_id, "name": portfolio.name, "initial_capital": capital},
+        "summary": {"capital": capital, "deployed": deployed, "free_cash": round(capital - deployed, 2), "open_risk": open_risk, "open_pnl": open_pnl, "position_count": len(positions)},
+        "positions": positions,
+    }
+
+
+@router.post("/portfolios/{portfolio_id}/positions", status_code=status.HTTP_201_CREATED)
+def create_portfolio_position(portfolio_id: str, payload: PositionRecordRequest, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db, request, portfolio_id)
+    if db.get(Portfolio, portfolio_id) is None:
+        raise HTTPException(status_code=404, detail="Portfolio not found")
+    direction = payload.direction.strip().upper()
+    if direction not in {"LONG", "SHORT"}:
+        raise HTTPException(status_code=422, detail="Direction must be LONG or SHORT")
+    row = PositionRecord(position_id=str(uuid4()), portfolio_id=portfolio_id, symbol=payload.symbol.strip().upper(), direction=direction, opened_on=payload.opened_on, entry_price=payload.entry_price, quantity=payload.quantity, stop_loss=payload.stop_loss, target_price=payload.target_price, notes=payload.notes)
+    db.add(row)
+    db.commit()
+    return {"position_id": row.position_id, "symbol": row.symbol, "portfolio_id": portfolio_id}
 
 
 @router.get("/desk")

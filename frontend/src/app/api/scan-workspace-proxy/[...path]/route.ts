@@ -11,10 +11,11 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
   try {
     const response = await fetch(target, {
       method: request.method,
-      headers: body ? {
-        "Content-Type": request.headers.get("content-type") ?? "application/json",
+      headers: {
+        ...(body ? { "Content-Type": request.headers.get("content-type") ?? "application/json" } : {}),
         ...(request.headers.get("x-jovado-filename") ? { "x-jovado-filename": request.headers.get("x-jovado-filename")! } : {}),
-      } : undefined,
+        ...(request.headers.get("x-jovado-portfolio-session") ? { "x-jovado-portfolio-session": request.headers.get("x-jovado-portfolio-session")! } : {}),
+      },
       body,
       cache: "no-store",
     });
