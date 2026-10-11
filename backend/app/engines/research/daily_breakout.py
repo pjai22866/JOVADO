@@ -7,10 +7,8 @@ Bar made: get_etf_excluded_symbols() instead of TAOS's own _is_etf()
 blocklist -- a universe/database-mechanics change, not a change to
 Daily Breakout's own logic.
 
-Original conditions, preserved exactly:
+Chartink conditions, preserved exactly:
   - trailing window of up to 25 rows per symbol, need >= 21
-  - mean volume of the trailing 20 rows (including today) >= min_vol,
-    default 1,000,000 (TAOS's own global MIN_VOL)
   - h20 = max close of the 20 rows BEFORE today (excludes today)
   - vol20 = mean volume of those same 20 prior rows (excludes today)
   - today.close > h20 (strict)
@@ -43,9 +41,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-DAILY_BREAKOUT_ENGINE_VERSION = "1.0.0-quantora-1"
-
-MIN_VOL = 1_000_000  # matches TAOS's own global MIN_VOL default
+DAILY_BREAKOUT_ENGINE_VERSION = "1.1.0-chartink-exact-rule"
 
 
 def _load_all_prices() -> pd.DataFrame:
@@ -66,16 +62,13 @@ def _load_all_prices() -> pd.DataFrame:
     return df[~df["symbol"].isin(excluded)].reset_index(drop=True)
 
 
-def compute_daily_breakout_alerts(min_vol: float = MIN_VOL) -> list[dict]:
-    """Same per-symbol logic as scan_daily_breakout(), operating on the
-    already-loaded recent-prices frame instead of re-querying per symbol."""
+def compute_daily_breakout_alerts() -> list[dict]:
+    """Evaluate the supplied Chartink Daily Breakout conditions."""
     df = _load_all_prices()
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").tail(25).reset_index(drop=True)
         if len(g) < 21:
-            continue
-        if g["volume"].tail(20).mean() < min_vol:
             continue
         last = g.iloc[-1]
         h20 = g["close"].iloc[-21:-1].max()
