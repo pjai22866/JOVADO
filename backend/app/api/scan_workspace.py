@@ -45,6 +45,7 @@ from app.db.models.scanner_workspace import (
 from app.db.models.prices import Price
 from app.domains.research_v2.scanner_catalog import SCANNER_CATALOG, SCANNER_CATALOG_BY_ID
 from app.services.scanner_formula_runner import run_user_formula_scanners
+from app.services.native_scanner_runner import run_native_scanners
 
 
 router = APIRouter(prefix="/api/scan-workspace", tags=["scan-workspace"])
@@ -359,6 +360,7 @@ def scanner_catalog(db: Session = Depends(get_db)):
     latest = _latest_runs(db)
     return {
         "total_scanners": len(SCANNER_CATALOG),
+        "native_scanners": sum(item.source_type == "native_engine" for item in SCANNER_CATALOG),
         "source_scanners": sum(item.source_type == "chartink_snapshot" for item in SCANNER_CATALOG),
         "formula_scanners": sum(item.source_type == "user_formula" for item in SCANNER_CATALOG),
         "scanners": [
@@ -385,7 +387,14 @@ def scanner_results(scanner_id: str, db: Session = Depends(get_db)):
     item = _catalog_item(scanner_id)
     run = _latest_runs(db).get(scanner_id)
     if run is None:
-        return {"scanner": item.to_dict(), "run": None, "memberships": [], "message": "No saved output yet. Import the source snapshot or run this formula after its data requirements are available."}
+        message = "No saved output yet."
+        if item.source_type == "native_engine":
+            message = "Run all local scanners to evaluate this JOVADO engine."
+        elif item.source_type == "user_formula":
+            message = "Run all local scanners to evaluate this formula after its data requirements are available."
+        else:
+            message = "Save an imported source snapshot to see this raw source output."
+        return {"scanner": item.to_dict(), "run": None, "memberships": [], "message": message}
     memberships = db.scalars(
         select(ScannerMembership).where(ScannerMembership.run_id == run.run_id).order_by(ScannerMembership.symbol)
     ).all()
@@ -403,6 +412,8 @@ def scanner_results(scanner_id: str, db: Session = Depends(get_db)):
 @router.post("/source-snapshots", status_code=status.HTTP_201_CREATED)
 def import_source_snapshot(payload: SourceSnapshotRequest, db: Session = Depends(get_db)):
     item = _catalog_item(payload.scanner_id)
+    if item.source_type != "chartink_snapshot":
+        raise HTTPException(status_code=422, detail="Only imported-source scanners accept a pasted snapshot")
     symbols = _normalise_symbols(payload.symbols)
     existing = db.scalar(
         select(ScannerRun).where(
@@ -439,6 +450,26 @@ def import_source_snapshot(payload: SourceSnapshotRequest, db: Session = Depends
 def run_formula_scanners():
     """Run every supplied formula against the latest completed canonical data."""
     return run_user_formula_scanners()
+
+
+@router.post("/run-all-local")
+def run_all_local_scanners():
+    """Manually run local scanners without fetching or scraping external data."""
+    try:
+        native = run_native_scanners()
+    except Exception as exc:
+        # The workspace must always return an actionable status instead of an
+        # unhandled 500 if one local dependency is temporarily unavailable.
+        native = {"status": "FAILED", "reason": f"{type(exc).__name__}: {exc}"}
+    try:
+        formulas = run_user_formula_scanners()
+    except Exception as exc:
+        formulas = {"status": "FAILED", "reason": f"{type(exc).__name__}: {exc}"}
+    return {
+        "status": "COMPLETE" if native.get("status") == "COMPLETE" and formulas.get("status") == "COMPLETE" else "PARTIAL",
+        "native": native,
+        "formulas": formulas,
+    }
 
 
 @router.get("/combined-radar")

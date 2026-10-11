@@ -585,7 +585,7 @@ export function getSymbolSetupMonitor(
 export interface ScannerCatalogItem {
   scanner_id: string;
   label: string;
-  source_type: "chartink_snapshot" | "user_formula";
+  source_type: "native_engine" | "chartink_snapshot" | "user_formula";
   timeframe: string;
   source_url: string | null;
   purpose: string;
@@ -595,6 +595,7 @@ export interface ScannerCatalogItem {
 
 export interface ScannerWorkspaceCatalog {
   total_scanners: number;
+  native_scanners: number;
   source_scanners: number;
   formula_scanners: number;
   scanners: ScannerCatalogItem[];
@@ -671,6 +672,10 @@ export function importScannerSnapshot(scannerId: string, asOfDate: string, symbo
 
 export function runUserFormulaScanners(): Promise<{ status: string; as_of_date?: string; evaluated_symbols?: number }> {
   return scannerWorkspaceFetch("/formula-runs", { method: "POST" });
+}
+
+export function runAllLocalScanners(): Promise<{ status: string; native: { status: string; native_scanners?: number; completed?: number; failed?: number }; formulas: { status: string; evaluated_symbols?: number } }> {
+  return scannerWorkspaceFetch("/run-all-local", { method: "POST" });
 }
 
 export function getCombinedRadar(): Promise<{ symbols: RadarSymbol[]; source_scanner_count: number; message?: string; integrity: string }> {

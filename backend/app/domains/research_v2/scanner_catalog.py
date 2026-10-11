@@ -1,9 +1,10 @@
 """The user's scanner catalogue, kept separate from derived trade analysis.
 
-Each catalogue entry is a source. A source scanner may be a Chartink URL
-whose result is imported as an immutable snapshot, or one of the eleven
-verbatim formulas the user supplied. The combined radar is built later as a
-deduplicated *view* across these records; it never rewrites a source result.
+Each catalogue entry is a source. A source scanner may be a JOVADO-native
+engine, a Chartink URL whose result is imported as an immutable snapshot, or
+one of the eleven verbatim formulas the user supplied. The combined radar is
+built later as a deduplicated *view* across these records; it never rewrites a
+source result.
 """
 from __future__ import annotations
 
@@ -52,6 +53,46 @@ _CHARTINK_SCANNERS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
+# The Scan Hub already owns these 21 local engines.  Exposing them here lets
+# Scanner Workspace run the same verified engines and inspect their results
+# without relying on an external website.
+_NATIVE_SCANNERS: tuple[tuple[str, str, str, str], ...] = (
+    ("native_01_consolidation_21d", "21-Day Consolidation", "1D", "21-day consolidation breakout"),
+    ("native_02_vcp_weekly", "VCP", "1W", "Weekly volatility contraction pattern"),
+    ("native_03_vcp_daily", "VCP (Daily)", "1D", "Daily volatility contraction pattern"),
+    ("native_04_rvb_breakout", "RVB Breakout", "1D", "RVB-band breakout"),
+    ("native_05_tight_base_3w", "3-Week Tight Base", "1W", "Prior three-week tight base"),
+    ("native_06_inside_bar", "Inside Bar", "1D", "Liquid inside-bar setup"),
+    ("native_07_shoot_demand", "Shoot Demand", "1D", "Demand-zone reversal setup"),
+    ("native_08_daily_breakout", "Daily Breakout", "1D", "Daily breakout"),
+    ("native_09_ema20", "20 EMA", "1D", "20 EMA continuation"),
+    ("native_10_tight_close_3w", "3-Week Tight Close", "1W", "Three-week tight-close setup"),
+    ("native_11_cup_pattern", "Cup Pattern", "1D", "52-week high cup pattern"),
+    ("native_12_setup", "Setup", "1D", "Setup scan"),
+    ("native_13_shortlist", "Shortlist", "1D", "Shortlist scan"),
+    ("native_14_css", "CSS", "1D", "CSS scan"),
+    ("native_15_industry_strong", "Industry Strong", "1D", "Industry-strength scan"),
+    ("native_16_ppc", "PPC", "1D", "PPC scan"),
+    ("native_17_big_movers", "Big Movers", "1D", "High-momentum movers"),
+    ("native_18_sr_swave", "S/R Swing Wave", "1D", "Support/resistance swing wave"),
+    ("native_19_bullish_swing", "Bullish Swing", "1D", "Bullish swing setup"),
+    ("native_20_ipo", "IPO", "1D", "Recent-listing scan"),
+    ("native_21_ema20_chartink", "20 EMA (Chartink)", "1D", "20 EMA pullback rule"),
+)
+
+NATIVE_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
+    ScannerCatalogItem(
+        scanner_id=scanner_id,
+        label=label,
+        source_type="native_engine",
+        timeframe=timeframe,
+        source_url=None,
+        purpose=purpose,
+    )
+    for scanner_id, label, timeframe, purpose in _NATIVE_SCANNERS
+)
+
+
 CHARTINK_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
     ScannerCatalogItem(
         scanner_id=scanner_id,
@@ -77,7 +118,9 @@ CUSTOM_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
     for item in SCANNER_DEFINITIONS
 )
 
-SCANNER_CATALOG: tuple[ScannerCatalogItem, ...] = CHARTINK_SCANNERS + CUSTOM_SCANNERS
+SCANNER_CATALOG: tuple[ScannerCatalogItem, ...] = NATIVE_SCANNERS + CUSTOM_SCANNERS + CHARTINK_SCANNERS
 SCANNER_CATALOG_BY_ID = {item.scanner_id: item for item in SCANNER_CATALOG}
 
-assert len(SCANNER_CATALOG) == 33
+assert len(NATIVE_SCANNERS) == 21
+assert len(CUSTOM_SCANNERS) == 11
+assert len(SCANNER_CATALOG) == 54

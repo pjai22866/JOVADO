@@ -14,6 +14,7 @@ import {
   getStrategyLists,
   importScannerSnapshot,
   removeManualWatchlistItem,
+  runAllLocalScanners,
   runUserFormulaScanners,
   searchSymbols,
   saveManualWatchlistItem,
@@ -27,6 +28,7 @@ import {
 
 const WORKSPACE_TABS = ["Scanners", "Combined Radar", "Strategy Lists", "Personal Filter", "My Watchlist", "Removed History"] as const;
 type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
+type ScannerScope = "local" | "imported" | "all";
 
 function todayInIndia(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
@@ -74,6 +76,7 @@ export function ScannerWorkspaceSection() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedResult, setSelectedResult] = useState<ScannerWorkspaceResult | null>(null);
   const [scannerSearch, setScannerSearch] = useState("");
+  const [scannerScope, setScannerScope] = useState<ScannerScope>("local");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [symbolsText, setSymbolsText] = useState("");
@@ -147,10 +150,16 @@ export function ScannerWorkspaceSection() {
 
   const filteredCatalog = useMemo(() => {
     const query = scannerSearch.trim().toLowerCase();
-    return query ? catalog.filter((item) => `${item.label} ${item.timeframe}`.toLowerCase().includes(query)) : catalog;
-  }, [catalog, scannerSearch]);
+    const scoped = scannerScope === "local"
+      ? catalog.filter((item) => item.source_type !== "chartink_snapshot")
+      : scannerScope === "imported"
+        ? catalog.filter((item) => item.source_type === "chartink_snapshot")
+        : catalog;
+    return query ? scoped.filter((item) => `${item.label} ${item.timeframe}`.toLowerCase().includes(query)) : scoped;
+  }, [catalog, scannerSearch, scannerScope]);
   const selected = catalog.find((item) => item.scanner_id === selectedId) ?? null;
   const sourceCount = catalog.filter((item) => item.source_type === "chartink_snapshot").length;
+  const nativeCount = catalog.filter((item) => item.source_type === "native_engine").length;
   const formulaCount = catalog.filter((item) => item.source_type === "user_formula").length;
   const visibleWatchlist = useMemo(() => {
     const items = watchlistFilter === "all"
@@ -196,6 +205,20 @@ export function ScannerWorkspaceSection() {
       setError(null);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "Formula scanners could not run.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runLocalScanners = async () => {
+    setSaving(true);
+    try {
+      const result = await runAllLocalScanners();
+      await refresh();
+      if (selected) setSelectedResult(await getScannerWorkspaceResults(selected.scanner_id));
+      setError(result.status === "COMPLETE" ? null : "Some local scanners could not complete. Open the relevant scanner to review its status.");
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "Local scanners could not run.");
     } finally {
       setSaving(false);
     }
@@ -266,9 +289,9 @@ export function ScannerWorkspaceSection() {
             <p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>Every scanner stays separate. Combined Radar only shows overlapping source tags; Personal Filter and My Watchlist never change any scanner output or automatic strategy list.</p>
           </div>
           <div className="grid grid-cols-3 gap-2 sm:min-w-[420px]">
-            <SmallStat label="Total sources" value={String(catalog.length)} detail="22 links + 11 formulas" />
-            <SmallStat label="Source scans" value={String(sourceCount)} detail="raw snapshots" />
-            <SmallStat label="Formula scans" value={String(formulaCount)} detail="same rule records" />
+            <SmallStat label="Local scanners" value={String(nativeCount + formulaCount)} detail={`${nativeCount} engines + ${formulaCount} formulas`} />
+            <SmallStat label="Native engines" value={String(nativeCount)} detail="run inside JOVADO" />
+            <SmallStat label="Imported sources" value={String(sourceCount)} detail="saved raw snapshots" />
           </div>
         </div>
       </GlassCard>
@@ -286,13 +309,16 @@ export function ScannerWorkspaceSection() {
       {!loading && activeTab === "Scanners" ? (
         <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
           <GlassCard className="!p-3">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-bold">All 33 scanners</p><p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>11 internal rules can run here now.</p></div><div className="flex items-center gap-2"><input aria-label="Find scanner" value={scannerSearch} onChange={(event) => setScannerSearch(event.target.value)} placeholder="Find scanner" className="w-28 rounded-lg border bg-transparent px-2 py-1 text-xs outline-none" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }} /><button type="button" disabled={saving} onClick={() => void runFormulaScanners()} className="rounded-lg px-2.5 py-1.5 text-[11px] font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : "Run 11 rules"}</button></div></div>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-bold">{nativeCount + formulaCount} local scanners</p><p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>Run all local engines from JOVADO. Imported sources remain separate and never get overwritten.</p></div><div className="flex items-center gap-2"><input aria-label="Find scanner" value={scannerSearch} onChange={(event) => setScannerSearch(event.target.value)} placeholder="Find scanner" className="w-28 rounded-lg border bg-transparent px-2 py-1 text-xs outline-none" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }} /><button type="button" disabled={saving} onClick={() => void runLocalScanners()} className="rounded-lg px-2.5 py-1.5 text-[11px] font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : `Run ${nativeCount + formulaCount} local`}</button></div></div>
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {(["local", "imported", "all"] as ScannerScope[]).map((scope) => <button key={scope} type="button" onClick={() => setScannerScope(scope)} className="rounded-full border px-2.5 py-1 text-[11px] font-semibold" style={{ borderColor: scannerScope === scope ? "var(--accent-up)" : "var(--border)", backgroundColor: scannerScope === scope ? "var(--accent-dim)" : "transparent", color: scannerScope === scope ? "var(--text-primary)" : "var(--text-secondary)" }}>{scope === "local" ? `Local (${nativeCount + formulaCount})` : scope === "imported" ? `Imported (${sourceCount})` : `All (${catalog.length})`}</button>)}
+            </div>
             <div className="max-h-[620px] space-y-1 overflow-y-auto pr-1">
               {filteredCatalog.map((item) => {
                 const active = item.scanner_id === selectedId;
                 return <button key={item.scanner_id} type="button" onClick={() => chooseScanner(item.scanner_id)} className="w-full rounded-lg border px-3 py-2 text-left" style={{ borderColor: active ? "var(--accent-up)" : "transparent", backgroundColor: active ? "var(--accent-dim)" : "transparent" }}>
-                  <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-semibold" style={{ color: "var(--text-primary)" }}>{item.label}</span><span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={{ color: item.source_type === "chartink_snapshot" ? "#60a5fa" : "#c4b5fd", backgroundColor: "color-mix(in srgb, var(--surface) 80%, transparent)" }}>{item.timeframe}</span></div>
-                  <p className="mt-0.5 text-[11px]" style={{ color: item.latest_run ? "var(--accent-up)" : "var(--text-secondary)" }}>{item.latest_run ? `${item.latest_run.source_count} saved · ${item.latest_run.as_of_date}` : item.source_type === "chartink_snapshot" ? "Awaiting source snapshot" : "Awaiting formula run"}</p>
+                  <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-semibold" style={{ color: "var(--text-primary)" }}>{item.label}</span><span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={{ color: item.source_type === "native_engine" ? "var(--accent-up)" : item.source_type === "chartink_snapshot" ? "#60a5fa" : "#c4b5fd", backgroundColor: "color-mix(in srgb, var(--surface) 80%, transparent)" }}>{item.timeframe}</span></div>
+                  <p className="mt-0.5 text-[11px]" style={{ color: item.latest_run ? "var(--accent-up)" : "var(--text-secondary)" }}>{item.latest_run ? `${item.latest_run.source_count} matches · ${item.latest_run.as_of_date}` : item.source_type === "native_engine" ? "Awaiting local run" : item.source_type === "chartink_snapshot" ? "Awaiting source snapshot" : "Awaiting formula run"}</p>
                 </button>;
               })}
             </div>
@@ -300,13 +326,13 @@ export function ScannerWorkspaceSection() {
           <GlassCard>
             {selected ? <>
               <div className="flex flex-col gap-3 border-b pb-4 md:flex-row md:items-start md:justify-between" style={{ borderColor: "var(--border)" }}>
-                <div><div className="flex flex-wrap items-center gap-2"><h3 className="text-lg font-bold">{selected.label}</h3><span className="rounded-full border px-2 py-0.5 text-[11px] font-bold" style={{ borderColor: "var(--border)", color: selected.source_type === "chartink_snapshot" ? "#60a5fa" : "#c4b5fd" }}>{selected.source_type === "chartink_snapshot" ? "RAW SOURCE" : "USER FORMULA"}</span>{selected.duplicate_of ? <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Duplicate source record retained</span> : null}</div><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>{selected.purpose}</p>{selected.source_url ? <a href={selected.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs font-semibold" style={{ color: "var(--accent-up)" }}>Open original scanner ↗</a> : null}</div>
+                <div><div className="flex flex-wrap items-center gap-2"><h3 className="text-lg font-bold">{selected.label}</h3><span className="rounded-full border px-2 py-0.5 text-[11px] font-bold" style={{ borderColor: "var(--border)", color: selected.source_type === "native_engine" ? "var(--accent-up)" : selected.source_type === "chartink_snapshot" ? "#60a5fa" : "#c4b5fd" }}>{selected.source_type === "native_engine" ? "JOVADO ENGINE" : selected.source_type === "chartink_snapshot" ? "RAW SOURCE" : "USER FORMULA"}</span>{selected.duplicate_of ? <span className="text-xs" style={{ color: "var(--text-secondary)" }}>Duplicate source record retained</span> : null}</div><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>{selected.purpose}</p>{selected.source_url ? <a href={selected.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs font-semibold" style={{ color: "var(--accent-up)" }}>Open original scanner ↗</a> : null}</div>
                 {selectedResult?.run ? <div className="rounded-xl border px-3 py-2 text-right text-xs" style={{ borderColor: "var(--border)" }}><p style={{ color: "var(--text-secondary)" }}>Latest immutable record</p><p className="mt-0.5 font-bold" style={{ color: "var(--text-primary)" }}>{selectedResult.run.as_of_date} · {selectedResult.run.source_count} symbols</p></div> : null}
               </div>
               {selected.source_type === "chartink_snapshot" ? <div className="mt-4 rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "color-mix(in srgb, var(--surface) 68%, transparent)" }}>
                 <p className="text-sm font-bold">Save today’s source output</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>Paste the symbols copied from the original scanner. JOVADO preserves this list exactly; it does not scrape or replace it.</p>
                 <div className="mt-3 grid gap-3 lg:grid-cols-[150px_minmax(0,1fr)_auto]"><input type="date" value={asOfDate} onChange={(event) => setAsOfDate(event.target.value)} className="rounded-lg border bg-transparent px-2 py-2 text-sm" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}/><textarea value={symbolsText} onChange={(event) => setSymbolsText(event.target.value)} placeholder="RELIANCE, HDFCBANK, TCS …" rows={2} className="rounded-lg border bg-transparent px-3 py-2 text-sm outline-none" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}/><button type="button" disabled={saving} onClick={() => void importSnapshot()} className="rounded-lg px-4 py-2 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Saving…" : "Save snapshot"}</button></div>
-              </div> : <div className="mt-4 flex flex-col gap-3 rounded-xl border px-3 py-3 text-sm md:flex-row md:items-center md:justify-between" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}><p>This separately retained formula source is evaluated from JOVADO’s completed candles. Missing provider-only requirements stay marked DATA REQUIRED; nothing is guessed.</p><button type="button" disabled={saving} onClick={() => void runFormulaScanners()} className="shrink-0 rounded-lg px-3 py-2 text-xs font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : "Run all formulas"}</button></div>}
+              </div> : selected.source_type === "native_engine" ? <div className="mt-4 flex flex-col gap-3 rounded-xl border px-3 py-3 text-sm md:flex-row md:items-center md:justify-between" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}><p>This is a local JOVADO engine. It evaluates completed market data already stored in JOVADO and never opens another scanner website.</p><button type="button" disabled={saving} onClick={() => void runLocalScanners()} className="shrink-0 rounded-lg px-3 py-2 text-xs font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : "Run local scanners"}</button></div> : <div className="mt-4 flex flex-col gap-3 rounded-xl border px-3 py-3 text-sm md:flex-row md:items-center md:justify-between" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}><p>This formula is evaluated from JOVADO’s completed candles. Missing provider-only requirements stay marked DATA REQUIRED; nothing is guessed.</p><button type="button" disabled={saving} onClick={() => void runFormulaScanners()} className="shrink-0 rounded-lg px-3 py-2 text-xs font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : "Run all formulas"}</button></div>}
               <div className="mt-4">
                 <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
                   <div><p className="text-sm font-bold">Saved output</p><p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>The scanner match stays unchanged. Market columns are a read-only snapshot for the same completed day.</p></div>
