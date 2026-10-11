@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from app.domains.research_v2.external_scanners import SCANNER_DEFINITIONS, evaluate_external_scanners
+from app.domains.research_v2.scanner_catalog import SCANNER_CATALOG
 
 
 def _daily(rows: int = 280) -> pd.DataFrame:
@@ -25,6 +26,42 @@ def test_missing_provider_data_is_explicit_not_a_false_signal() -> None:
     assert "buyer_initiated_trades" in by_id["custom_09_ema20_microstructure"].reason
     assert by_id["custom_11_250d_trend_template"].status == "DATA_REQUIRED"
     assert "chartink_reference_33489" in by_id["custom_11_250d_trend_template"].reason
+
+
+def test_20_ema_chartink_has_one_authoritative_catalog_entry() -> None:
+    entries = [item for item in SCANNER_CATALOG if item.label == "20 EMA (Chartink)"]
+    assert len(entries) == 1
+    assert entries[0].scanner_id == "custom_09_ema20_microstructure"
+    assert entries[0].source_type == "user_formula"
+
+
+def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(
+            _daily(rows=55),
+            market_cap_cr=2,
+            buyer_initiated_trades=200,
+            seller_initiated_trades=200,
+        )
+    }["custom_09_ema20_microstructure"]
+
+    assert result.label == "20 EMA (Chartink)"
+    assert result.status == "MATCH"
+
+
+def test_20_ema_chartink_rule_does_not_substitute_delivery_data_for_buyers_and_sellers() -> None:
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(
+            _daily(rows=55),
+            market_cap_cr=2,
+            buyer_initiated_trades=199,
+            seller_initiated_trades=200,
+        )
+    }["custom_09_ema20_microstructure"]
+
+    assert result.status == "NO_MATCH"
 
 
 def test_rule_six_reuses_rule_five_result_without_second_calculation() -> None:

@@ -17,7 +17,7 @@ per-symbol" pattern get_index_constituents() already uses -- covers
 style gap all_index.py already documents for this table; null for the
 rest, not a new case to invent.
 
-Meant to run as the LAST step of daily_pipeline.py, after all 21
+Meant to run as the LAST step of daily_pipeline.py, after all 20
 scanners have written their day's results -- it needs to know the
 current matched-symbol set (via scan_hub_matches.get_latest_matched_symbols())
 before it can compute anything. Standalone entry point for manual runs:

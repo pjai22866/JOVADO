@@ -1,9 +1,9 @@
 import type { DeliveryState, Divergence, ObvTrend } from "./all-index";
 
 // Scan Hub "All Matches" (2026-09-02, columns redesigned 2026-09-03) --
-// unified, symbol-first view aggregating all 21 scanners' latest
+// unified, symbol-first view aggregating all 20 scanners' latest
 // results. Deliberately NOT a composite/weighted score: matched_count
-// is a transparent count of independent scanner hits ("X / 21").
+// is a transparent count of independent scanner hits ("X / 20").
 // `scanners` (which scanner names matched) is still returned by the API
 // -- comes free from the same GROUP BY that produces matched_count --
 // but per the approved redesign the table itself no longer renders it

@@ -22,20 +22,19 @@ Chains, in order:
   13. run_consolidation_21d_scan()
   14. run_vcp_weekly_scan()
   15. run_vcp_daily_scan()
-  16. run_ema20_chartink_scan()
-  17. run_tight_close_3w_scan()
-  18. run_ppc_scan()
-  19. run_bullish_swing_scan()
-  20. run_rvb_breakout_scan()
-  21. run_tight_base_3w_scan()
-  22. run_setup_scan()
-  23. run_shortlist_scan()
-  24. run_css_scan()
-  25. run_ind_strong_scan()
-  26. run_sr_swave_scan()
-  27. run_scan_hub_context_computation() — OBV/Deliv/Season snapshot for
-      Scan Hub's "All Matches" view, computed from steps 6-26's just-
-      written matched-symbol set (must run after all 21 scanners).
+  16. run_tight_close_3w_scan()
+  17. run_ppc_scan()
+  18. run_bullish_swing_scan()
+  19. run_rvb_breakout_scan()
+  20. run_tight_base_3w_scan()
+  21. run_setup_scan()
+  22. run_shortlist_scan()
+  23. run_css_scan()
+  24. run_ind_strong_scan()
+  25. run_sr_swave_scan()
+  26. run_scan_hub_context_computation() — OBV/Deliv/Season snapshot for
+      Scan Hub's "All Matches" view, computed from steps 6-25's just-
+      written matched-symbol set (must run after all 20 scanners).
 
 This is exactly what recompute_verdicts.py / detect_pattern_alerts.py /
 detect_staircase_alerts.py's own docstrings said they were waiting for
@@ -75,7 +74,6 @@ from app.engines.research.consolidation_21d import run_consolidation_21d_scan
 from app.engines.research.css import run_css_scan
 from app.engines.research.cup_pattern import run_cup_pattern_scan
 from app.engines.research.daily_breakout import run_daily_breakout_scan
-from app.engines.research.ema20_chartink import run_ema20_chartink_scan
 from app.engines.research.ind_strong import run_ind_strong_scan
 from app.engines.research.inside_bar import run_inside_bar_scan
 from app.engines.research.ipo import run_ipo_scan
@@ -284,7 +282,6 @@ def run_daily_pipeline() -> dict:
         consolidation_21d_summary = run_consolidation_21d_scan()
         vcp_weekly_summary = run_vcp_weekly_scan()
         vcp_daily_summary = run_vcp_daily_scan()
-        ema20_chartink_summary = run_ema20_chartink_scan()
         tight_close_3w_summary = run_tight_close_3w_scan()
         ppc_summary = run_ppc_scan()
         bullish_swing_summary = run_bullish_swing_scan()
@@ -322,7 +319,6 @@ def run_daily_pipeline() -> dict:
             "consolidation_21d": consolidation_21d_summary,
             "vcp_weekly": vcp_weekly_summary,
             "vcp_daily": vcp_daily_summary,
-            "ema20_chartink": ema20_chartink_summary,
             "tight_close_3w": tight_close_3w_summary,
             "ppc": ppc_summary,
             "bullish_swing": bullish_swing_summary,

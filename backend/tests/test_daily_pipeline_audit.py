@@ -23,7 +23,6 @@ _PIPELINE_STEPS = (
     "run_consolidation_21d_scan",
     "run_vcp_weekly_scan",
     "run_vcp_daily_scan",
-    "run_ema20_chartink_scan",
     "run_tight_close_3w_scan",
     "run_ppc_scan",
     "run_bullish_swing_scan",

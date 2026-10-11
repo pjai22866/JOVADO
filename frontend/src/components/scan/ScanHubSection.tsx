@@ -8,7 +8,7 @@ const VIEW_LABELS = ["All Matches", "By Scanner"] as const;
 type ScanHubView = (typeof VIEW_LABELS)[number];
 
 // Scan Hub redesign (2026-09-02, approved mockup): "All Matches" (new,
-// unified symbol-first view across all 21 scanners) toggle-switched
+// unified symbol-first view across all 20 scanners) toggle-switched
 // with "By Scanner" (the existing tile grid, unchanged). Only one view
 // visible at a time. "All Matches" is the default per the approved
 // mockup's own framing.

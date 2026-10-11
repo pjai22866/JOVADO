@@ -1,8 +1,8 @@
 """Scan Hub "All Matches" -- a unified, symbol-first view aggregating
-all 21 scanners' latest results (SCANNER_REGISTRY's full set, ported
+all 20 scanners' latest results (SCANNER_REGISTRY's full set, ported
 one at a time 2026-08-31 through 2026-09-01; see inside_bar.py through
 sr_swave.py). Deliberately NOT a composite/weighted score: "Matched
-X / 21" is a transparent count of independent scanner hits, and the
+X / 20" is a transparent count of independent scanner hits, and the
 per-row "Scanners" list names exactly which ones -- no blending into a
 single ranking number beyond that plain count.
 
@@ -15,7 +15,7 @@ behind the other 20 tables when this was built, because RVB Breakout
 found nothing that day). Anchoring each table's contribution to ITS
 OWN max date would let that stale day's matches bleed into "today"'s
 view and would make a genuinely-zero-today scanner look active. The
-correct anchor is the single GLOBAL max(as_of_date) across all 21
+correct anchor is the single GLOBAL max(as_of_date) across all 20
 tables combined -- a table with no rows on that exact date correctly
 contributes zero symbols and correctly counts as inactive that day.
 
@@ -48,7 +48,6 @@ SCANNER_TABLES: list[tuple[str, str]] = [
     ("consolidation_21d_alerts", "21-Day Consolidation"),
     ("vcp_weekly_alerts", "VCP"),
     ("vcp_daily_alerts", "VCP (Daily)"),
-    ("ema20_chartink_alerts", "20 EMA (Chartink)"),
     ("tight_close_3w_alerts", "3-Week Tight Close"),
     ("ppc_alerts", "PPC"),
     ("bullish_swing_alerts", "Bullish Swing"),

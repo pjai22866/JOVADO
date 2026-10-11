@@ -1,6 +1,6 @@
 """Run JOVADO's existing Scan Hub engines from Scanner Workspace.
 
-The Scan Hub owns 21 local engines. This adapter runs those exact engines and
+The Scan Hub owns 20 local engines. This adapter runs those exact engines and
 copies their completed-day matches into the shared Scanner Workspace shape. It
 does not scrape or approximate a Chartink URL-only scanner.
 """
@@ -15,7 +15,7 @@ from sqlalchemy import delete, func, select
 from app.db.base import SessionLocal
 from app.db.models import (
     BigMoversAlert, BullishSwingAlert, Consolidation21dAlert, CssAlert,
-    CupPatternAlert, DailyBreakoutAlert, Ema20Alert, Ema20ChartinkAlert,
+    CupPatternAlert, DailyBreakoutAlert, Ema20Alert,
     IndStrongAlert, InsideBarAlert, IpoAlert, PpcAlert, RvbBreakoutAlert,
     ScannerMembership, ScannerRun, SetupAlert, ShootDemandAlert,
     ShortlistAlert, SrSwaveAlert, TightBase3wAlert, TightClose3wAlert,
@@ -28,7 +28,6 @@ from app.engines.research.consolidation_21d import run_consolidation_21d_scan
 from app.engines.research.css import run_css_scan
 from app.engines.research.cup_pattern import run_cup_pattern_scan
 from app.engines.research.daily_breakout import run_daily_breakout_scan
-from app.engines.research.ema20_chartink import run_ema20_chartink_scan
 from app.engines.research.ind_strong import run_ind_strong_scan
 from app.engines.research.inside_bar import run_inside_bar_scan
 from app.engines.research.ipo import run_ipo_scan
@@ -69,12 +68,11 @@ NATIVE_SCANNER_SPECS: tuple[tuple[str, str, type, NativeRunner], ...] = (
     ("native_18_sr_swave", "S/R Swing Wave", SrSwaveAlert, run_sr_swave_scan),
     ("native_19_bullish_swing", "Bullish Swing", BullishSwingAlert, run_bullish_swing_scan),
     ("native_20_ipo", "IPO", IpoAlert, run_ipo_scan),
-    ("native_21_ema20_chartink", "20 EMA (Chartink)", Ema20ChartinkAlert, run_ema20_chartink_scan),
 )
 
 
 def run_native_scanners(as_of_date: date | None = None) -> dict[str, object]:
-    """Manually run and persist all 21 local engines for Scanner Workspace."""
+    """Manually run and persist all 20 local engines for Scanner Workspace."""
     with SessionLocal() as db:
         target_date = as_of_date or db.scalar(select(func.max(Price.date)))
     if target_date is None:

@@ -53,7 +53,7 @@ _CHARTINK_SCANNERS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
-# The Scan Hub already owns these 21 local engines.  Exposing them here lets
+# The Scan Hub already owns these 20 local engines.  Exposing them here lets
 # Scanner Workspace run the same verified engines and inspect their results
 # without relying on an external website.
 _NATIVE_SCANNERS: tuple[tuple[str, str, str, str], ...] = (
@@ -77,7 +77,6 @@ _NATIVE_SCANNERS: tuple[tuple[str, str, str, str], ...] = (
     ("native_18_sr_swave", "S/R Swing Wave", "1D", "Support/resistance swing wave"),
     ("native_19_bullish_swing", "Bullish Swing", "1D", "Bullish swing setup"),
     ("native_20_ipo", "IPO", "1D", "Recent-listing scan"),
-    ("native_21_ema20_chartink", "20 EMA (Chartink)", "1D", "20 EMA pullback rule"),
 )
 
 NATIVE_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
@@ -121,6 +120,6 @@ CUSTOM_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
 SCANNER_CATALOG: tuple[ScannerCatalogItem, ...] = NATIVE_SCANNERS + CUSTOM_SCANNERS + CHARTINK_SCANNERS
 SCANNER_CATALOG_BY_ID = {item.scanner_id: item for item in SCANNER_CATALOG}
 
-assert len(NATIVE_SCANNERS) == 21
+assert len(NATIVE_SCANNERS) == 20
 assert len(CUSTOM_SCANNERS) == 12
-assert len(SCANNER_CATALOG) == 55
+assert len(SCANNER_CATALOG) == 54

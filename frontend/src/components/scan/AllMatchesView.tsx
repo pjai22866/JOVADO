@@ -31,9 +31,9 @@ function StatBlock({ label, value }: { label: string; value: string }) {
 }
 
 // Scan Hub "All Matches" (2026-09-02) -- unified, symbol-first view
-// aggregating all 21 scanners' latest results, toggle-switched with the
+// aggregating all 20 scanners' latest results, toggle-switched with the
 // existing By-Scanner tile grid (see ScanHubSection.tsx). Deliberately
-// NOT a composite/weighted score -- "Matched X / 21" is a transparent
+// NOT a composite/weighted score -- "Matched X / 20" is a transparent
 // count of independent scanner hits, no blended ranking number.
 export function AllMatchesView() {
   const [data, setData] = useState<AllMatchesResponse | null>(null);

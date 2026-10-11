@@ -60,7 +60,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_06_21d_volume_breakout_alias", "21-Day Volume Breakout (duplicate source rule)", "1D", "Same formula as rule 05; retained for source provenance", duplicate_of="custom_05_21d_volume_breakout"),
     ScannerDefinition("custom_07_session_momentum", "Session Momentum", "15m + 5m", "Late-session move measured from the opening candle", ("market_cap_cr", "15m_session", "5m_session")),
     ScannerDefinition("custom_08_inside_bar_liquid", "Liquid Inside Bar", "1D", "Inside day with minimum price and volume"),
-    ScannerDefinition("custom_09_ema20_microstructure", "EMA20 Microstructure", "1D", "EMA20 context plus buyer/seller initiated-trade participation", ("market_cap_cr", "buyer_initiated_trades", "seller_initiated_trades")),
+    ScannerDefinition("custom_09_ema20_microstructure", "20 EMA (Chartink)", "1D", "Exact EMA20 rule with buyer/seller initiated-trade participation", ("market_cap_cr", "buyer_initiated_trades", "seller_initiated_trades")),
     ScannerDefinition("custom_10_three_week_tight", "Three-Week Tight", "1W", "Tight three-week close range with liquidity filters", ("market_cap_cr",)),
     ScannerDefinition("custom_11_250d_trend_template", "250-Day Trend Template", "1D", "EMA stack near 250-day high", ("market_cap_cr", "chartink_reference_33489")),
     ScannerDefinition("custom_12_vcp_tight", "VCP Tight", "1D", "Four-session RVB-band squeeze with EMA 9/21/51 contained inside the band", ("market_cap_cr",)),
@@ -299,7 +299,7 @@ def _ema20_microstructure(d: pd.DataFrame, market_cap_cr: float | None, buyer_in
     close, volume = d["close"].astype(float), d["volume"].astype(float)
     change = (close.iloc[-1] / close.iloc[-2] - 1) * 100
     passed = bool(close.iloc[-1] > _ema(close, 20).iloc[-1] and -4.5 <= change <= 4.5 and close.iloc[-1] > 30 and buyer_initiated_trades >= 200 and seller_initiated_trades >= 200 and volume.rolling(50).mean().iloc[-1] >= 10_000 and market_cap_cr > 1)
-    return _result(definition, "MATCH" if passed else "NO_MATCH", "EMA20 microstructure conditions pass" if passed else "EMA20/microstructure/liquidity threshold not met", close=round(close.iloc[-1], 2), change_pct=round(change, 2), buyer_initiated_trades=buyer_initiated_trades, seller_initiated_trades=seller_initiated_trades, market_cap_cr=market_cap_cr)
+    return _result(definition, "MATCH" if passed else "NO_MATCH", "Exact 20 EMA (Chartink) conditions pass" if passed else "EMA20, change, buyer/seller, liquidity, or market-cap threshold not met", close=round(close.iloc[-1], 2), change_pct=round(change, 2), buyer_initiated_trades=buyer_initiated_trades, seller_initiated_trades=seller_initiated_trades, market_cap_cr=market_cap_cr)
 
 
 def _three_week_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:

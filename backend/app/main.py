@@ -8,7 +8,7 @@ from sqlalchemy import text
 from app.api import chart_intelligence, research_v2, research_v2_live, scan_workspace
 from app.api.data import upstox_auth
 from app.api.footprint import footprint
-from app.api.research import all_index, big_movers, bullish_swing, chart_drawings, consolidation_21d, css, cup_pattern, daily_breakout, ema20_chartink, gcd, ind_strong, inside_bar, ipo, pattern_alerts, ppc, rvb_breakout, scan_hub_matches, sector_heatmap, seasonality, setup, shoot_demand, shortlist, sr_swave, staircase_alerts, stock_profile, symbols, tight_base_3w, tight_close_3w, twenty_ema, vcp_daily, vcp_weekly
+from app.api.research import all_index, big_movers, bullish_swing, chart_drawings, consolidation_21d, css, cup_pattern, daily_breakout, gcd, ind_strong, inside_bar, ipo, pattern_alerts, ppc, rvb_breakout, scan_hub_matches, sector_heatmap, seasonality, setup, shoot_demand, shortlist, sr_swave, staircase_alerts, stock_profile, symbols, tight_base_3w, tight_close_3w, twenty_ema, vcp_daily, vcp_weekly
 from app.db.base import engine
 
 @asynccontextmanager
@@ -70,7 +70,6 @@ app.include_router(big_movers.router)
 app.include_router(consolidation_21d.router)
 app.include_router(vcp_weekly.router)
 app.include_router(vcp_daily.router)
-app.include_router(ema20_chartink.router)
 app.include_router(tight_close_3w.router)
 app.include_router(ppc.router)
 app.include_router(bullish_swing.router)

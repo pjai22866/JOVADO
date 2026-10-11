@@ -12,7 +12,6 @@ import { BigMoversPanel } from "./BigMoversPanel";
 import { Consolidation21dPanel } from "./Consolidation21dPanel";
 import { VcpWeeklyPanel } from "./VcpWeeklyPanel";
 import { VcpDailyPanel } from "./VcpDailyPanel";
-import { Ema20ChartinkPanel } from "./Ema20ChartinkPanel";
 import { TightClose3wPanel } from "./TightClose3wPanel";
 import { PpcPanel } from "./PpcPanel";
 import { BullishSwingPanel } from "./BullishSwingPanel";
@@ -23,11 +22,11 @@ import { ShortlistPanel } from "./ShortlistPanel";
 import { CssPanel } from "./CssPanel";
 import { IndStrongPanel } from "./IndStrongPanel";
 import { SrSwavePanel } from "./SrSwavePanel";
-import { getInsideBarAlerts, getDailyBreakoutAlerts, getEma20Alerts, getIpoAlerts, getShootDemandAlerts, getCupPatternAlerts, getBigMoversAlerts, getConsolidation21dAlerts, getVcpWeeklyAlerts, getVcpDailyAlerts, getEma20ChartinkAlerts, getTightClose3wAlerts, getPpcAlerts, getBullishSwingAlerts, getRvbBreakoutAlerts, getTightBase3wAlerts, getSetupAlerts, getShortlistAlerts, getCssAlerts, getIndStrongAlerts, getSrSwaveAlerts } from "@/lib/api";
+import { getInsideBarAlerts, getDailyBreakoutAlerts, getEma20Alerts, getIpoAlerts, getShootDemandAlerts, getCupPatternAlerts, getBigMoversAlerts, getConsolidation21dAlerts, getVcpWeeklyAlerts, getVcpDailyAlerts, getTightClose3wAlerts, getPpcAlerts, getBullishSwingAlerts, getRvbBreakoutAlerts, getTightBase3wAlerts, getSetupAlerts, getShortlistAlerts, getCssAlerts, getIndStrongAlerts, getSrSwaveAlerts } from "@/lib/api";
 
-// The 21 TAOS "My Scanners" registry entries (SCANNER_REGISTRY in the
+// The 20 TAOS "My Scanners" registry entries (SCANNER_REGISTRY in the
 // old dashboard's my_scanners.py), plus "Multi-TF Scanner" folded in as
-// a 22nd tile per the approved redesign -- it used to be its own dimmed
+// a 21st tile per the approved redesign -- it used to be its own dimmed
 // sub-tab in ScanSubTabs.tsx; Scan Hub is its natural home now.
 const MY_SCANNERS = [
   "21-Day Consolidation",
@@ -50,7 +49,6 @@ const MY_SCANNERS = [
   "S/R Swing Wave",
   "Bullish Swing",
   "IPO",
-  "20 EMA (Chartink)",
   "Multi-TF Scanner",
 ];
 
@@ -75,7 +73,6 @@ const LIVE_SCANNER_REGISTRY: {
   { name: "21-Day Consolidation", fetchCount: () => getConsolidation21dAlerts().then((r) => r.rows.length), Panel: Consolidation21dPanel },
   { name: "VCP", fetchCount: () => getVcpWeeklyAlerts().then((r) => r.rows.length), Panel: VcpWeeklyPanel },
   { name: "VCP (Daily)", fetchCount: () => getVcpDailyAlerts().then((r) => r.rows.length), Panel: VcpDailyPanel },
-  { name: "20 EMA (Chartink)", fetchCount: () => getEma20ChartinkAlerts().then((r) => r.rows.length), Panel: Ema20ChartinkPanel },
   { name: "3-Week Tight Close", fetchCount: () => getTightClose3wAlerts().then((r) => r.rows.length), Panel: TightClose3wPanel },
   { name: "PPC", fetchCount: () => getPpcAlerts().then((r) => r.rows.length), Panel: PpcPanel },
   { name: "Bullish Swing", fetchCount: () => getBullishSwingAlerts().then((r) => r.rows.length), Panel: BullishSwingPanel },
