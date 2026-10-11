@@ -17,10 +17,9 @@ resample (needs full daily OHLCV) and because the RS check does
 single-day lookups up to 176 rows back, exposed to the same
 trading-gap risk already confirmed real in several earlier ports.
 
-Original conditions, preserved exactly:
-  - full daily history per symbol, need >= 30 rows
-  - mean volume of the trailing 20 rows (including today) >= min_vol,
-    default 1,000,000 (TAOS's own global MIN_VOL)
+Chartink conditions, preserved exactly:
+  - full daily history per symbol, need enough rows for the 175-day
+    relative-strength branch or the 123-day fallback
   - today.close >= 20 (price floor)
   - today.volume > 0
   - today.close != yesterday.close (change% must not be exactly 0)
@@ -57,9 +56,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-TIGHT_BASE_3W_ENGINE_VERSION = "1.0.0-quantora-1"
-
-MIN_VOL = 1_000_000  # matches TAOS's own global MIN_VOL default
+TIGHT_BASE_3W_ENGINE_VERSION = "1.1.0-chartink-exact-rule"
 
 # Chartink's frozen index constants, copied verbatim from TAOS's own
 # scan_3w_tight_base -- not live index values, never updated here.
@@ -97,16 +94,13 @@ def _to_weekly(g: pd.DataFrame) -> pd.DataFrame:
     return w.reset_index()
 
 
-def compute_tight_base_3w_alerts(min_vol: float = MIN_VOL) -> list[dict]:
-    """Same per-symbol logic as scan_3w_tight_base(), operating on the
-    already-loaded full-history frame instead of re-querying per symbol."""
+def compute_tight_base_3w_alerts() -> list[dict]:
+    """Evaluate the supplied Chartink 3-Week Tight Base conditions."""
     df = _load_all_prices()
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
         if len(g) < 30:
-            continue
-        if min_vol and g["volume"].tail(20).mean() < min_vol:
             continue
         c = g["close"]
         last_close = float(c.iloc[-1])
