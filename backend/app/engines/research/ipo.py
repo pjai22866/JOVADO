@@ -2,8 +2,8 @@
 
 The rule is intentionally simple: today's close must exist and be positive,
 while the close exactly 120 trading days ago must not exist/ be positive.
-Unlike the prior interpretation, this scan preserves all cash-series symbols
-that Chartink can return, including ETFs and rights issues.
+JOVADO's output is deliberately limited to listed stocks: ETFs and temporary
+rights instruments are excluded even if a source scan returns them.
 
 days_listed = the symbol's TOTAL row count in TAOS's own unbounded
 load_prices() -- there is no bounded window to port mechanically (same
@@ -21,6 +21,7 @@ days_listed ascending, same as TAOS's own scan_ipo.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import date, datetime, timezone
 
@@ -30,16 +31,22 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import engine
 from app.db.models.ipo_alert import IpoAlert
+from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-IPO_ENGINE_VERSION = "1.1.0-chartink-120-day-availability"
+IPO_ENGINE_VERSION = "1.2.0-stock-only"
 
 WINDOW = 120  # matches scan_ipo's own default
+_RIGHTS_ISSUE_SYMBOL = re.compile(r"-RE\d*$", flags=re.IGNORECASE)
+
+
+def _is_rights_issue(symbol: str) -> bool:
+    return bool(_RIGHTS_ISSUE_SYMBOL.search(symbol))
 
 
 def _load_all_prices() -> pd.DataFrame:
-    """Load every stored cash price series without an ETF/right exclusion."""
+    """Load only listed-stock price series, excluding ETFs and rights issues."""
     with engine.connect() as con:
         df = pd.read_sql(
             text(
@@ -51,7 +58,9 @@ def _load_all_prices() -> pd.DataFrame:
             ),
             con,
         )
-    return df.reset_index(drop=True)
+    etfs = get_etf_excluded_symbols()
+    is_rights = df["symbol"].astype(str).map(_is_rights_issue)
+    return df[~df["symbol"].isin(etfs) & ~is_rights].reset_index(drop=True)
 
 
 def compute_ipo_alerts(window: int = WINDOW) -> list[dict]:
