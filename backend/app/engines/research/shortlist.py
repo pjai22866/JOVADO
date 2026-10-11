@@ -12,12 +12,13 @@ reasoning as setup.py).
 
 Original conditions, preserved exactly (differences from scan_setup
 noted):
-  - full history per symbol, need >= 205 rows
+  - full history per symbol, need >= 105 rows.  SMA200 is optional because
+    the Chartink trend rule permits the SMA100 branch on its own.
   - sma20/50/100/200, turn_sma100/20, atr1/5/20/50, rsi7 -- same as
     scan_setup
-  - today's sma200, turn_sma100, turn_sma20, atr50, atr20, atr5, rsi7,
-    sma20 must all be non-NaN (note: atr5 IS in this NaN check, unlike
-    scan_setup's)
+  - today's sma100, turn_sma100, turn_sma20, atr50, atr20, atr5, rsi7,
+    sma20 and sma50 must be non-NaN (note: atr5 IS in this NaN check, unlike
+    scan_setup's).  A missing SMA200 is allowed when SMA100 passes.
   - turn_sma100 > min_turnover AND turn_sma20 > min_turnover, default
     200,000,000 (same default as scan_setup)
   - downtrend-streak exclusion (extra term vs scan_setup): if the same
@@ -53,7 +54,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-SHORTLIST_ENGINE_VERSION = "1.0.0-quantora-1"
+SHORTLIST_ENGINE_VERSION = "1.1.0-chartink-sma100-or-sma200"
 
 MIN_TURNOVER = 200_000_000  # matches scan_shortlist's own default
 
@@ -97,7 +98,9 @@ def compute_shortlist_alerts(min_turnover: float = MIN_TURNOVER) -> list[dict]:
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
-        if len(g) < 205:
+        # Trend is close > SMA100 OR close > SMA200.  Do not reject a valid
+        # SMA100 branch merely because this symbol has not completed 200 bars.
+        if len(g) < 105:
             continue
         c, h, l, v = g["close"], g["high"], g["low"], g["volume"]
         sma20 = c.rolling(20).mean()
@@ -113,7 +116,10 @@ def compute_shortlist_alerts(min_turnover: float = MIN_TURNOVER) -> list[dict]:
         atr50 = _atr(g, 50)
         rsi7 = _wilder_rsi(c, 7)
         i = -1
-        if any(pd.isna(x.iloc[i]) for x in [sma200, turn_sma100, turn_sma20, atr50, atr20, atr5, rsi7, sma20]):
+        if any(
+            pd.isna(x.iloc[i])
+            for x in [sma100, turn_sma100, turn_sma20, atr50, atr20, atr5, rsi7, sma20, sma50]
+        ):
             continue
         if not (turn_sma100.iloc[i] > min_turnover and turn_sma20.iloc[i] > min_turnover):
             continue
