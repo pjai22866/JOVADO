@@ -16,15 +16,17 @@ Preserved exactly as TAOS wrote it; not simplified or removed, since
 that would be a logic change, not a mechanics translation.
 
 Original conditions, preserved exactly:
-  - full history per symbol, need >= 205 rows
+  - enough history for the 100-session turnover/SMA branch (>= 105 rows);
+    SMA200 is evaluated only when it is available, because the trend rule is
+    ``close > SMA100 OR close > SMA200``
   - no liquidity floor (min_vol=0 in TAOS's own default; TAOS's own
     docstring: min_vol is only a "share-volume backstop to drop dead
     stocks" and is off by default)
   - sma20/50/100/200 = rolling(20/50/100/200).mean() of close
   - turn_sma100/turn_sma20 = rolling(100)/(20).mean() of volume*close
   - atr50 = atr(g, 50)
-  - today's sma200, turn_sma100, turn_sma20, atr50, sma20 must all be
-    non-NaN
+  - today's sma100, turn_sma100, turn_sma20, atr50, sma20 and sma50 must be
+    non-NaN; SMA200 may be unavailable for a newly listed stock
   - turn_sma100 > min_turnover AND turn_sma20 > min_turnover, default
     500,000,000 (TAOS's own scan_ind_strong default)
   - downtrend-streak exclusion: if (sma20<sma50) held for all of the
@@ -54,7 +56,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-IND_STRONG_ENGINE_VERSION = "1.0.0-quantora-1"
+IND_STRONG_ENGINE_VERSION = "1.1.0-chartink-sma100-or-sma200"
 
 MIN_TURNOVER = 500_000_000  # matches scan_ind_strong's own default
 
@@ -89,7 +91,9 @@ def compute_ind_strong_alerts(min_turnover: float = MIN_TURNOVER) -> list[dict]:
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
-        if len(g) < 205:
+        # Chartink's trend test is SMA100 OR SMA200.  Requiring SMA200 here
+        # would silently reject valid 100-to-199 session candidates.
+        if len(g) < 105:
             continue
         c, v = g["close"], g["volume"]
         sma20 = c.rolling(20).mean()
@@ -101,7 +105,7 @@ def compute_ind_strong_alerts(min_turnover: float = MIN_TURNOVER) -> list[dict]:
         turn_sma20 = turn.rolling(20).mean()
         atr50 = _atr(g, 50)
         i = -1
-        if any(pd.isna(x.iloc[i]) for x in [sma200, turn_sma100, turn_sma20, atr50, sma20]):
+        if any(pd.isna(x.iloc[i]) for x in [sma100, sma50, turn_sma100, turn_sma20, atr50, sma20]):
             continue
         if not (turn_sma100.iloc[i] > min_turnover and turn_sma20.iloc[i] > min_turnover):
             continue
