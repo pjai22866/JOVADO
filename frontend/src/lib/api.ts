@@ -590,6 +590,7 @@ export interface ScannerCatalogItem {
   source_url: string | null;
   purpose: string;
   duplicate_of: string | null;
+  requires: string[];
   latest_run: { as_of_date: string; status: string; source_count: number; imported_at: string } | null;
 }
 
@@ -620,6 +621,21 @@ export interface ScannerWorkspaceResult {
     } | null;
   }[];
   message?: string;
+}
+
+export interface ScannerValidation {
+  available: boolean;
+  ready?: boolean;
+  message?: string;
+  calculated_scanner_id?: string;
+  reference_scanner_id?: string;
+  calculated_date?: string;
+  reference_date?: string;
+  calculated_count?: number;
+  reference_count?: number;
+  matched?: string[];
+  missing?: string[];
+  extra?: string[];
 }
 
 export interface RadarSymbol {
@@ -672,6 +688,14 @@ export function importScannerSnapshot(scannerId: string, asOfDate: string, symbo
 
 export function runUserFormulaScanners(): Promise<{ status: string; as_of_date?: string; evaluated_symbols?: number }> {
   return scannerWorkspaceFetch("/formula-runs", { method: "POST" });
+}
+
+export function runOneScanner(scannerId: string): Promise<{ status: string; as_of_date?: string; runs?: { scanner_id: string; status?: string; matches?: number }[] }> {
+  return scannerWorkspaceFetch(`/scanners/${encodeURIComponent(scannerId)}/run`, { method: "POST" });
+}
+
+export function getScannerValidation(scannerId: string): Promise<ScannerValidation> {
+  return scannerWorkspaceFetch(`/scanners/${encodeURIComponent(scannerId)}/validation`);
 }
 
 export function runAllLocalScanners(): Promise<{ status: string; native: { status: string; native_scanners?: number; completed?: number; failed?: number }; formulas: { status: string; evaluated_symbols?: number } }> {

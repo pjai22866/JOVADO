@@ -35,6 +35,11 @@ def test_20_ema_chartink_has_one_authoritative_catalog_entry() -> None:
     assert entries[0].source_type == "user_formula"
 
 
+def test_catalog_exposes_provider_requirements_for_formula_runs() -> None:
+    entry = next(item for item in SCANNER_CATALOG if item.scanner_id == "custom_09_ema20_microstructure")
+    assert entry.requires == ("market_cap_cr", "buyer_initiated_trades", "seller_initiated_trades")
+
+
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:
     result = {
         item.scanner_id: item

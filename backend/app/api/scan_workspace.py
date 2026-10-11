@@ -51,6 +51,21 @@ from app.services.native_scanner_runner import run_native_scanners
 router = APIRouter(prefix="/api/scan-workspace", tags=["scan-workspace"])
 
 
+# A reference list is verification evidence for its matching JOVADO scanner;
+# it is never a second scanner result. Only unambiguous pairs are listed here.
+REFERENCE_SCANNER_PAIRS = {
+    "native_12_setup": "chartink_01_setup",
+    "native_13_shortlist": "chartink_02_shortlist",
+    "native_14_css": "chartink_03_css",
+    "native_20_ipo": "chartink_04_ipo",
+    "native_15_industry_strong": "chartink_05_industry_strong",
+    "native_17_big_movers": "chartink_07_big_movers",
+    "native_11_cup_pattern": "chartink_14_cup",
+    "native_07_shoot_demand": "chartink_17_demand_zone",
+    "native_10_tight_close_3w": "chartink_22_three_week_tight",
+}
+
+
 STRATEGY_SPECS = (
     {
         "key": "intraday",
@@ -409,6 +424,57 @@ def scanner_results(scanner_id: str, db: Session = Depends(get_db)):
     }
 
 
+@router.get("/scanners/{scanner_id}/validation")
+def scanner_validation(scanner_id: str, db: Session = Depends(get_db)):
+    """Compare a calculated scanner run with its saved Chartink reference.
+
+    The comparison is read-only. It makes missing and extra symbols visible
+    without ever overwriting either the formula output or the source list.
+    """
+    calculated_id = scanner_id
+    reference_id = REFERENCE_SCANNER_PAIRS.get(scanner_id)
+    if reference_id is None:
+        reverse = {reference: calculated for calculated, reference in REFERENCE_SCANNER_PAIRS.items()}
+        calculated_id = reverse.get(scanner_id, scanner_id)
+        reference_id = REFERENCE_SCANNER_PAIRS.get(calculated_id)
+    if reference_id is None:
+        return {"available": False, "message": "No linked reference list is configured for this scanner."}
+
+    latest = _latest_runs(db)
+    calculated_run = latest.get(calculated_id)
+    reference_run = latest.get(reference_id)
+    if calculated_run is None or reference_run is None:
+        return {
+            "available": True,
+            "ready": False,
+            "message": "Run the JOVADO scanner and save its reference list for the same date to compare them.",
+        }
+    if calculated_run.as_of_date != reference_run.as_of_date:
+        return {
+            "available": True,
+            "ready": False,
+            "calculated_date": calculated_run.as_of_date,
+            "reference_date": reference_run.as_of_date,
+            "message": "The calculated run and reference list have different dates. Save or run the same completed day before comparing them.",
+        }
+
+    calculated = set(db.scalars(select(ScannerMembership.symbol).where(ScannerMembership.run_id == calculated_run.run_id)).all())
+    reference = set(db.scalars(select(ScannerMembership.symbol).where(ScannerMembership.run_id == reference_run.run_id)).all())
+    return {
+        "available": True,
+        "ready": True,
+        "calculated_scanner_id": calculated_id,
+        "reference_scanner_id": reference_id,
+        "calculated_date": calculated_run.as_of_date,
+        "reference_date": reference_run.as_of_date,
+        "calculated_count": len(calculated),
+        "reference_count": len(reference),
+        "matched": sorted(calculated & reference),
+        "missing": sorted(reference - calculated),
+        "extra": sorted(calculated - reference),
+    }
+
+
 @router.post("/source-snapshots", status_code=status.HTTP_201_CREATED)
 def import_source_snapshot(payload: SourceSnapshotRequest, db: Session = Depends(get_db)):
     item = _catalog_item(payload.scanner_id)
@@ -452,6 +518,23 @@ def run_formula_scanners():
     return run_user_formula_scanners()
 
 
+@router.post("/scanners/{scanner_id}/run")
+def run_one_scanner(scanner_id: str):
+    """Run exactly the selected calculated scanner, never a reference list."""
+    item = _catalog_item(scanner_id)
+    try:
+        if item.source_type == "native_engine":
+            return run_native_scanners(scanner_ids=(scanner_id,))
+        if item.source_type == "user_formula":
+            return run_user_formula_scanners(scanner_ids=(scanner_id,))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"{item.label} could not run: {type(exc).__name__}: {exc}") from exc
+    raise HTTPException(
+        status_code=422,
+        detail="Reference lists are validation evidence. Save a pasted list instead of running this source.",
+    )
+
+
 @router.post("/run-all-local")
 def run_all_local_scanners():
     """Manually run local scanners without fetching or scraping external data."""
@@ -475,7 +558,14 @@ def run_all_local_scanners():
 @router.get("/combined-radar")
 def combined_radar(db: Session = Depends(get_db)):
     latest = _latest_runs(db)
-    run_ids = [run.run_id for run in latest.values()]
+    # Reference lists are evidence only. A combined calculated radar must not
+    # silently mix Chartink snapshots with JOVADO's computed output.
+    run_ids = [
+        run.run_id
+        for scanner_id, run in latest.items()
+        if SCANNER_CATALOG_BY_ID.get(scanner_id)
+        and SCANNER_CATALOG_BY_ID[scanner_id].source_type != "chartink_snapshot"
+    ]
     if not run_ids:
         return {"symbols": [], "source_scanner_count": 0, "message": "No scanner outputs are saved yet."}
     rows = db.scalars(select(ScannerMembership).where(ScannerMembership.run_id.in_(run_ids), ScannerMembership.result_status == "MATCH")).all()

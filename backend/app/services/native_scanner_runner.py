@@ -71,15 +71,27 @@ NATIVE_SCANNER_SPECS: tuple[tuple[str, str, type, NativeRunner], ...] = (
 )
 
 
-def run_native_scanners(as_of_date: date | None = None) -> dict[str, object]:
-    """Manually run and persist all 20 local engines for Scanner Workspace."""
+def run_native_scanners(
+    as_of_date: date | None = None,
+    *,
+    scanner_ids: tuple[str, ...] | None = None,
+) -> dict[str, object]:
+    """Run every local engine, or one named engine, and persist its output."""
+    specs = NATIVE_SCANNER_SPECS
+    if scanner_ids is not None:
+        wanted = set(scanner_ids)
+        known = {spec[0] for spec in NATIVE_SCANNER_SPECS}
+        unknown = wanted - known
+        if unknown:
+            raise ValueError(f"Unknown native scanner id: {', '.join(sorted(unknown))}")
+        specs = tuple(spec for spec in NATIVE_SCANNER_SPECS if spec[0] in wanted)
     with SessionLocal() as db:
         target_date = as_of_date or db.scalar(select(func.max(Price.date)))
     if target_date is None:
         return {"status": "NO_PRICE_DATA", "runs": []}
 
     execution: dict[str, dict[str, object]] = {}
-    for scanner_id, _label, _model, runner in NATIVE_SCANNER_SPECS:
+    for scanner_id, _label, _model, runner in specs:
         try:
             execution[scanner_id] = {"status": "COMPLETE", "summary": runner()}
         except Exception as exc:  # Continue with independent scanners.
@@ -87,7 +99,7 @@ def run_native_scanners(as_of_date: date | None = None) -> dict[str, object]:
 
     summaries: list[dict[str, object]] = []
     with SessionLocal() as db:
-        for scanner_id, label, model, _runner in NATIVE_SCANNER_SPECS:
+        for scanner_id, label, model, _runner in specs:
             outcome = execution[scanner_id]
             existing = db.scalar(select(ScannerRun).where(
                 ScannerRun.scanner_id == scanner_id,
@@ -137,7 +149,7 @@ def run_native_scanners(as_of_date: date | None = None) -> dict[str, object]:
     return {
         "status": "COMPLETE" if failed == 0 else "PARTIAL",
         "as_of_date": str(target_date),
-        "native_scanners": len(NATIVE_SCANNER_SPECS),
+        "native_scanners": len(specs),
         "completed": sum(item["status"] == "COMPLETE" for item in summaries),
         "failed": failed,
         "runs": summaries,

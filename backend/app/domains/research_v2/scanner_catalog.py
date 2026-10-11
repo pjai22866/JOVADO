@@ -22,8 +22,9 @@ class ScannerCatalogItem:
     source_url: str | None
     purpose: str
     duplicate_of: str | None = None
+    requires: tuple[str, ...] = ()
 
-    def to_dict(self) -> dict[str, str | None]:
+    def to_dict(self) -> dict[str, object]:
         return asdict(self)
 
 
@@ -113,6 +114,7 @@ CUSTOM_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
         source_url=None,
         purpose=item.purpose,
         duplicate_of=item.duplicate_of,
+        requires=item.requires,
     )
     for item in SCANNER_DEFINITIONS
 )

@@ -29,7 +29,11 @@ def _frame(rows: list[object], time_key: str) -> pd.DataFrame:
     ])
 
 
-def run_user_formula_scanners(as_of_date: date | None = None) -> dict[str, object]:
+def run_user_formula_scanners(
+    as_of_date: date | None = None,
+    *,
+    scanner_ids: tuple[str, ...] | None = None,
+) -> dict[str, object]:
     """Persist every formula-source result for the latest completed session.
 
     Missing provider-only inputs remain ``DATA_REQUIRED`` in run metadata. They
@@ -73,8 +77,17 @@ def run_user_formula_scanners(as_of_date: date | None = None) -> dict[str, objec
                 if result.status == "MATCH":
                     results_by_scanner[result.scanner_id].append((symbol, result))
 
+        selected_scanners = CUSTOM_SCANNERS
+        if scanner_ids is not None:
+            wanted = set(scanner_ids)
+            known = {item.scanner_id for item in CUSTOM_SCANNERS}
+            unknown = wanted - known
+            if unknown:
+                raise ValueError(f"Unknown formula scanner id: {', '.join(sorted(unknown))}")
+            selected_scanners = tuple(item for item in CUSTOM_SCANNERS if item.scanner_id in wanted)
+
         summary_runs: list[dict[str, object]] = []
-        for catalog_item in CUSTOM_SCANNERS:
+        for catalog_item in selected_scanners:
             existing = db.scalar(select(ScannerRun).where(
                 ScannerRun.scanner_id == catalog_item.scanner_id,
                 ScannerRun.as_of_date == target_date,
