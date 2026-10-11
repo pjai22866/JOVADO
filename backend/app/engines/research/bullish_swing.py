@@ -16,19 +16,18 @@ policy (EMA10/20/50 and EMA(volume,20) are full-history recursions,
 same reasoning as twenty_ema.py).
 
 Original conditions, preserved exactly:
-  - full history per symbol, need >= 250 rows
+  - full history per symbol, need >= 251 rows so the prior completed
+    250-session high excludes today's candle
   - today.close > 20 (price floor)
   - vema20 = EWM(span=20, adjust=False) of volume; today's value must
     be non-NaN and > 50,000
-  - h250 = max(high, the 250 rows before today) if len(g) > 250, else
-    max(high, all rows except today) -- TAOS's own edge case for
-    symbols with exactly 250 rows
+  - h250 = max(high, the 250 completed rows before today)
   - today.close >= 0.80 * h250
   - e10/e20/e50 = EWM(span=10/20/50, adjust=False) of close, today's
     values, all non-NaN
   - e10 > e20 > e50
   - last 5 daily close-to-close % changes (today back to 5 days ago):
-    none may be >= 3% in absolute value
+    none may be >= +3%; negative pullbacks are allowed by Chartink
 Output rows carry pct_of_250d_high (= close/h250*100), ema10, ema50;
 sorted by pct_of_250d_high descending, same as TAOS's own
 scan_bullish_swing.
@@ -49,7 +48,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-BULLISH_SWING_ENGINE_VERSION = "1.0.0-quantora-1"
+BULLISH_SWING_ENGINE_VERSION = "1.1.0-chartink-ohclv-rule"
 
 # Note: TAOS's own scan_bullish_swing(min_vol=MIN_VOL) accepts a min_vol
 # parameter but never references it in the function body -- a dead
@@ -81,7 +80,7 @@ def compute_bullish_swing_alerts() -> list[dict]:
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
-        if len(g) < 250:
+        if len(g) < 251:
             continue
         c, v = g["close"], g["volume"]
         last_close = float(c.iloc[-1])
@@ -90,7 +89,7 @@ def compute_bullish_swing_alerts() -> list[dict]:
         vema20 = v.ewm(span=20, adjust=False).mean()
         if pd.isna(vema20.iloc[-1]) or not (vema20.iloc[-1] > 50000):
             continue
-        h250 = g["high"].iloc[-251:-1].max() if len(g) > 250 else g["high"].iloc[:-1].max()
+        h250 = g["high"].iloc[-251:-1].max()
         if not (last_close >= 0.80 * h250):
             continue
         e10 = c.ewm(span=10, adjust=False).mean().iloc[-1]
@@ -101,7 +100,9 @@ def compute_bullish_swing_alerts() -> list[dict]:
         if not (e10 > e20 > e50):
             continue
         recent = c.tail(6)
-        daily_chg = (recent.pct_change() * 100).abs().iloc[1:]
+        # Chartink's condition is `change >= 3`, not `abs(change) >= 3`.
+        # A sharp pullback in an otherwise valid trend is therefore allowed.
+        daily_chg = (recent.pct_change() * 100).iloc[1:]
         if (daily_chg >= 3).any():
             continue
         as_of = g.iloc[-1]["date"]
