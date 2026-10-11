@@ -9,10 +9,11 @@ tightness/approach_pct presets) is a separate feature not exposed
 through the registry's call signature, so it is intentionally NOT
 ported here; only the breakout branch is.
 
-Decision logic (fresh break above the trailing 21-day close-high on a
-volume surge, prior 30-day range capped at 30%) is unchanged from the
-original; only the database mechanics differ (SQLite -> Postgres) plus
-the same universe substitution the other ports made.
+Decision logic follows the supplied Chartink 21-Day Consolidation rule:
+a fresh break above the preceding 21 close-high, a prior-day confirmation,
+a 30% consolidation range, and a 1.5x 21-day volume surge. Only the
+database mechanics differ (Chartink -> Postgres) plus the same ETF
+exclusion used by the other native scanners.
 
 Loads full history, not a bounded calendar window. Verification against
 TAOS's live output caught STLNETWORK: a 3-month trading gap (halt/
@@ -25,20 +26,17 @@ fixed calendar cutoff can silently truncate a symbol's needed trailing
 rows regardless of how few rows are nominally needed -- same root cause
 as the big_movers.py fix, just triggered by fewer rows.
 
-Original conditions, preserved exactly:
-  - trailing window per symbol, need >= 25 rows
-  - mean volume of the trailing 20 rows (including today) >= min_vol,
-    default 1,000,000 (TAOS's own global MIN_VOL)
+Chartink conditions, preserved exactly:
+  - trailing window per symbol, need >= 23 rows
   - today.close >= 10 (price floor)
   - h21 = max(close, the 21 rows BEFORE today, excludes today)
   - l21 = min(close, same 21-row range)
-  - vol_sma20 = mean(volume, the 20 rows BEFORE today, excludes today)
-  - consol_range = (h21 - l21) / h21; skip if > 0.30
+  - yesterday.close <= the 21-close high ending two days ago
+  - l21 >= 0.70 * h21 (the 21-day consolidation range is at most 30%)
   - today.close > h21 (fresh break above)
-  - yesterday.close < h21 (wasn't already above -- genuinely fresh)
-  - today.volume >= 1.5 * vol_sma20 (volume surge)
-Output rows carry high_21d, vol_x_avg, range_pct; sorted by vol_x_avg
-descending, same as TAOS's own scan_21d_consolidation (breakout mode).
+  - today.volume > 1.5 * SMA(volume, 21), including today's volume
+Output rows carry high_21d, vol_x_avg, range_pct and are sorted by
+vol_x_avg descending.
 """
 from __future__ import annotations
 
@@ -56,9 +54,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-CONSOLIDATION_21D_ENGINE_VERSION = "1.0.0-quantora-1"
-
-MIN_VOL = 1_000_000  # matches TAOS's own global MIN_VOL default
+CONSOLIDATION_21D_ENGINE_VERSION = "1.1.0-chartink-21d"
 
 
 def _load_all_prices() -> pd.DataFrame:
@@ -79,17 +75,13 @@ def _load_all_prices() -> pd.DataFrame:
     return df[~df["symbol"].isin(excluded)].reset_index(drop=True)
 
 
-def compute_consolidation_21d_alerts(min_vol: float = MIN_VOL) -> list[dict]:
-    """Same per-symbol logic as scan_21d_consolidation(mode="breakout"),
-    operating on the already-loaded recent-prices frame instead of
-    re-querying per symbol."""
+def compute_consolidation_21d_alerts() -> list[dict]:
+    """Evaluate the supplied Chartink 21-Day Consolidation conditions."""
     df = _load_all_prices()
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").tail(30).reset_index(drop=True)
-        if len(g) < 25:
-            continue
-        if g["volume"].tail(20).mean() < min_vol:
+        if len(g) < 23:
             continue
         last = g.iloc[-1]
         if last["close"] < 10:
@@ -97,15 +89,16 @@ def compute_consolidation_21d_alerts(min_vol: float = MIN_VOL) -> list[dict]:
         h21 = g["close"].iloc[-22:-1].max()
         l21 = g["close"].iloc[-22:-1].min()
         prev = g.iloc[-2]
-        vol_sma20 = g["volume"].iloc[-21:-1].mean()
+        prior_h21 = g["close"].iloc[-23:-2].max()
+        vol_sma21 = g["volume"].iloc[-21:].mean()
         consol_range = (h21 - l21) / h21
         if consol_range > 0.30:
             continue
         if last["close"] <= h21:
             continue
-        if prev["close"] >= h21:
+        if prev["close"] > prior_h21:
             continue
-        if last["volume"] < 1.5 * vol_sma20:
+        if last["volume"] <= 1.5 * vol_sma21:
             continue
         as_of = last["date"]
         out.append(
@@ -114,7 +107,7 @@ def compute_consolidation_21d_alerts(min_vol: float = MIN_VOL) -> list[dict]:
                 "as_of_date": as_of.date() if hasattr(as_of, "date") else as_of,
                 "close": round(float(last["close"]), 2),
                 "high_21d": round(float(h21), 2),
-                "vol_x_avg": round(float(last["volume"] / vol_sma20), 2),
+                "vol_x_avg": round(float(last["volume"] / vol_sma21), 2),
                 "range_pct": round(float(consol_range * 100), 2),
             }
         )
