@@ -16,6 +16,7 @@ from sqlalchemy import delete, func, select
 from app.db.base import SessionLocal
 from app.db.models.intraday_candle import IntradayCandle
 from app.db.models.prices import Price
+from app.engines.data.universe import get_etf_excluded_symbols
 from app.db.models.scanner_workspace import ScannerMembership, ScannerRun
 from app.domains.research_v2.external_scanners import evaluate_external_scanners
 from app.domains.research_v2.scanner_catalog import CUSTOM_SCANNERS
@@ -46,8 +47,9 @@ def run_user_formula_scanners(as_of_date: date | None = None) -> dict[str, objec
             select(Price).where(Price.date.between(earliest, target_date)).order_by(Price.symbol, Price.date)
         ).all()
         daily_by_symbol: dict[str, list[Price]] = defaultdict(list)
+        excluded_symbols = get_etf_excluded_symbols()
         for row in price_rows:
-            if row.close is not None and row.high is not None and row.low is not None and row.open is not None:
+            if row.symbol not in excluded_symbols and row.close is not None and row.high is not None and row.low is not None and row.open is not None:
                 daily_by_symbol[row.symbol].append(row)
 
         hourly_rows = db.scalars(

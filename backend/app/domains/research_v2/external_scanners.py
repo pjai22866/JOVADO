@@ -12,7 +12,7 @@ There are three honest result states:
 ``DATA_REQUIRED`` a required raw input is unavailable.  This is intentionally
                  not converted into a failed/matched result.
 
-Three formulas need provider data that is not currently persisted in JOVADO:
+Several formulas need provider data that is not currently persisted in JOVADO:
 buyer/seller-initiated trade counts (rule 09) and the identity/meaning of the
 Chartink ``{33489}`` external reference (rule 11).  The formulas are retained
 verbatim as named requirements so no guessed signal can ever be emitted.
@@ -65,6 +65,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_10_three_week_tight", "Three-Week Tight", "1W", "Tight three-week close range with liquidity filters", ("market_cap_cr",)),
     ScannerDefinition("custom_11_250d_trend_template", "250-Day Trend Template", "1D", "EMA stack near 250-day high", ("market_cap_cr", "chartink_reference_33489")),
     ScannerDefinition("custom_12_vcp_tight", "VCP Tight", "1D", "Four-session RVB-band squeeze with EMA 9/21/51 contained inside the band", ("market_cap_cr",)),
+    ScannerDefinition("custom_13_vcp_sunil_gurjar", "VCP Scanner by Sunil Gurjar", "1D + 1W", "52-week range and daily SMA 50/200 trend template", ("market_cap_cr",)),
 )
 
 
@@ -206,6 +207,42 @@ def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: Scanner
     )
 
 
+def _vcp_sunil_gurjar(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
+    """Verbatim 09-10-2026 weekly-range / daily-trend template rule."""
+    if market_cap_cr is None:
+        return _need(definition, ("market_cap_cr",))
+    weekly = _weekly(d)
+    if len(d) < 200 or len(weekly) < 52:
+        return _need(definition, ("200 completed daily candles and 52 completed weekly candles",))
+
+    close = d["close"].astype(float)
+    sma50, sma200 = close.rolling(50).mean(), close.rolling(200).mean()
+    high_52w = weekly["high"].astype(float).rolling(52).max().iloc[-1]
+    highest_weekly_low_52w = weekly["low"].astype(float).rolling(52).max().iloc[-1]
+    today = close.iloc[-1]
+    passed = bool(
+        today >= high_52w * 0.75
+        and today >= highest_weekly_low_52w
+        and today >= 30
+        and market_cap_cr <= 30_000
+        and today > sma200.iloc[-1]
+        and today > sma50.iloc[-1]
+        and sma50.iloc[-1] > sma200.iloc[-1]
+        and today <= 3_000
+    )
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "VCP Scanner by Sunil Gurjar conditions pass" if passed else "52-week range, market-cap, price, or SMA trend-template requirement not met",
+        market_cap_cr=market_cap_cr,
+        close=round(float(today), 2),
+        high_52w=round(float(high_52w), 2),
+        highest_weekly_low_52w=round(float(highest_weekly_low_52w), 2),
+        sma50=round(float(sma50.iloc[-1]), 2),
+        sma200=round(float(sma200.iloc[-1]), 2),
+    )
+
+
 def _weekly_trend_template(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
     weekly = _weekly(d)
     if len(d) < 21 or len(weekly) < 51:
@@ -343,6 +380,7 @@ def evaluate_external_scanners(
         "custom_10_three_week_tight": _three_week_tight(d, market_cap_cr, definitions["custom_10_three_week_tight"]),
         "custom_11_250d_trend_template": _trend_template_250d(d, market_cap_cr, reference_33489_ok, definitions["custom_11_250d_trend_template"]),
         "custom_12_vcp_tight": _vcp_tight(d, market_cap_cr, definitions["custom_12_vcp_tight"]),
+        "custom_13_vcp_sunil_gurjar": _vcp_sunil_gurjar(d, market_cap_cr, definitions["custom_13_vcp_sunil_gurjar"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]

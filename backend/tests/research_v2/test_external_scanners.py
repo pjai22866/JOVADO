@@ -13,7 +13,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 12
+    assert len(SCANNER_DEFINITIONS) == 13
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -58,3 +58,13 @@ def test_vcp_tight_matches_a_four_day_flat_band_with_emas_inside() -> None:
     assert result.status == "MATCH"
     assert result.evidence["band_width_pct"] == 0.0
     assert result.evidence["ema_inside_band"] is True
+
+
+def test_vcp_scanner_by_sunil_gurjar_uses_weekly_range_and_daily_smas() -> None:
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(_daily(rows=280), market_cap_cr=30_000)
+    }["custom_13_vcp_sunil_gurjar"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["close"] >= result.evidence["highest_weekly_low_52w"]
