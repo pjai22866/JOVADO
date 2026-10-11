@@ -31,8 +31,6 @@ with every other full-history port.
 Original conditions, preserved exactly:
   - merged (bt_prices ∪ prices, prices wins) history per symbol, need
     >= 100 daily rows
-  - mean daily volume of the trailing 20 rows (including today) >=
-    min_vol, default 1,000,000 (TAOS's own global MIN_VOL)
   - daily: rsi9_d = Wilder RSI(9) of close; wma21_d = _wma(rsi9_d, 21)
   - weekly: w = to_weekly(daily), need >= 25 weekly rows;
     rsi9_w = Wilder RSI(9) of weekly close; wma21_w = _wma(rsi9_w, 21)
@@ -63,9 +61,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-SR_SWAVE_ENGINE_VERSION = "1.0.0-quantora-1"
-
-MIN_VOL = 1_000_000  # matches TAOS's own global MIN_VOL default
+SR_SWAVE_ENGINE_VERSION = "1.1.0-chartink-exact-rule"
 
 
 def _wilder_rsi(close: pd.Series, n: int = 9) -> pd.Series:
@@ -124,7 +120,7 @@ def _to_monthly(g: pd.DataFrame) -> pd.DataFrame:
     return m.reset_index()
 
 
-def compute_sr_swave_alerts(min_vol: float = MIN_VOL) -> list[dict]:
+def compute_sr_swave_alerts() -> list[dict]:
     """Same per-symbol logic as scan_sr_swave(), operating on the
     already-loaded deep-merged frame instead of re-querying per symbol."""
     df = _load_all_prices_deep()
@@ -132,8 +128,6 @@ def compute_sr_swave_alerts(min_vol: float = MIN_VOL) -> list[dict]:
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
         if len(g) < 100:
-            continue
-        if g["volume"].tail(20).mean() < min_vol:
             continue
         g = g.copy()
         g["rsi9_d"] = _wilder_rsi(g["close"], 9)
