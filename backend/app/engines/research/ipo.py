@@ -1,10 +1,9 @@
-"""IPO / New Listings scan -- a direct port of TAOS's my_scanners.py::
-scan_ipo (SCANNER_REGISTRY["IPO / New Listings"]). Decision logic
-(fewer than `window` trading days of history, no volume filter) is
-unchanged from the original; only the database mechanics differ
-(SQLite -> Postgres) plus the same universe substitution the other
-ports made: get_etf_excluded_symbols() instead of TAOS's own _is_etf()
-blocklist.
+"""IPO / New Listings scan — user-verified Chartink rule.
+
+The rule is intentionally simple: today's close must exist and be positive,
+while the close exactly 120 trading days ago must not exist/ be positive.
+Unlike the prior interpretation, this scan preserves all cash-series symbols
+that Chartink can return, including ETFs and rights issues.
 
 days_listed = the symbol's TOTAL row count in TAOS's own unbounded
 load_prices() -- there is no bounded window to port mechanically (same
@@ -12,10 +11,10 @@ reasoning as twenty_ema.py's full-history load). This port loads each
 qualifying symbol's full price history (symbol, date, close only --
 scan_ipo applies no volume filter), same as TAOS's own load_prices().
 
-Original conditions, preserved exactly:
-  - days_listed = len(g) (total rows for that symbol), must be > 0
-  - days_listed < window, default 120
-  - no volume floor
+Chartink-equivalent conditions:
+  - today's close > 0
+  - NOT (120 trading days ago close > 0)
+  - no volume or equity-only filter
 Output rows carry close (today's) and days_listed; sorted by
 days_listed ascending, same as TAOS's own scan_ipo.
 """
@@ -31,18 +30,16 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import engine
 from app.db.models.ipo_alert import IpoAlert
-from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-IPO_ENGINE_VERSION = "1.0.0-quantora-1"
+IPO_ENGINE_VERSION = "1.1.0-chartink-120-day-availability"
 
 WINDOW = 120  # matches scan_ipo's own default
 
 
 def _load_all_prices() -> pd.DataFrame:
-    """No calendar cutoff -- days_listed needs each symbol's full row
-    count to match TAOS's own unbounded computation."""
+    """Load every stored cash price series without an ETF/right exclusion."""
     with engine.connect() as con:
         df = pd.read_sql(
             text(
@@ -54,13 +51,11 @@ def _load_all_prices() -> pd.DataFrame:
             ),
             con,
         )
-    excluded = get_etf_excluded_symbols()
-    return df[~df["symbol"].isin(excluded)].reset_index(drop=True)
+    return df.reset_index(drop=True)
 
 
 def compute_ipo_alerts(window: int = WINDOW) -> list[dict]:
-    """Same per-symbol logic as scan_ipo(), operating on the
-    already-loaded full-history frame instead of re-querying per symbol."""
+    """Evaluate the supplied close-availability rule per price series."""
     df = _load_all_prices()
     out = []
     for sym, g in df.groupby("symbol"):
@@ -68,9 +63,13 @@ def compute_ipo_alerts(window: int = WINDOW) -> list[dict]:
         days_listed = len(g)
         if days_listed == 0:
             continue
-        if days_listed >= window:
-            continue
+        if days_listed > window:
+            close_120_days_ago = float(g["close"].iloc[-(window + 1)])
+            if close_120_days_ago > 0:
+                continue
         last = g.iloc[-1]
+        if pd.isna(last["close"]) or float(last["close"]) <= 0:
+            continue
         as_of = last["date"]
         out.append(
             {
