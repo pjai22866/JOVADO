@@ -10,8 +10,8 @@ logic.
 
 Original conditions, preserved exactly:
   - last 2 rows per symbol (today vs. the prior trading day)
-  - close >= 100 (today)
-  - volume >= min_vol (today), default 100,000
+  - close > 100 (today)
+  - volume > 100,000 (today)
   - today.high < prev.high AND today.low > prev.low (strict, not <=/>=)
 No output sort (TAOS's own scan_inside_bar doesn't sort either).
 
@@ -43,7 +43,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-INSIDE_BAR_ENGINE_VERSION = "1.0.0-quantora-1"
+INSIDE_BAR_ENGINE_VERSION = "1.1.0-chartink-exact-rule"
 
 MIN_VOL = 100_000  # matches scan_inside_bar's own default
 CLOSE_FLOOR = 100  # matches scan_inside_bar's own hardcoded floor
@@ -78,9 +78,9 @@ def compute_inside_bar_alerts(min_vol: float = MIN_VOL) -> list[dict]:
             continue
         last = g.iloc[-1]
         prev = g.iloc[-2]
-        if last["close"] < CLOSE_FLOOR:
+        if last["close"] <= CLOSE_FLOOR:
             continue
-        if last["volume"] < min_vol:
+        if last["volume"] <= min_vol:
             continue
         if last["high"] < prev["high"] and last["low"] > prev["low"]:
             as_of = last["date"]
