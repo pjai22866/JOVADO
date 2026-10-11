@@ -14,9 +14,6 @@ atr(g, 1) is just today's true range (rolling(1) is a no-op mean).
 
 Original conditions, preserved exactly:
   - full history per symbol, need >= 205 rows
-  - mean volume of the trailing 20 rows (including today) >= min_vol,
-    default 50,000 (TAOS's own scan_ppc default, distinct from global
-    MIN_VOL)
   - sma200 = rolling(200).mean() of close
   - turn_sma50/turn_sma100 = rolling(50)/(100).mean() of volume*close
   - atr1/atr20/atr100 = atr(g,1)/atr(g,20)/atr(g,100)
@@ -51,9 +48,8 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-PPC_ENGINE_VERSION = "1.0.0-quantora-1"
+PPC_ENGINE_VERSION = "1.1.0-chartink-exact-rule"
 
-MIN_VOL = 50_000  # matches scan_ppc's own default (distinct from global MIN_VOL)
 MIN_TURNOVER = 700_000_000  # matches scan_ppc's own default
 
 
@@ -80,7 +76,7 @@ def _load_all_prices() -> pd.DataFrame:
     return df[~df["symbol"].isin(excluded)].reset_index(drop=True)
 
 
-def compute_ppc_alerts(min_vol: float = MIN_VOL, min_turnover: float = MIN_TURNOVER) -> list[dict]:
+def compute_ppc_alerts(min_turnover: float = MIN_TURNOVER) -> list[dict]:
     """Same per-symbol logic as scan_ppc(), operating on the
     already-loaded full-history frame instead of re-querying per symbol."""
     df = _load_all_prices()
@@ -88,8 +84,6 @@ def compute_ppc_alerts(min_vol: float = MIN_VOL, min_turnover: float = MIN_TURNO
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
         if len(g) < 205:
-            continue
-        if min_vol and g["volume"].tail(20).mean() < min_vol:
             continue
         c, h, l, v = g["close"], g["high"], g["low"], g["volume"]
         sma200 = c.rolling(200).mean()
