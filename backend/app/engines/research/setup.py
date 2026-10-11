@@ -20,13 +20,15 @@ exactly (see ppc.py's _atr for the true-range definition; Wilder RSI
 uses EWM with alpha=1/n, adjust=False on gains/losses).
 
 Original conditions, preserved exactly:
-  - full history per symbol, need >= 205 rows
+  - full history per symbol, need >= 105 rows.  SMA200 is deliberately
+    optional because the Chartink trend rule is SMA100 **or** SMA200.
   - sma20/50/100/200 = rolling(20/50/100/200).mean() of close
   - turn_sma100/turn_sma20 = rolling(100)/(20).mean() of volume*close
   - atr1/5/20/50 = atr(g,1)/(5)/(20)/(50)
   - rsi7 = Wilder RSI(7) of close
-  - today's sma200, turn_sma100, turn_sma20, atr50, atr20, rsi7, sma20
-    must all be non-NaN
+  - today's sma100, turn_sma100, turn_sma20, atr50, atr20, rsi7, sma20,
+    sma50 must be non-NaN.  A missing SMA200 does not disqualify a stock
+    when the SMA100 branch of the Chartink rule is valid.
   - turn_sma100 > min_turnover AND turn_sma20 > min_turnover, default
     200,000,000 (TAOS's own scan_setup default)
   - downtrend-streak exclusion: if (sma20 < sma50) held for all of the
@@ -61,7 +63,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-SETUP_ENGINE_VERSION = "1.0.0-quantora-1"
+SETUP_ENGINE_VERSION = "1.1.0-chartink-sma100-or-sma200"
 
 MIN_TURNOVER = 200_000_000  # matches scan_setup's own default
 
@@ -106,7 +108,11 @@ def compute_setup_alerts(min_turnover: float = MIN_TURNOVER) -> list[dict]:
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
-        if len(g) < 205:
+        # The Chartink trend condition is close > SMA50 and
+        # (close > SMA100 OR close > SMA200).  Requiring 200 days here
+        # incorrectly discards valid 100-199 day histories that satisfy the
+        # SMA100 branch (notably recently listed stocks).
+        if len(g) < 105:
             continue
         c, h, l, v = g["close"], g["high"], g["low"], g["volume"]
         sma20 = c.rolling(20).mean()
@@ -122,7 +128,10 @@ def compute_setup_alerts(min_turnover: float = MIN_TURNOVER) -> list[dict]:
         atr50 = _atr(g, 50)
         rsi7 = _wilder_rsi(c, 7)
         i = -1
-        if any(pd.isna(x.iloc[i]) for x in [sma200, turn_sma100, turn_sma20, atr50, atr20, rsi7, sma20]):
+        if any(
+            pd.isna(x.iloc[i])
+            for x in [sma100, turn_sma100, turn_sma20, atr50, atr20, rsi7, sma20, sma50]
+        ):
             continue
         if not (turn_sma100.iloc[i] > min_turnover and turn_sma20.iloc[i] > min_turnover):
             continue
