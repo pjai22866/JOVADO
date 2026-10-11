@@ -12,8 +12,8 @@ def _daily(rows: int = 280) -> pd.DataFrame:
     return pd.DataFrame({"date": dates, "open": close - 1, "high": close + 2, "low": close - 2, "close": close, "volume": np.full(rows, 250_000.0)})
 
 
-def test_registry_preserves_all_eleven_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 11
+def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
+    assert len(SCANNER_DEFINITIONS) == 12
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -44,3 +44,17 @@ def test_intraday_candle_numbers_follow_chartink_session_index_semantics() -> No
     assert result.status == "MATCH"
     assert result.evidence["best_15m_move_pct"] == 7.0
     assert result.evidence["best_5m_move_pct"] == 3.0
+
+
+def test_vcp_tight_matches_a_four_day_flat_band_with_emas_inside() -> None:
+    daily = _daily(rows=80)
+    daily.loc[:, ["open", "high", "low", "close"]] = 100.0
+
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily, market_cap_cr=800)
+    }["custom_12_vcp_tight"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["band_width_pct"] == 0.0
+    assert result.evidence["ema_inside_band"] is True

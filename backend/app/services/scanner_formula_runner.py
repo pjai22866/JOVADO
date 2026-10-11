@@ -1,4 +1,4 @@
-"""Run the eleven user-supplied scanner formulas against canonical JOVADO data.
+"""Run the user-supplied scanner formulas against canonical JOVADO data.
 
 The formula run is intentionally independent from imported Chartink snapshots:
 it writes only ``user_formula`` source records. No Chartink membership is read,
@@ -29,7 +29,7 @@ def _frame(rows: list[object], time_key: str) -> pd.DataFrame:
 
 
 def run_user_formula_scanners(as_of_date: date | None = None) -> dict[str, object]:
-    """Persist all 11 formula-source results for the latest completed session.
+    """Persist every formula-source result for the latest completed session.
 
     Missing provider-only inputs remain ``DATA_REQUIRED`` in run metadata. They
     are not converted to guesses or false matches. Re-running a formula on the

@@ -2,7 +2,7 @@
 
 Each catalogue entry is a source. A source scanner may be a JOVADO-native
 engine, a Chartink URL whose result is imported as an immutable snapshot, or
-one of the eleven verbatim formulas the user supplied. The combined radar is
+one of the user-supplied formulas. The combined radar is
 built later as a deduplicated *view* across these records; it never rewrites a
 source result.
 """
@@ -122,5 +122,5 @@ SCANNER_CATALOG: tuple[ScannerCatalogItem, ...] = NATIVE_SCANNERS + CUSTOM_SCANN
 SCANNER_CATALOG_BY_ID = {item.scanner_id: item for item in SCANNER_CATALOG}
 
 assert len(NATIVE_SCANNERS) == 21
-assert len(CUSTOM_SCANNERS) == 11
-assert len(SCANNER_CATALOG) == 54
+assert len(CUSTOM_SCANNERS) == 12
+assert len(SCANNER_CATALOG) == 55

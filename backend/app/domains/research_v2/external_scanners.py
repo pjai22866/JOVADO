@@ -12,7 +12,7 @@ There are three honest result states:
 ``DATA_REQUIRED`` a required raw input is unavailable.  This is intentionally
                  not converted into a failed/matched result.
 
-Two formulas need provider data that is not currently persisted in JOVADO:
+Three formulas need provider data that is not currently persisted in JOVADO:
 buyer/seller-initiated trade counts (rule 09) and the identity/meaning of the
 Chartink ``{33489}`` external reference (rule 11).  The formulas are retained
 verbatim as named requirements so no guessed signal can ever be emitted.
@@ -64,6 +64,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_09_ema20_microstructure", "EMA20 Microstructure", "1D", "EMA20 context plus buyer/seller initiated-trade participation", ("market_cap_cr", "buyer_initiated_trades", "seller_initiated_trades")),
     ScannerDefinition("custom_10_three_week_tight", "Three-Week Tight", "1W", "Tight three-week close range with liquidity filters", ("market_cap_cr",)),
     ScannerDefinition("custom_11_250d_trend_template", "250-Day Trend Template", "1D", "EMA stack near 250-day high", ("market_cap_cr", "chartink_reference_33489")),
+    ScannerDefinition("custom_12_vcp_tight", "VCP Tight", "1D", "Four-session RVB-band squeeze with EMA 9/21/51 contained inside the band", ("market_cap_cr",)),
 )
 
 
@@ -154,6 +155,55 @@ def _rvb_expansion(d: pd.DataFrame, market_cap_cr: float | None, definition: Sca
     lower_rising = bool((lower.iloc[-5:-1] >= lower.shift(1).iloc[-5:-1]).all())
     passed = bool(market_cap_cr >= 300 and close.iloc[-1] > upper.iloc[-1] and close.iloc[-2] <= upper.iloc[-2] and upper_flat and lower_rising)
     return _result(definition, "MATCH" if passed else "NO_MATCH", "RVB breakout after four-bar contraction" if passed else "Market-cap, fresh breakout, or contraction requirement not met", market_cap_cr=market_cap_cr, close=round(close.iloc[-1], 2), upper_band=round(upper.iloc[-1], 2), lower_band=round(lower.iloc[-1], 2), upper_flat_4=upper_flat, lower_rising_4=lower_rising)
+
+
+def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
+    """Verbatim 09-10-2026 VCP Tight / RVB-band compression rule.
+
+    This is intentionally a *compression* scan, not an RVB breakout: the
+    Chartink source does not require a close above the upper band.
+    """
+    if market_cap_cr is None:
+        return _need(definition, ("market_cap_cr",))
+    if len(d) < 51:
+        return _need(definition, ("51 completed daily candles",))
+
+    close = d["close"].astype(float)
+    ema20 = _ema(close, 20)
+    deviation = _ema((close - ema20).abs(), 20)
+    upper = _ema(pd.Series(np.maximum(close, ema20 + deviation), index=close.index), 20)
+    lower = _ema(pd.Series(np.minimum(close, ema20 - deviation), index=close.index), 20)
+    ema9, ema21, ema51 = _ema(close, 9), _ema(close, 21), _ema(close, 51)
+
+    upper_flat_4 = bool((upper.iloc[-4:] <= upper.shift(1).iloc[-4:]).all())
+    lower_rising_4 = bool((lower.iloc[-4:] >= lower.shift(1).iloc[-4:]).all())
+    band_width_pct = (upper.iloc[-1] / lower.iloc[-1] - 1) * 100 if lower.iloc[-1] else np.nan
+    ema_inside_band = bool(
+        max(ema9.iloc[-1], ema21.iloc[-1], ema51.iloc[-1]) <= upper.iloc[-1]
+        and min(ema9.iloc[-1], ema21.iloc[-1], ema51.iloc[-1]) >= lower.iloc[-1]
+    )
+    passed = bool(
+        market_cap_cr >= 800
+        and upper_flat_4
+        and lower_rising_4
+        and band_width_pct <= 5
+        and ema_inside_band
+    )
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "VCP Tight compression conditions pass" if passed else "Market-cap, four-day band squeeze, width, or EMA-containment requirement not met",
+        market_cap_cr=market_cap_cr,
+        upper_band=round(float(upper.iloc[-1]), 2),
+        lower_band=round(float(lower.iloc[-1]), 2),
+        band_width_pct=round(float(band_width_pct), 2),
+        upper_flat_4=upper_flat_4,
+        lower_rising_4=lower_rising_4,
+        ema9=round(float(ema9.iloc[-1]), 2),
+        ema21=round(float(ema21.iloc[-1]), 2),
+        ema51=round(float(ema51.iloc[-1]), 2),
+        ema_inside_band=ema_inside_band,
+    )
 
 
 def _weekly_trend_template(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
@@ -272,7 +322,7 @@ def evaluate_external_scanners(
     seller_initiated_trades: int | None = None,
     reference_33489_ok: bool | None = None,
 ) -> tuple[ScannerResult, ...]:
-    """Evaluate all eleven supplied formulas without modifying a scan source.
+    """Evaluate all supplied formulas without modifying a scan source.
 
     ``minute_15``/``minute_5`` must contain one ordered trading session.
     Chartink's ``[=n]`` syntax is transcribed as the session's one-based
@@ -292,6 +342,7 @@ def evaluate_external_scanners(
         "custom_09_ema20_microstructure": _ema20_microstructure(d, market_cap_cr, buyer_initiated_trades, seller_initiated_trades, definitions["custom_09_ema20_microstructure"]),
         "custom_10_three_week_tight": _three_week_tight(d, market_cap_cr, definitions["custom_10_three_week_tight"]),
         "custom_11_250d_trend_template": _trend_template_250d(d, market_cap_cr, reference_33489_ok, definitions["custom_11_250d_trend_template"]),
+        "custom_12_vcp_tight": _vcp_tight(d, market_cap_cr, definitions["custom_12_vcp_tight"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]
