@@ -1,24 +1,18 @@
-"""RVB Breakout scan -- a direct port of TAOS's my_scanners.py::
-scan_rvb_breakout (SCANNER_REGISTRY["RVB Breakout"]). TAOS's own
-docstring: a custom smoothed volatility band (EMA of close, offset by
-a smoothed mean-abs-deviation, each side then re-smoothed) that goes
-flat for 4 days (contraction) before a fresh breakout above the upper
-band. TAOS's own docstring also notes the original formula's
-market-cap (>=300cr) filter isn't replicable here (no such data) and
-is skipped -- that gap is TAOS's own documented limitation, preserved
-as-is.
+"""The single JOVADO RVB Breakout scanner.
 
-Decision logic is otherwise unchanged from the original; only the
-database mechanics differ (SQLite -> Postgres) plus the same universe
-substitution the other ports made. Full-history load per the standing
-policy -- every one of ema20/dev/upper/lower is a full-history EWM
-recursion (each stage builds on the previous), same reasoning as
-twenty_ema.py.
+This is the user's supplied Chartink rule: a custom smoothed volatility
+band (EMA of close, offset by a smoothed mean-absolute-deviation, each
+side then re-smoothed) that contracts for four completed sessions before a
+fresh break above the upper band. The previous duplicate Formula Workspace
+entry has been removed; this engine is the authoritative RVB source.
 
-Original conditions, preserved exactly:
-  - full history per symbol, need >= 60 rows
-  - mean volume of the trailing 20 rows (including today) >= min_vol,
-    default 1,000,000 (TAOS's own global MIN_VOL)
+The Chartink market-cap >= 300 Cr filter cannot yet be evaluated because
+JOVADO has no durable market-cap history. It is deliberately not guessed.
+All candle-based conditions below are evaluated across full symbol history,
+so recursive EMAs retain their proper values after trading gaps.
+
+Chart conditions:
+  - need at least five completed daily rows
   - ema20 = EWM(span=20, adjust=False) of close
   - dev = EWM(span=20, adjust=False) of |close - ema20|
   - upper = EWM(span=20, adjust=False) of max(close, ema20 + dev)
@@ -51,9 +45,7 @@ from app.engines.data.universe import get_etf_excluded_symbols
 
 logger = logging.getLogger(__name__)
 
-RVB_BREAKOUT_ENGINE_VERSION = "1.0.0-quantora-1"
-
-MIN_VOL = 1_000_000  # matches TAOS's own global MIN_VOL default
+RVB_BREAKOUT_ENGINE_VERSION = "1.1.0-chartink-single-source"
 
 
 def _load_all_prices() -> pd.DataFrame:
@@ -61,7 +53,7 @@ def _load_all_prices() -> pd.DataFrame:
         df = pd.read_sql(
             text(
                 """
-                SELECT symbol, date, close, volume
+                SELECT symbol, date, close
                 FROM india.prices
                 ORDER BY symbol, date
                 """
@@ -72,16 +64,13 @@ def _load_all_prices() -> pd.DataFrame:
     return df[~df["symbol"].isin(excluded)].reset_index(drop=True)
 
 
-def compute_rvb_breakout_alerts(min_vol: float = MIN_VOL) -> list[dict]:
-    """Same per-symbol logic as scan_rvb_breakout(), operating on the
-    already-loaded full-history frame instead of re-querying per symbol."""
+def compute_rvb_breakout_alerts() -> list[dict]:
+    """Evaluate the single Chartink-derived RVB technical rule."""
     df = _load_all_prices()
     out = []
     for sym, g in df.groupby("symbol"):
         g = g.sort_values("date").reset_index(drop=True)
-        if len(g) < 60:
-            continue
-        if min_vol and g["volume"].tail(20).mean() < min_vol:
+        if len(g) < 5:
             continue
         c = g["close"]
         ema20 = c.ewm(span=20, adjust=False).mean()

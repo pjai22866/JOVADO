@@ -55,7 +55,6 @@ class ScannerDefinition:
 SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_01_daily_momentum_burst", "Daily Momentum Burst", "1D", "Fresh 5% move after two calm sessions"),
     ScannerDefinition("custom_02_hourly_ema_coil", "Hourly EMA Coil", "1H", "EMA 20/50/100 compression"),
-    ScannerDefinition("custom_03_rvb_expansion", "RVB Breakout (Chartink)", "1D", "RVB-band breakout after four-bar contraction", ("market_cap_cr",)),
     ScannerDefinition("custom_04_weekly_trend_template", "Weekly Trend Template", "1W", "Weekly trend-template / contraction context"),
     ScannerDefinition("custom_05_21d_volume_breakout", "21-Day Volume Breakout", "1D", "Fresh 21-day close breakout with volume"),
     ScannerDefinition("custom_06_21d_volume_breakout_alias", "21-Day Volume Breakout (duplicate source rule)", "1D", "Same formula as rule 05; retained for source provenance", duplicate_of="custom_05_21d_volume_breakout"),
@@ -140,22 +139,6 @@ def _hourly_ema_coil(hourly: pd.DataFrame | None, daily_close: float, definition
     spread = max(abs(e20 - e50), abs(e50 - e100), abs(e20 - e100))
     passed = bool(spread <= tolerance)
     return _result(definition, "MATCH" if passed else "NO_MATCH", "EMA 20/50/100 are within 0.5% of daily close" if passed else "EMA compression exceeds 0.5%", ema20=round(e20, 2), ema50=round(e50, 2), ema100=round(e100, 2), max_spread=round(spread, 2), tolerance=round(tolerance, 2))
-
-
-def _rvb_expansion(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
-    if market_cap_cr is None:
-        return _need(definition, ("market_cap_cr",))
-    if len(d) < 25:
-        return _need(definition, ("25 completed daily candles",))
-    close = d["close"].astype(float)
-    base = _ema(close, 20)
-    deviation = _ema((close - base).abs(), 20)
-    upper = _ema(pd.Series(np.maximum(close, base + deviation), index=close.index), 20)
-    lower = _ema(pd.Series(np.minimum(close, base - deviation), index=close.index), 20)
-    upper_flat = bool((upper.iloc[-5:-1] <= upper.shift(1).iloc[-5:-1]).all())
-    lower_rising = bool((lower.iloc[-5:-1] >= lower.shift(1).iloc[-5:-1]).all())
-    passed = bool(market_cap_cr >= 300 and close.iloc[-1] > upper.iloc[-1] and close.iloc[-2] <= upper.iloc[-2] and upper_flat and lower_rising)
-    return _result(definition, "MATCH" if passed else "NO_MATCH", "RVB breakout after four-bar contraction" if passed else "Market-cap, fresh breakout, or contraction requirement not met", market_cap_cr=market_cap_cr, close=round(close.iloc[-1], 2), upper_band=round(upper.iloc[-1], 2), lower_band=round(lower.iloc[-1], 2), upper_flat_4=upper_flat, lower_rising_4=lower_rising)
 
 
 def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
@@ -371,7 +354,6 @@ def evaluate_external_scanners(
     by_id = {
         "custom_01_daily_momentum_burst": _daily_momentum_burst(d, definitions["custom_01_daily_momentum_burst"]),
         "custom_02_hourly_ema_coil": _hourly_ema_coil(hourly, float(d["close"].iloc[-1]), definitions["custom_02_hourly_ema_coil"]),
-        "custom_03_rvb_expansion": _rvb_expansion(d, market_cap_cr, definitions["custom_03_rvb_expansion"]),
         "custom_04_weekly_trend_template": _weekly_trend_template(d, definitions["custom_04_weekly_trend_template"]),
         "custom_05_21d_volume_breakout": _volume_breakout_21d(d, definitions["custom_05_21d_volume_breakout"]),
         "custom_07_session_momentum": _session_momentum(d, minute_15, minute_5, market_cap_cr, definitions["custom_07_session_momentum"]),
