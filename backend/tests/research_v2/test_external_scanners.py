@@ -60,6 +60,30 @@ def test_vcp_tight_matches_a_four_day_flat_band_with_emas_inside() -> None:
     assert result.evidence["ema_inside_band"] is True
 
 
+def test_rvb_breakout_chartink_requires_a_fresh_break_after_four_day_squeeze() -> None:
+    close = np.array([100.0] * 60 + [102.0])
+    daily = pd.DataFrame(
+        {
+            "date": pd.bdate_range("2026-01-01", periods=len(close), tz="UTC"),
+            "open": close,
+            "high": close,
+            "low": close,
+            "close": close,
+            "volume": 1.0,
+        }
+    )
+
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily, market_cap_cr=300)
+    }["custom_03_rvb_expansion"]
+
+    assert result.label == "RVB Breakout (Chartink)"
+    assert result.status == "MATCH"
+    assert result.evidence["upper_flat_4"] is True
+    assert result.evidence["lower_rising_4"] is True
+
+
 def test_vcp_scanner_by_sunil_gurjar_uses_weekly_range_and_daily_smas() -> None:
     result = {
         item.scanner_id: item

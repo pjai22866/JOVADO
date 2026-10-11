@@ -55,7 +55,7 @@ class ScannerDefinition:
 SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_01_daily_momentum_burst", "Daily Momentum Burst", "1D", "Fresh 5% move after two calm sessions"),
     ScannerDefinition("custom_02_hourly_ema_coil", "Hourly EMA Coil", "1H", "EMA 20/50/100 compression"),
-    ScannerDefinition("custom_03_rvb_expansion", "RVB Expansion", "1D", "RVB-band breakout after four-bar contraction", ("market_cap_cr",)),
+    ScannerDefinition("custom_03_rvb_expansion", "RVB Breakout (Chartink)", "1D", "RVB-band breakout after four-bar contraction", ("market_cap_cr",)),
     ScannerDefinition("custom_04_weekly_trend_template", "Weekly Trend Template", "1W", "Weekly trend-template / contraction context"),
     ScannerDefinition("custom_05_21d_volume_breakout", "21-Day Volume Breakout", "1D", "Fresh 21-day close breakout with volume"),
     ScannerDefinition("custom_06_21d_volume_breakout_alias", "21-Day Volume Breakout (duplicate source rule)", "1D", "Same formula as rule 05; retained for source provenance", duplicate_of="custom_05_21d_volume_breakout"),
