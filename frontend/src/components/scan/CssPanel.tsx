@@ -11,7 +11,7 @@ function formatDateLabel(dateStr: string): string {
   return Number.isNaN(d.getTime()) ? dateStr : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
-type SortField = "symbol" | "close" | "rsi5" | "sma50";
+type SortField = "symbol" | "close" | "rsi7_yesterday" | "turnover_cr";
 type SortDir = "asc" | "desc";
 
 function SortHeader({
@@ -43,16 +43,13 @@ function SortHeader({
   );
 }
 
-// Renders inline under the "CSS" tile in ScanTileGrid.tsx -- same
-// slot/pattern as the other live panels. Default sort is symbol
-// ascending, matching TAOS's own scan_css() output order (no explicit
-// sort -- natural groupby order).
+// Renders the updated CSS scan evidence inline in Scan Hub.
 export function CssPanel() {
   const [data, setData] = useState<CssResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | undefined>(undefined);
-  const [sortField, setSortField] = useState<SortField>("symbol");
-  const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const [sortField, setSortField] = useState<SortField>("turnover_cr");
+  const [sortDir, setSortDir] = useState<SortDir>("desc");
   const requestKeyRef = useRef("");
 
   useEffect(() => {
@@ -161,8 +158,8 @@ export function CssPanel() {
                 <tr style={{ color: "var(--text-secondary)" }}>
                   <SortHeader label="Symbol" field="symbol" sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                   <SortHeader label="Close" field="close" sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                  <SortHeader label="RSI(5)" field="rsi5" sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                  <SortHeader label="SMA 50" field="sma50" sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                  <SortHeader label="Previous RSI(7)" field="rsi7_yesterday" sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                  <SortHeader label="Turnover (Cr)" field="turnover_cr" sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: "var(--border)" }}>
@@ -181,10 +178,10 @@ export function CssPanel() {
                       {row.close.toFixed(2)}
                     </td>
                     <td className="py-2 tabular-nums" style={{ color: "var(--text-secondary)" }}>
-                      {row.rsi5.toFixed(2)}
+                      {row.rsi7_yesterday.toFixed(2)}
                     </td>
                     <td className="py-2 tabular-nums" style={{ color: "var(--text-secondary)" }}>
-                      {row.sma50.toFixed(2)}
+                      {row.turnover_cr.toFixed(1)}
                     </td>
                   </tr>
                 ))}

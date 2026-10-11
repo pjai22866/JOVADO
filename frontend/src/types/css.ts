@@ -1,11 +1,10 @@
-// CSS Scan (2026-09-01) -- direct port of TAOS's
-// SCANNER_REGISTRY["CSS Scan"]. No liquidity floor (runs on the whole
-// universe); rsi5 is today's Wilder RSI(5) (must be > 30 to qualify).
+// Updated CSS Scan — user-verified Chartink rule. It records prior-day
+// RSI(7) and 20-day turnover, the evidence used by the scanner.
 export interface CssRow {
   symbol: string;
   close: number;
-  rsi5: number;
-  sma50: number;
+  rsi7_yesterday: number;
+  turnover_cr: number;
 }
 
 export interface CssResponse {

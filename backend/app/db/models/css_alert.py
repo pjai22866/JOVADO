@@ -8,9 +8,7 @@ from app.db.base import Base
 
 
 class CssAlert(Base):
-    """One 'CSS' screener hit per symbol per day -- a direct port of
-    TAOS's my_scanners.py::scan_css (SCANNER_REGISTRY["CSS Scan"]).
-    Same own-table reasoning as the other alert tables."""
+    """One updated CSS screener hit per symbol per day."""
 
     __tablename__ = "css_alerts"
     __table_args__ = (
@@ -26,5 +24,5 @@ class CssAlert(Base):
     engine_version: Mapped[str] = mapped_column(String, nullable=False)
 
     close: Mapped[float] = mapped_column(Float, nullable=False)
-    rsi5: Mapped[float] = mapped_column(Float, nullable=False)
-    sma50: Mapped[float] = mapped_column(Float, nullable=False)
+    rsi7_yesterday: Mapped[float] = mapped_column(Float, nullable=False)
+    turnover_cr: Mapped[float] = mapped_column(Float, nullable=False)
