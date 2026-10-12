@@ -19,6 +19,12 @@ def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
 
+def test_workspace_catalog_hides_the_exact_duplicate_rule() -> None:
+    active_ids = {item.scanner_id for item in SCANNER_CATALOG}
+    assert "custom_05_21d_volume_breakout" in active_ids
+    assert "custom_06_21d_volume_breakout_alias" not in active_ids
+
+
 def test_missing_provider_data_is_explicit_not_a_false_signal() -> None:
     results = evaluate_external_scanners(_daily())
     by_id = {item.scanner_id: item for item in results}
@@ -38,6 +44,11 @@ def test_20_ema_chartink_has_one_authoritative_catalog_entry() -> None:
 def test_catalog_exposes_provider_requirements_for_formula_runs() -> None:
     entry = next(item for item in SCANNER_CATALOG if item.scanner_id == "custom_09_ema20_microstructure")
     assert entry.requires == ("market_cap_cr", "buyer_initiated_trades", "seller_initiated_trades")
+
+
+def test_hourly_coil_explains_its_intraday_data_requirement() -> None:
+    entry = next(item for item in SCANNER_CATALOG if item.scanner_id == "custom_02_hourly_ema_coil")
+    assert entry.requires == ("60m_candles",)
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:

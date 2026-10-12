@@ -386,6 +386,11 @@ def scanner_catalog(db: Session = Depends(get_db)):
                         "as_of_date": latest[item.scanner_id].as_of_date,
                         "status": latest[item.scanner_id].status,
                         "source_count": latest[item.scanner_id].source_count,
+                        "data_required_count": (
+                            int((latest[item.scanner_id].metadata_json.get("result_counts") or {}).get("DATA_REQUIRED", 0))
+                            if isinstance(latest[item.scanner_id].metadata_json, dict)
+                            else 0
+                        ),
                         "imported_at": latest[item.scanner_id].imported_at,
                     }
                     if item.scanner_id in latest

@@ -30,8 +30,6 @@ import {
 
 const WORKSPACE_TABS = ["Scanners", "Combined Radar", "Strategy Lists", "Personal Filter", "My Watchlist", "Removed History"] as const;
 type WorkspaceTab = (typeof WORKSPACE_TABS)[number];
-type ScannerScope = "calculated" | "reference" | "all";
-
 function todayInIndia(): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date()).replaceAll("/", "-");
 }
@@ -92,7 +90,6 @@ export function ScannerWorkspaceSection() {
   const [selectedResult, setSelectedResult] = useState<ScannerWorkspaceResult | null>(null);
   const [validation, setValidation] = useState<ScannerValidation | null>(null);
   const [scannerSearch, setScannerSearch] = useState("");
-  const [scannerScope, setScannerScope] = useState<ScannerScope>("calculated");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [symbolsText, setSymbolsText] = useState("");
@@ -166,21 +163,19 @@ export function ScannerWorkspaceSection() {
 
   const filteredCatalog = useMemo(() => {
     const query = scannerSearch.trim().toLowerCase();
-    const scoped = scannerScope === "calculated"
-      ? catalog.filter((item) => item.source_type !== "chartink_snapshot")
-      : scannerScope === "reference"
-        ? catalog.filter((item) => item.source_type === "chartink_snapshot")
-        : catalog;
-    return query ? scoped.filter((item) => `${item.label} ${item.timeframe}`.toLowerCase().includes(query)) : scoped;
-  }, [catalog, scannerSearch, scannerScope]);
+    const activeScanners = catalog.filter((item) => item.source_type !== "chartink_snapshot");
+    return query ? activeScanners.filter((item) => `${item.label} ${item.timeframe}`.toLowerCase().includes(query)) : activeScanners;
+  }, [catalog, scannerSearch]);
   useEffect(() => {
     if (selectedId && filteredCatalog.some((item) => item.scanner_id === selectedId)) return;
     setSelectedId(filteredCatalog[0]?.scanner_id ?? null);
   }, [filteredCatalog, selectedId]);
   const selected = catalog.find((item) => item.scanner_id === selectedId) ?? null;
-  const sourceCount = catalog.filter((item) => item.source_type === "chartink_snapshot").length;
   const nativeCount = catalog.filter((item) => item.source_type === "native_engine").length;
   const formulaCount = catalog.filter((item) => item.source_type === "user_formula").length;
+  const calculatedCount = nativeCount + formulaCount;
+  const dataPendingCount = catalog.filter((item) => item.source_type === "user_formula" && (item.latest_run?.data_required_count ?? 0) > 0).length;
+  const runnableCount = calculatedCount - dataPendingCount;
   const visibleWatchlist = useMemo(() => {
     const items = watchlistFilter === "all"
       ? watchlist
@@ -314,13 +309,13 @@ export function ScannerWorkspaceSection() {
         <div className="flex flex-col justify-between gap-4 xl:flex-row xl:items-center">
           <div>
             <p className="text-xs font-bold uppercase tracking-[0.15em]" style={{ color: "var(--accent-up)" }}>Scanner workspace</p>
-            <h2 className="mt-1 text-xl font-bold" style={{ color: "var(--text-primary)" }}>Run scanners, verify results, then review one radar</h2>
-            <p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>JOVADO calculates each scanner separately. A saved Chartink list is reference evidence only: it helps verify a formula and never replaces the JOVADO result or enters Combined Radar.</p>
+            <h2 className="mt-1 text-xl font-bold" style={{ color: "var(--text-primary)" }}>Run every active scanner, then review one radar</h2>
+            <p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>Each active scanner runs separately inside JOVADO. Exact duplicate rules and old reference-only links are kept out of this working list, so this page stays focused on your actual scanner output.</p>
           </div>
           <div className="grid grid-cols-3 gap-2 sm:min-w-[420px]">
-            <SmallStat label="Calculated scanners" value={String(nativeCount + formulaCount)} detail={`${nativeCount} engines · ${formulaCount} exact formulas`} />
+            <SmallStat label="Active scanners" value={String(calculatedCount)} detail={`${nativeCount} engines · ${formulaCount} distinct formulas`} />
             <SmallStat label="JOVADO engines" value={String(nativeCount)} detail="run inside JOVADO" />
-            <SmallStat label="Reference lists" value={String(sourceCount)} detail="Chartink parity evidence" />
+            <SmallStat label="Needs source data" value={String(dataPendingCount)} detail={dataPendingCount ? `${runnableCount} ready to run now` : "all scanners ready"} />
           </div>
         </div>
       </GlassCard>
@@ -338,10 +333,7 @@ export function ScannerWorkspaceSection() {
       {!loading && activeTab === "Scanners" ? (
         <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
           <GlassCard className="!p-3">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-bold">{nativeCount + formulaCount} calculated scanners</p><p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>Run any one scanner or all JOVADO scanners together. Reference lists are separate and never get overwritten.</p></div><div className="flex items-center gap-2"><input aria-label="Find scanner" value={scannerSearch} onChange={(event) => setScannerSearch(event.target.value)} placeholder="Find scanner" className="w-28 rounded-lg border bg-transparent px-2 py-1 text-xs outline-none" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }} /><button type="button" disabled={saving} onClick={() => void runLocalScanners()} className="rounded-lg px-2.5 py-1.5 text-[11px] font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : "Run all calculated"}</button></div></div>
-            <div className="mb-3 flex flex-wrap gap-1.5">
-              {(["calculated", "reference", "all"] as ScannerScope[]).map((scope) => <button key={scope} type="button" onClick={() => setScannerScope(scope)} className="rounded-full border px-2.5 py-1 text-[11px] font-semibold" style={{ borderColor: scannerScope === scope ? "var(--accent-up)" : "var(--border)", backgroundColor: scannerScope === scope ? "var(--accent-dim)" : "transparent", color: scannerScope === scope ? "var(--text-primary)" : "var(--text-secondary)" }}>{scope === "calculated" ? `Calculated (${nativeCount + formulaCount})` : scope === "reference" ? `Reference (${sourceCount})` : `All (${catalog.length})`}</button>)}
-            </div>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-bold">{calculatedCount} active scanners</p><p className="mt-0.5 text-[11px]" style={{ color: "var(--text-secondary)" }}>Run any one scanner or run all active scanners together. A scanner that needs unavailable source data is clearly marked instead of producing a false result.</p></div><div className="flex items-center gap-2"><input aria-label="Find scanner" value={scannerSearch} onChange={(event) => setScannerSearch(event.target.value)} placeholder="Find scanner" className="w-28 rounded-lg border bg-transparent px-2 py-1 text-xs outline-none" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }} /><button type="button" disabled={saving} onClick={() => void runLocalScanners()} className="rounded-lg px-2.5 py-1.5 text-[11px] font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : "Run all scanners"}</button></div></div>
             <div className="max-h-[620px] space-y-1 overflow-y-auto pr-1">
               {filteredCatalog.map((item) => {
                 const active = item.scanner_id === selectedId;
@@ -362,7 +354,7 @@ export function ScannerWorkspaceSection() {
                 <p className="text-sm font-bold">Save a reference list</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>Paste the symbols from Chartink only when you want a parity check. This reference never replaces calculated output and never enters Combined Radar.</p>
                 <div className="mt-3 grid gap-3 lg:grid-cols-[150px_minmax(0,1fr)_auto]"><input aria-label="Reference date in DD-MM-YYYY" inputMode="numeric" value={asOfDate} onChange={(event) => setAsOfDate(event.target.value)} placeholder="DD-MM-YYYY" className="rounded-lg border bg-transparent px-2 py-2 text-sm" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}/><textarea value={symbolsText} onChange={(event) => setSymbolsText(event.target.value)} placeholder="RELIANCE, HDFCBANK, TCS …" rows={2} className="rounded-lg border bg-transparent px-3 py-2 text-sm outline-none" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}/><button type="button" disabled={saving} onClick={() => void importSnapshot()} className="rounded-lg px-4 py-2 text-sm font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Saving…" : "Save reference"}</button></div>
               </div> : <div className="mt-4 flex flex-col gap-3 rounded-xl border px-3 py-3 text-sm md:flex-row md:items-center md:justify-between" style={{ borderColor: formulaDataRequired ? "#fbbf24" : "var(--border)", color: "var(--text-secondary)" }}><div><p>{selected.source_type === "native_engine" ? "This JOVADO engine evaluates completed market data already stored in JOVADO." : "This exact formula is evaluated from JOVADO’s completed candles. Provider-only requirements are marked DATA REQUIRED; nothing is guessed."}</p>{formulaDataRequired ? <p className="mt-1 text-xs font-bold" style={{ color: "#fbbf24" }}>DATA REQUIRED · {formulaDataRequired} symbols await the required provider inputs.</p> : null}</div><button type="button" disabled={saving} onClick={() => void runSelectedScanner()} className="shrink-0 rounded-lg px-3 py-2 text-xs font-bold" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)", opacity: saving ? 0.6 : 1 }}>{saving ? "Running…" : "Run this scanner"}</button></div>}
-              {validation?.available ? (() => {
+              {validation?.available && validation.ready ? (() => {
                 const matched = validation.matched ?? [];
                 const missing = validation.missing ?? [];
                 const extra = validation.extra ?? [];

@@ -116,12 +116,16 @@ CUSTOM_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
         duplicate_of=item.duplicate_of,
         requires=item.requires,
     )
+    # Rule 06 is an explicitly recorded source duplicate of Rule 05.  It is
+    # retained in the formula library for auditability, but never exposed as a
+    # second active scanner or run again in the user's workspace.
     for item in SCANNER_DEFINITIONS
+    if item.duplicate_of is None
 )
 
 SCANNER_CATALOG: tuple[ScannerCatalogItem, ...] = NATIVE_SCANNERS + CUSTOM_SCANNERS + CHARTINK_SCANNERS
 SCANNER_CATALOG_BY_ID = {item.scanner_id: item for item in SCANNER_CATALOG}
 
 assert len(NATIVE_SCANNERS) == 20
-assert len(CUSTOM_SCANNERS) == 12
-assert len(SCANNER_CATALOG) == 54
+assert len(CUSTOM_SCANNERS) == 11
+assert len(SCANNER_CATALOG) == 53

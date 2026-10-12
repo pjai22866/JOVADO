@@ -591,7 +591,7 @@ export interface ScannerCatalogItem {
   purpose: string;
   duplicate_of: string | null;
   requires: string[];
-  latest_run: { as_of_date: string; status: string; source_count: number; imported_at: string } | null;
+  latest_run: { as_of_date: string; status: string; source_count: number; data_required_count: number; imported_at: string } | null;
 }
 
 export interface ScannerWorkspaceCatalog {
