@@ -127,5 +127,5 @@ SCANNER_CATALOG: tuple[ScannerCatalogItem, ...] = NATIVE_SCANNERS + CUSTOM_SCANN
 SCANNER_CATALOG_BY_ID = {item.scanner_id: item for item in SCANNER_CATALOG}
 
 assert len(NATIVE_SCANNERS) == 20
-assert len(CUSTOM_SCANNERS) == 12
-assert len(SCANNER_CATALOG) == 54
+assert len(CUSTOM_SCANNERS) == 13
+assert len(SCANNER_CATALOG) == 55

@@ -25,6 +25,7 @@ from typing import Iterable, Literal, Mapping
 import numpy as np
 import pandas as pd
 
+from app.engines.indicators.rsi import rsi
 
 ScannerStatus = Literal["MATCH", "NO_MATCH", "DATA_REQUIRED"]
 
@@ -66,6 +67,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_12_vcp_tight", "VCP Tight", "1D", "Four-session RVB-band squeeze with EMA 9/21/51 contained inside the band", ("market_cap_cr",)),
     ScannerDefinition("custom_13_vcp_sunil_gurjar", "VCP Scanner by Sunil Gurjar", "1D + 1W", "52-week range and daily SMA 50/200 trend template", ("market_cap_cr",)),
     ScannerDefinition("custom_14_ema10_sma21_crossover", "10 EMA / 21 SMA Crossover", "1D", "EMA 10 crosses above SMA 21 on the completed daily candle"),
+    ScannerDefinition("custom_15_revised_abct_system", "Revised ABCT System 1", "1D + 1W + 1M", "Weekly and prior-month RSI(14) above 60 with daily volume at least 100,000"),
 )
 
 
@@ -114,6 +116,15 @@ def _weekly(daily: pd.DataFrame) -> pd.DataFrame:
     ).dropna(subset=["close"]).reset_index()
 
 
+def _monthly(daily: pd.DataFrame) -> pd.DataFrame:
+    if "date" not in daily.columns:
+        raise ValueError("monthly rules require a date column")
+    indexed = daily.set_index("date")
+    return indexed.resample("ME").agg(
+        open=("open", "first"), high=("high", "max"), low=("low", "min"), close=("close", "last"), volume=("volume", "sum")
+    ).dropna(subset=["close"]).reset_index()
+
+
 def _need(definition: ScannerDefinition, missing: Iterable[str]) -> ScannerResult:
     names = tuple(missing)
     return _result(definition, "DATA_REQUIRED", f"Awaiting required raw data: {', '.join(names)}", required=", ".join(names))
@@ -158,6 +169,28 @@ def _ema10_sma21_crossover(d: pd.DataFrame, definition: ScannerDefinition) -> Sc
         sma21=round(float(sma21.iloc[-1]), 2),
         prior_ema10=round(float(ema10.iloc[-2]), 2),
         prior_sma21=round(float(sma21.iloc[-2]), 2),
+    )
+
+
+def _revised_abct_system(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    """Exact supplied rule: weekly and prior-month RSI(14) above 60."""
+    weekly = _weekly(d)
+    monthly = _monthly(d)
+    if len(weekly) < 15 or len(monthly) < 16:
+        return _need(definition, ("15 completed weekly candles and 16 completed monthly candles",))
+    weekly_rsi = rsi(weekly["close"].astype(float), 14)
+    monthly_rsi = rsi(monthly["close"].astype(float), 14)
+    if pd.isna(weekly_rsi.iloc[-1]) or pd.isna(monthly_rsi.iloc[-2]):
+        return _need(definition, ("completed RSI(14) history",))
+    daily_volume = float(d["volume"].iloc[-1])
+    passed = bool(weekly_rsi.iloc[-1] > 60 and monthly_rsi.iloc[-2] > 60 and daily_volume >= 100_000)
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "Weekly and prior-month RSI(14) are above 60 with required daily volume" if passed else "Weekly RSI, prior-month RSI, or daily-volume threshold not met",
+        weekly_rsi14=round(float(weekly_rsi.iloc[-1]), 2),
+        prior_month_rsi14=round(float(monthly_rsi.iloc[-2]), 2),
+        daily_volume=int(daily_volume),
     )
 
 
@@ -384,6 +417,7 @@ def evaluate_external_scanners(
         "custom_12_vcp_tight": _vcp_tight(d, market_cap_cr, definitions["custom_12_vcp_tight"]),
         "custom_13_vcp_sunil_gurjar": _vcp_sunil_gurjar(d, market_cap_cr, definitions["custom_13_vcp_sunil_gurjar"]),
         "custom_14_ema10_sma21_crossover": _ema10_sma21_crossover(d, definitions["custom_14_ema10_sma21_crossover"]),
+        "custom_15_revised_abct_system": _revised_abct_system(d, definitions["custom_15_revised_abct_system"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]
