@@ -71,6 +71,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_15_revised_abct_system", "Revised ABCT System 1", "1D + 1W + 1M", "Weekly and prior-month RSI(14) above 60 with daily volume at least 100,000"),
     ScannerDefinition("custom_16_hourly_squeeze_breakout", "Hourly Squeeze Breakout", "1H", "Bollinger Band(20,2) width is at most two ATR(14) with market cap at least ₹5,000 Cr", ("60m_candles", "market_cap_cr")),
     ScannerDefinition("custom_17_daily_squeeze_breakout", "Daily Squeeze Breakout", "1D + 1H + 15m + 5m + 1W", "Multi-timeframe RSI or opening-gap trigger, including the supplied all-timeframe bearish branch", ("60m_candles", "15m_candles", "5m_candles")),
+    ScannerDefinition("custom_18_sr_trading_school_a", "SR Trading School A", "1D + 1W", "Daily volume above the supplied SMA(close,20) term, with daily/weekly Bollinger and RSI strength"),
 )
 
 
@@ -321,6 +322,48 @@ def _daily_squeeze_breakout(
     return _result(definition, "NO_MATCH", "No supplied bullish OR trigger or all-timeframe bearish branch matched", signal_side="NEUTRAL", **base_evidence)
 
 
+def _sr_trading_school_a(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    """Verbatim SR Trading School A rule, including its SMA(close, 20) term."""
+    weekly = _weekly(d)
+    if len(d) < 20 or len(weekly) < 20:
+        return _need(definition, ("20 completed daily candles and 20 completed weekly candles",))
+
+    daily_close = d["close"].astype(float)
+    weekly_close = weekly["close"].astype(float)
+    daily_bands = bollinger_bands(daily_close, 20, 2.0)
+    weekly_bands = bollinger_bands(weekly_close, 20, 2.0)
+    daily_rsi = rsi(daily_close, 14).iloc[-1]
+    weekly_rsi = rsi(weekly_close, 14).iloc[-1]
+    daily_sma_close20 = daily_close.rolling(20).mean().iloc[-1]
+    daily_upper = daily_bands["bb_upper"].iloc[-1]
+    weekly_upper = weekly_bands["bb_upper"].iloc[-1]
+    required_values = (daily_rsi, weekly_rsi, daily_sma_close20, daily_upper, weekly_upper)
+    if any(pd.isna(value) for value in required_values):
+        return _need(definition, ("completed daily and weekly Bollinger/RSI history",))
+
+    today_close = float(daily_close.iloc[-1])
+    today_volume = float(d["volume"].iloc[-1])
+    passed = bool(
+        today_volume > daily_sma_close20
+        and today_close > daily_upper
+        and today_close > weekly_upper
+        and daily_rsi > 60
+        and weekly_rsi > 60
+    )
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "SR Trading School A conditions pass" if passed else "Volume/SMA(close), Bollinger, or daily/weekly RSI condition not met",
+        close=round(today_close, 2),
+        volume=round(today_volume, 2),
+        sma_close20=round(float(daily_sma_close20), 2),
+        daily_upper_bollinger20=round(float(daily_upper), 2),
+        weekly_upper_bollinger20=round(float(weekly_upper), 2),
+        daily_rsi14=round(float(daily_rsi), 2),
+        weekly_rsi14=round(float(weekly_rsi), 2),
+    )
+
+
 def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
     """Verbatim 09-10-2026 VCP Tight / RVB-band compression rule.
 
@@ -547,6 +590,7 @@ def evaluate_external_scanners(
         "custom_15_revised_abct_system": _revised_abct_system(d, definitions["custom_15_revised_abct_system"]),
         "custom_16_hourly_squeeze_breakout": _hourly_squeeze_breakout(hourly, market_cap_cr, definitions["custom_16_hourly_squeeze_breakout"]),
         "custom_17_daily_squeeze_breakout": _daily_squeeze_breakout(d, hourly, minute_15, minute_5, definitions["custom_17_daily_squeeze_breakout"]),
+        "custom_18_sr_trading_school_a": _sr_trading_school_a(d, definitions["custom_18_sr_trading_school_a"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]

@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 16
+    assert len(SCANNER_DEFINITIONS) == 17
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -142,6 +142,20 @@ def test_daily_squeeze_preserves_the_supplied_all_timeframe_bearish_branch() -> 
 
     assert result.status == "MATCH"
     assert result.evidence["signal_side"] == "BEARISH"
+
+
+def test_sr_trading_school_a_preserves_the_supplied_sma_close_volume_term() -> None:
+    daily = _daily(rows=280)
+    daily.loc[daily.index[-1], ["open", "high", "low", "close"]] = [229.0, 232.0, 228.0, 230.0]
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily)
+    }["custom_18_sr_trading_school_a"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["volume"] > result.evidence["sma_close20"]
+    assert result.evidence["close"] > result.evidence["daily_upper_bollinger20"]
+    assert result.evidence["close"] > result.evidence["weekly_upper_bollinger20"]
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:
