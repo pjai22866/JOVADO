@@ -178,6 +178,14 @@ export function ScannerWorkspaceSection() {
   const formulaAvailableCount = formulaCoverage.filter((coverage) => coverage === "READY" || coverage === "PARTIAL").length;
   const formulaPartialCount = formulaCoverage.filter((coverage) => coverage === "PARTIAL").length;
   const formulaBlockedCount = formulaCoverage.filter((coverage) => coverage === "MISSING_SOURCE_DATA").length;
+  const formulaUnknownCount = formulaCoverage.filter((coverage) => coverage === "UNKNOWN").length;
+  const formulaCoverageDetail = formulaUnknownCount
+    ? `${formulaUnknownCount} not evaluated yet`
+    : formulaBlockedCount
+      ? `${formulaPartialCount} partial · ${formulaBlockedCount} need source data`
+      : formulaPartialCount
+        ? `${formulaPartialCount} have newer-listing gaps`
+        : "all formula data available";
   const visibleWatchlist = useMemo(() => {
     const items = watchlistFilter === "all"
       ? watchlist
@@ -317,7 +325,7 @@ export function ScannerWorkspaceSection() {
           <div className="grid grid-cols-3 gap-2 sm:min-w-[420px]">
             <SmallStat label="Active scanners" value={String(calculatedCount)} detail={`${nativeCount} engines · ${formulaCount} distinct formulas`} />
             <SmallStat label="JOVADO engines" value={String(nativeCount)} detail="run inside JOVADO" />
-            <SmallStat label="Formula coverage" value={`${formulaAvailableCount}/${formulaCount}`} detail={formulaBlockedCount ? `${formulaPartialCount} partial · ${formulaBlockedCount} need source data` : formulaPartialCount ? `${formulaPartialCount} have newer-listing gaps` : "all formula data available"} />
+            <SmallStat label="Formula coverage" value={`${formulaAvailableCount}/${formulaCount}`} detail={formulaCoverageDetail} />
           </div>
         </div>
       </GlassCard>
