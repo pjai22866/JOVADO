@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const WORKSPACE_API = "http://localhost:8021/api/scan-workspace";
+// The optimized Next server becomes responsive before the local Python API
+// has necessarily opened its routes and database connection.  A short,
+// bounded wait prevents that ordinary startup race from becoming a visible
+// red error in Scanner Workspace.
+const BACKEND_START_RETRIES = 12;
+const BACKEND_RETRY_DELAY_MS = 650;
 
 async function forward(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
@@ -8,7 +14,7 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
   // Keep binary workbook uploads intact. JSON requests use the same byte path,
   // so existing Scanner Workspace calls remain unchanged.
   const body = request.method === "GET" || request.method === "DELETE" ? undefined : await request.arrayBuffer();
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < BACKEND_START_RETRIES; attempt += 1) {
     try {
       const response = await fetch(target, {
         method: request.method,
@@ -23,8 +29,8 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
       // A just-started backend can briefly answer 5xx before its routes and
       // database are ready. Treat that the same as a connection race instead
       // of immediately showing a red failure panel to the user.
-      if (response.status >= 500 && attempt < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 450));
+      if (response.status >= 500 && attempt < BACKEND_START_RETRIES - 1) {
+        await new Promise((resolve) => setTimeout(resolve, BACKEND_RETRY_DELAY_MS));
         continue;
       }
       const responseBody = await response.text();
@@ -33,7 +39,7 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
         headers: { "Content-Type": response.headers.get("content-type") ?? "application/json" },
       });
     } catch {
-      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 450));
+      if (attempt < BACKEND_START_RETRIES - 1) await new Promise((resolve) => setTimeout(resolve, BACKEND_RETRY_DELAY_MS));
     }
   }
   return NextResponse.json({ detail: "Scanner Workspace is unavailable. Check that JOVADO has finished starting, then use Try again." }, { status: 503 });

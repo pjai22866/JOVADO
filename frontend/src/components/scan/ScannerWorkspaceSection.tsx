@@ -115,15 +115,20 @@ export function ScannerWorkspaceSection() {
       const catalogData = await getScannerWorkspaceCatalog();
       setCatalog(catalogData.scanners);
       setSelectedId((current) => current ?? catalogData.scanners[0]?.scanner_id ?? null);
-      const [radarData, strategyData, historyData, watchData, filterData] = await Promise.all([
+      const [radarResult, strategyResult, historyResult, watchResult, filterResult] = await Promise.allSettled([
         getCombinedRadar(), getStrategyLists(), getStrategyHistory(), getManualWatchlist(), getPersonalFilterOptions(),
       ]);
-      setRadar(radarData.symbols);
-      setStrategies(strategyData.strategies);
-      setHistory(historyData.events);
-      setWatchlist(watchData.items);
-      setAvailableFlags(watchData.available_flags);
-      setFilterOptions(filterData.options);
+      // Scanner output must remain usable even if an optional workspace tab
+      // (radar, history, watchlist or personal filters) is temporarily busy.
+      // Previously one auxiliary failure made this entire page look offline.
+      if (radarResult.status === "fulfilled") setRadar(radarResult.value.symbols);
+      if (strategyResult.status === "fulfilled") setStrategies(strategyResult.value.strategies);
+      if (historyResult.status === "fulfilled") setHistory(historyResult.value.events);
+      if (watchResult.status === "fulfilled") {
+        setWatchlist(watchResult.value.items);
+        setAvailableFlags(watchResult.value.available_flags);
+      }
+      if (filterResult.status === "fulfilled") setFilterOptions(filterResult.value.options);
       setError(null);
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "Scanner Workspace could not load.");
@@ -140,9 +145,14 @@ export function ScannerWorkspaceSection() {
   useEffect(() => {
     if (!selectedId) return;
     let active = true;
-    void Promise.all([getScannerWorkspaceResults(selectedId), getScannerValidation(selectedId)])
-      .then(([data, validationData]) => { if (active) { setSelectedResult(data); setValidation(validationData); } })
+    void getScannerWorkspaceResults(selectedId)
+      .then((data) => { if (active) { setSelectedResult(data); setError(null); } })
       .catch((cause) => { if (active) setError(cause instanceof ApiError ? cause.message : "Scanner output could not load."); });
+    // Validation compares a calculated run with an optional saved reference
+    // list. It must never block the calculated scanner output itself.
+    void getScannerValidation(selectedId)
+      .then((validationData) => { if (active) setValidation(validationData); })
+      .catch(() => { if (active) setValidation(null); });
     return () => { active = false; };
   }, [selectedId]);
 
