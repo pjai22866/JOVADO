@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 18
+    assert len(SCANNER_DEFINITIONS) == 19
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -178,6 +178,28 @@ def test_sr_trading_school_b_requires_strengthening_rsi9_on_all_three_timeframes
     assert result.evidence["daily_rsi9"] > 50
     assert result.evidence["weekly_rsi9"] > 50
     assert result.evidence["monthly_rsi9"] > 50
+
+
+def test_conversion_requires_a_compressed_weekly_ema_stack_and_breakout() -> None:
+    rows = 1_150
+    closes = np.linspace(50.0, 120.0, rows)
+    daily = pd.DataFrame({
+        "date": pd.bdate_range("2021-01-01", periods=rows, tz="UTC"),
+        "open": closes - 0.5,
+        "high": closes + 1,
+        "low": closes - 1,
+        "close": closes,
+        "volume": np.full(rows, 250_000.0),
+    })
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily)
+    }["custom_20_conversion"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["ema_compression_ratio"] <= 1.3
+    assert result.evidence["weekly_close"] > result.evidence["ema20"]
+    assert result.evidence["close_two_quarters_ago"] > 20
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:

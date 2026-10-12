@@ -73,6 +73,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_17_daily_squeeze_breakout", "Daily Squeeze Breakout", "1D + 1H + 15m + 5m + 1W", "Multi-timeframe RSI or opening-gap trigger, including the supplied all-timeframe bearish branch", ("60m_candles", "15m_candles", "5m_candles")),
     ScannerDefinition("custom_18_sr_trading_school_a", "SR Trading School A", "1D + 1W", "Daily volume above the supplied SMA(close,20) term, with daily/weekly Bollinger and RSI strength"),
     ScannerDefinition("custom_19_sr_trading_school_b", "SR Trading School B", "1D + 1W + 1M", "RSI(9) strengthening above its 21-period WMA across daily, weekly, and monthly candles"),
+    ScannerDefinition("custom_20_conversion", "Conversion", "1W + 1Q", "Weekly EMA 20/50/100/150/200 compression, breakout above the stack, and two-quarter price floor"),
 )
 
 
@@ -126,6 +127,15 @@ def _monthly(daily: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("monthly rules require a date column")
     indexed = daily.set_index("date")
     return indexed.resample("ME").agg(
+        open=("open", "first"), high=("high", "max"), low=("low", "min"), close=("close", "last"), volume=("volume", "sum")
+    ).dropna(subset=["close"]).reset_index()
+
+
+def _quarterly(daily: pd.DataFrame) -> pd.DataFrame:
+    if "date" not in daily.columns:
+        raise ValueError("quarterly rules require a date column")
+    indexed = daily.set_index("date")
+    return indexed.resample("QE-DEC").agg(
         open=("open", "first"), high=("high", "max"), low=("low", "min"), close=("close", "last"), volume=("volume", "sum")
     ).dropna(subset=["close"]).reset_index()
 
@@ -414,6 +424,43 @@ def _sr_trading_school_b(d: pd.DataFrame, definition: ScannerDefinition) -> Scan
     )
 
 
+def _conversion(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    """Verbatim Conversion rule using the weekly EMA stack and quarterly close."""
+    weekly = _weekly(d)
+    quarterly = _quarterly(d)
+    if len(weekly) < 200 or len(quarterly) < 3:
+        return _need(definition, ("200 completed weekly candles and three quarterly candles",))
+
+    close = weekly["close"].astype(float)
+    ema_periods = (20, 50, 100, 150, 200)
+    ema_values = {period: float(_ema(close, period).iloc[-1]) for period in ema_periods}
+    highest = max(ema_values.values())
+    lowest = min(ema_values.values())
+    compression_ratio = abs(highest / lowest) if lowest else np.nan
+    weekly_close = float(close.iloc[-1])
+    close_two_quarters_ago = float(quarterly["close"].iloc[-3])
+    if pd.isna(compression_ratio):
+        return _need(definition, ("completed weekly EMA history",))
+    passed = bool(
+        compression_ratio <= 1.3
+        and weekly_close > highest
+        and close_two_quarters_ago > 20
+    )
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "Conversion conditions pass" if passed else "Weekly EMA compression, EMA-stack breakout, or two-quarter price-floor condition not met",
+        weekly_close=round(weekly_close, 2),
+        ema20=round(ema_values[20], 2),
+        ema50=round(ema_values[50], 2),
+        ema100=round(ema_values[100], 2),
+        ema150=round(ema_values[150], 2),
+        ema200=round(ema_values[200], 2),
+        ema_compression_ratio=round(float(compression_ratio), 4),
+        close_two_quarters_ago=round(close_two_quarters_ago, 2),
+    )
+
+
 def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
     """Verbatim 09-10-2026 VCP Tight / RVB-band compression rule.
 
@@ -642,6 +689,7 @@ def evaluate_external_scanners(
         "custom_17_daily_squeeze_breakout": _daily_squeeze_breakout(d, hourly, minute_15, minute_5, definitions["custom_17_daily_squeeze_breakout"]),
         "custom_18_sr_trading_school_a": _sr_trading_school_a(d, definitions["custom_18_sr_trading_school_a"]),
         "custom_19_sr_trading_school_b": _sr_trading_school_b(d, definitions["custom_19_sr_trading_school_b"]),
+        "custom_20_conversion": _conversion(d, definitions["custom_20_conversion"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]
