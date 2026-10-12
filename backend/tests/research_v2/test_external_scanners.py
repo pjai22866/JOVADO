@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 19
+    assert len(SCANNER_DEFINITIONS) == 20
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -200,6 +200,23 @@ def test_conversion_requires_a_compressed_weekly_ema_stack_and_breakout() -> Non
     assert result.evidence["ema_compression_ratio"] <= 1.3
     assert result.evidence["weekly_close"] > result.evidence["ema20"]
     assert result.evidence["close_two_quarters_ago"] > 20
+
+
+def test_npc_scan_uses_turnover_atr_volume_and_lower_range_close() -> None:
+    daily = _daily(rows=120)
+    daily.loc[:, ["open", "high", "low", "close"]] = [150.0, 152.0, 148.0, 150.0]
+    daily.loc[:, "volume"] = 10_000_000.0
+    daily.loc[daily.index[-1], ["open", "high", "low", "close", "volume"]] = [150.0, 200.0, 100.0, 120.0, 15_000_000.0]
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily)
+    }["custom_21_npc_scan"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["turnover_sma50"] > 700_000_000
+    assert result.evidence["atr1"] > 1.2 * result.evidence["atr20"]
+    assert result.evidence["volume"] > 1.2 * result.evidence["volume_sma20"]
+    assert result.evidence["close"] < result.evidence["lower_60_threshold"]
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:

@@ -74,6 +74,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_18_sr_trading_school_a", "SR Trading School A", "1D + 1W", "Daily volume above the supplied SMA(close,20) term, with daily/weekly Bollinger and RSI strength"),
     ScannerDefinition("custom_19_sr_trading_school_b", "SR Trading School B", "1D + 1W + 1M", "RSI(9) strengthening above its 21-period WMA across daily, weekly, and monthly candles"),
     ScannerDefinition("custom_20_conversion", "Conversion", "1W + 1Q", "Weekly EMA 20/50/100/150/200 compression, breakout above the stack, and two-quarter price floor"),
+    ScannerDefinition("custom_21_npc_scan", "NPC Scan", "1D", "Liquid down day with ATR and volume expansion, closing in the lower 60% of its range"),
 )
 
 
@@ -461,6 +462,52 @@ def _conversion(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult
     )
 
 
+def _npc_scan(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    """Verbatim NPC Scan daily pullback / expansion formula."""
+    if len(d) < 100:
+        return _need(definition, ("100 completed daily candles",))
+    close = d["close"].astype(float)
+    volume = d["volume"].astype(float)
+    turnover = close * volume
+    atr1 = _atr(d, 1).iloc[-1]
+    atr20 = _atr(d, 20).iloc[-1]
+    atr100 = _atr(d, 100).iloc[-1]
+    turnover_sma50 = turnover.rolling(50).mean().iloc[-1]
+    turnover_sma100 = turnover.rolling(100).mean().iloc[-1]
+    volume_sma20 = volume.rolling(20).mean().iloc[-1]
+    volume_sma100 = volume.rolling(100).mean().iloc[-1]
+    today_low = float(d["low"].iloc[-1])
+    today_high = float(d["high"].iloc[-1])
+    lower_60_threshold = today_low + (today_high - today_low) * 0.6
+    values = (atr1, atr20, atr100, turnover_sma50, turnover_sma100, volume_sma20, volume_sma100)
+    if any(pd.isna(value) for value in values):
+        return _need(definition, ("completed turnover, volume, and ATR history",))
+    passed = bool(
+        close.iloc[-1] < close.iloc[-2]
+        and turnover_sma50 > 700_000_000
+        and turnover_sma100 > 700_000_000
+        and (atr1 > 1.2 * atr20 or atr1 > 1.2 * atr100)
+        and (volume.iloc[-1] > 1.2 * volume_sma20 or volume.iloc[-1] > 1.2 * volume_sma100)
+        and close.iloc[-1] < lower_60_threshold
+    )
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "NPC Scan conditions pass" if passed else "Down-day, turnover, ATR, volume, or lower-range-close condition not met",
+        close=round(float(close.iloc[-1]), 2),
+        prior_close=round(float(close.iloc[-2]), 2),
+        turnover_sma50=round(float(turnover_sma50), 2),
+        turnover_sma100=round(float(turnover_sma100), 2),
+        atr1=round(float(atr1), 2),
+        atr20=round(float(atr20), 2),
+        atr100=round(float(atr100), 2),
+        volume=round(float(volume.iloc[-1]), 2),
+        volume_sma20=round(float(volume_sma20), 2),
+        volume_sma100=round(float(volume_sma100), 2),
+        lower_60_threshold=round(lower_60_threshold, 2),
+    )
+
+
 def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
     """Verbatim 09-10-2026 VCP Tight / RVB-band compression rule.
 
@@ -690,6 +737,7 @@ def evaluate_external_scanners(
         "custom_18_sr_trading_school_a": _sr_trading_school_a(d, definitions["custom_18_sr_trading_school_a"]),
         "custom_19_sr_trading_school_b": _sr_trading_school_b(d, definitions["custom_19_sr_trading_school_b"]),
         "custom_20_conversion": _conversion(d, definitions["custom_20_conversion"]),
+        "custom_21_npc_scan": _npc_scan(d, definitions["custom_21_npc_scan"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]
