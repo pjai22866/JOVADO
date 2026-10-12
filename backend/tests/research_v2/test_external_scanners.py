@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 12
+    assert len(SCANNER_DEFINITIONS) == 13
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -49,6 +49,20 @@ def test_catalog_exposes_provider_requirements_for_formula_runs() -> None:
 def test_hourly_coil_explains_its_intraday_data_requirement() -> None:
     entry = next(item for item in SCANNER_CATALOG if item.scanner_id == "custom_02_hourly_ema_coil")
     assert entry.requires == ("60m_candles",)
+
+
+def test_ema10_sma21_crossover_requires_a_fresh_bullish_cross() -> None:
+    daily = _daily(rows=30)
+    daily.loc[:, ["open", "high", "low", "close"]] = 100.0
+    daily.loc[daily.index[-2], "close"] = 90.0
+    daily.loc[daily.index[-1], "close"] = 200.0
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily)
+    }["custom_14_ema10_sma21_crossover"]
+    assert result.status == "MATCH"
+    assert result.evidence["ema10"] > result.evidence["sma21"]
+    assert result.evidence["prior_ema10"] <= result.evidence["prior_sma21"]
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:

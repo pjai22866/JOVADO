@@ -65,6 +65,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_11_250d_trend_template", "250-Day Trend Template", "1D", "EMA stack near 250-day high", ("market_cap_cr", "chartink_reference_33489")),
     ScannerDefinition("custom_12_vcp_tight", "VCP Tight", "1D", "Four-session RVB-band squeeze with EMA 9/21/51 contained inside the band", ("market_cap_cr",)),
     ScannerDefinition("custom_13_vcp_sunil_gurjar", "VCP Scanner by Sunil Gurjar", "1D + 1W", "52-week range and daily SMA 50/200 trend template", ("market_cap_cr",)),
+    ScannerDefinition("custom_14_ema10_sma21_crossover", "10 EMA / 21 SMA Crossover", "1D", "EMA 10 crosses above SMA 21 on the completed daily candle"),
 )
 
 
@@ -139,6 +140,25 @@ def _hourly_ema_coil(hourly: pd.DataFrame | None, daily_close: float, definition
     spread = max(abs(e20 - e50), abs(e50 - e100), abs(e20 - e100))
     passed = bool(spread <= tolerance)
     return _result(definition, "MATCH" if passed else "NO_MATCH", "EMA 20/50/100 are within 0.5% of daily close" if passed else "EMA compression exceeds 0.5%", ema20=round(e20, 2), ema50=round(e50, 2), ema100=round(e100, 2), max_spread=round(spread, 2), tolerance=round(tolerance, 2))
+
+
+def _ema10_sma21_crossover(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    """Exact supplied condition: EMA(10) crosses above SMA(21)."""
+    if len(d) < 22:
+        return _need(definition, ("22 completed daily candles",))
+    close = d["close"].astype(float)
+    ema10 = _ema(close, 10)
+    sma21 = close.rolling(21).mean()
+    passed = bool(ema10.iloc[-1] > sma21.iloc[-1] and ema10.iloc[-2] <= sma21.iloc[-2])
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "EMA 10 crossed above SMA 21" if passed else "No fresh EMA 10 / SMA 21 bullish crossover",
+        ema10=round(float(ema10.iloc[-1]), 2),
+        sma21=round(float(sma21.iloc[-1]), 2),
+        prior_ema10=round(float(ema10.iloc[-2]), 2),
+        prior_sma21=round(float(sma21.iloc[-2]), 2),
+    )
 
 
 def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
@@ -363,6 +383,7 @@ def evaluate_external_scanners(
         "custom_11_250d_trend_template": _trend_template_250d(d, market_cap_cr, reference_33489_ok, definitions["custom_11_250d_trend_template"]),
         "custom_12_vcp_tight": _vcp_tight(d, market_cap_cr, definitions["custom_12_vcp_tight"]),
         "custom_13_vcp_sunil_gurjar": _vcp_sunil_gurjar(d, market_cap_cr, definitions["custom_13_vcp_sunil_gurjar"]),
+        "custom_14_ema10_sma21_crossover": _ema10_sma21_crossover(d, definitions["custom_14_ema10_sma21_crossover"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]
