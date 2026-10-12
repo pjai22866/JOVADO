@@ -51,6 +51,20 @@ def test_hourly_coil_explains_its_intraday_data_requirement() -> None:
     assert entry.requires == ("60m_candles",)
 
 
+def test_catalog_carries_formula_specific_history_requirements() -> None:
+    conversion = next(item for item in SCANNER_CATALOG if item.scanner_id == "custom_20_conversion")
+    school_b = next(item for item in SCANNER_CATALOG if item.scanner_id == "custom_19_sr_trading_school_b")
+
+    assert conversion.history_days >= 1_750
+    assert school_b.history_days >= 1_100
+
+
+def test_formula_evaluation_can_limit_work_to_the_requested_scanner() -> None:
+    results = evaluate_external_scanners(_daily(rows=30), scanner_ids=("custom_14_ema10_sma21_crossover",))
+
+    assert [result.scanner_id for result in results] == ["custom_14_ema10_sma21_crossover"]
+
+
 def test_ema10_sma21_crossover_requires_a_fresh_bullish_cross() -> None:
     daily = _daily(rows=30)
     daily.loc[:, ["open", "high", "low", "close"]] = 100.0

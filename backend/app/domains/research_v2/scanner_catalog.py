@@ -23,6 +23,7 @@ class ScannerCatalogItem:
     purpose: str
     duplicate_of: str | None = None
     requires: tuple[str, ...] = ()
+    history_days: int = 365
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -115,6 +116,7 @@ CUSTOM_SCANNERS: tuple[ScannerCatalogItem, ...] = tuple(
         purpose=item.purpose,
         duplicate_of=item.duplicate_of,
         requires=item.requires,
+        history_days=item.history_days,
     )
     # Rule 06 is an explicitly recorded source duplicate of Rule 05.  It is
     # retained in the formula library for auditability, but never exposed as a

@@ -391,6 +391,16 @@ def scanner_catalog(db: Session = Depends(get_db)):
                             if isinstance(latest[item.scanner_id].metadata_json, dict)
                             else 0
                         ),
+                        "coverage": (
+                            str(latest[item.scanner_id].metadata_json.get("coverage", "UNKNOWN"))
+                            if isinstance(latest[item.scanner_id].metadata_json, dict)
+                            else "UNKNOWN"
+                        ),
+                        "missing_requirements": (
+                            list(latest[item.scanner_id].metadata_json.get("missing_requirements") or [])
+                            if isinstance(latest[item.scanner_id].metadata_json, dict)
+                            else []
+                        ),
                         "imported_at": latest[item.scanner_id].imported_at,
                     }
                     if item.scanner_id in latest

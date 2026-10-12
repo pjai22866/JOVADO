@@ -105,4 +105,8 @@ def health():
         "status": "ok" if db_ok else "degraded",
         "db_ok": db_ok,
         "db_error": db_error,
+        # The launcher compares this non-secret source fingerprint before it
+        # treats an existing listener as current.  A healthy old process is
+        # not a successful update.
+        "runtime_stamp": os.getenv("JOVADO_RUNTIME_STAMP"),
     }

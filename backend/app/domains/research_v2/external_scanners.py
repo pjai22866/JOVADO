@@ -52,12 +52,16 @@ class ScannerDefinition:
     purpose: str
     requires: tuple[str, ...] = ()
     duplicate_of: str | None = None
+    # Calendar history loaded when this formula is evaluated.  This prevents
+    # a short shared lookback from silently turning valid monthly/quarterly
+    # rules into DATA_REQUIRED, while keeping normal daily scans lightweight.
+    history_days: int = 365
 
 
 SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_01_daily_momentum_burst", "Daily Momentum Burst", "1D", "Fresh 5% move after two calm sessions"),
     ScannerDefinition("custom_02_hourly_ema_coil", "Hourly EMA Coil", "1H", "EMA 20/50/100 compression", ("60m_candles",)),
-    ScannerDefinition("custom_04_weekly_trend_template", "Weekly Trend Template", "1W", "Weekly trend-template / contraction context"),
+    ScannerDefinition("custom_04_weekly_trend_template", "Weekly Trend Template", "1W", "Weekly trend-template / contraction context", history_days=420),
     ScannerDefinition("custom_05_21d_volume_breakout", "21-Day Volume Breakout", "1D", "Fresh 21-day close breakout with volume"),
     ScannerDefinition("custom_06_21d_volume_breakout_alias", "21-Day Volume Breakout (duplicate source rule)", "1D", "Same formula as rule 05; retained for source provenance", duplicate_of="custom_05_21d_volume_breakout"),
     ScannerDefinition("custom_07_session_momentum", "Session Momentum", "15m + 5m", "Late-session move measured from the opening candle", ("market_cap_cr", "15m_session", "5m_session")),
@@ -66,14 +70,14 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_10_three_week_tight", "Three-Week Tight", "1W", "Tight three-week close range with liquidity filters", ("market_cap_cr",)),
     ScannerDefinition("custom_11_250d_trend_template", "250-Day Trend Template", "1D", "EMA stack near 250-day high", ("market_cap_cr", "chartink_reference_33489")),
     ScannerDefinition("custom_12_vcp_tight", "VCP Tight", "1D", "Four-session RVB-band squeeze with EMA 9/21/51 contained inside the band", ("market_cap_cr",)),
-    ScannerDefinition("custom_13_vcp_sunil_gurjar", "VCP Scanner by Sunil Gurjar", "1D + 1W", "52-week range and daily SMA 50/200 trend template", ("market_cap_cr",)),
+    ScannerDefinition("custom_13_vcp_sunil_gurjar", "VCP Scanner by Sunil Gurjar", "1D + 1W", "52-week range and daily SMA 50/200 trend template", ("market_cap_cr",), history_days=420),
     ScannerDefinition("custom_14_ema10_sma21_crossover", "10 EMA / 21 SMA Crossover", "1D", "EMA 10 crosses above SMA 21 on the completed daily candle"),
-    ScannerDefinition("custom_15_revised_abct_system", "Revised ABCT System 1", "1D + 1W + 1M", "Weekly and prior-month RSI(14) above 60 with daily volume at least 100,000"),
+    ScannerDefinition("custom_15_revised_abct_system", "Revised ABCT System 1", "1D + 1W + 1M", "Weekly and prior-month RSI(14) above 60 with daily volume at least 100,000", history_days=760),
     ScannerDefinition("custom_16_hourly_squeeze_breakout", "Hourly Squeeze Breakout", "1H", "Bollinger Band(20,2) width is at most two ATR(14) with market cap at least ₹5,000 Cr", ("60m_candles", "market_cap_cr")),
     ScannerDefinition("custom_17_daily_squeeze_breakout", "Daily Squeeze Breakout", "1D + 1H + 15m + 5m + 1W", "Multi-timeframe RSI or opening-gap trigger, including the supplied all-timeframe bearish branch", ("60m_candles", "15m_candles", "5m_candles")),
     ScannerDefinition("custom_18_sr_trading_school_a", "SR Trading School A", "1D + 1W", "Daily volume above the supplied SMA(close,20) term, with daily/weekly Bollinger and RSI strength"),
-    ScannerDefinition("custom_19_sr_trading_school_b", "SR Trading School B", "1D + 1W + 1M", "RSI(9) strengthening above its 21-period WMA across daily, weekly, and monthly candles"),
-    ScannerDefinition("custom_20_conversion", "Conversion", "1W + 1Q", "Weekly EMA 20/50/100/150/200 compression, breakout above the stack, and two-quarter price floor"),
+    ScannerDefinition("custom_19_sr_trading_school_b", "SR Trading School B", "1D + 1W + 1M", "RSI(9) strengthening above its 21-period WMA across daily, weekly, and monthly candles", history_days=1_100),
+    ScannerDefinition("custom_20_conversion", "Conversion", "1W + 1Q", "Weekly EMA 20/50/100/150/200 compression, breakout above the stack, and two-quarter price floor", history_days=1_750),
     ScannerDefinition("custom_21_npc_scan", "NPC Scan", "1D", "Liquid down day with ATR and volume expansion, closing in the lower 60% of its range"),
     ScannerDefinition("custom_22_chatgpt_hourly_bo", "ChatGPT Hourly BO", "1H", "Hourly SMA 20/50 strength with RSI(14) between 50 and 65 and the supplied high condition", ("60m_candles",)),
 )
@@ -746,6 +750,7 @@ def evaluate_external_scanners(
     buyer_initiated_trades: int | None = None,
     seller_initiated_trades: int | None = None,
     reference_33489_ok: bool | None = None,
+    scanner_ids: Iterable[str] | None = None,
 ) -> tuple[ScannerResult, ...]:
     """Evaluate all supplied formulas without modifying a scan source.
 
@@ -781,4 +786,10 @@ def evaluate_external_scanners(
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]
     by_id[alias.scanner_id] = ScannerResult(alias.scanner_id, alias.label, rule_05.status, alias.timeframe, f"Alias of rule 05. {rule_05.reason}", rule_05.evidence, duplicate_of=alias.duplicate_of)
-    return tuple(by_id[item.scanner_id] for item in SCANNER_DEFINITIONS)
+    if scanner_ids is None:
+        return tuple(by_id[item.scanner_id] for item in SCANNER_DEFINITIONS)
+    wanted = set(scanner_ids)
+    unknown = wanted - set(definitions)
+    if unknown:
+        raise ValueError(f"Unknown formula scanner id: {', '.join(sorted(unknown))}")
+    return tuple(by_id[item.scanner_id] for item in SCANNER_DEFINITIONS if item.scanner_id in wanted)

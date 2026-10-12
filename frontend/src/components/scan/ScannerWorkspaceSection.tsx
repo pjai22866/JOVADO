@@ -174,8 +174,10 @@ export function ScannerWorkspaceSection() {
   const nativeCount = catalog.filter((item) => item.source_type === "native_engine").length;
   const formulaCount = catalog.filter((item) => item.source_type === "user_formula").length;
   const calculatedCount = nativeCount + formulaCount;
-  const dataPendingCount = catalog.filter((item) => item.source_type === "user_formula" && (item.latest_run?.data_required_count ?? 0) > 0).length;
-  const runnableCount = calculatedCount - dataPendingCount;
+  const formulaCoverage = catalog.filter((item) => item.source_type === "user_formula").map((item) => item.latest_run?.coverage ?? "UNKNOWN");
+  const formulaAvailableCount = formulaCoverage.filter((coverage) => coverage === "READY" || coverage === "PARTIAL").length;
+  const formulaPartialCount = formulaCoverage.filter((coverage) => coverage === "PARTIAL").length;
+  const formulaBlockedCount = formulaCoverage.filter((coverage) => coverage === "MISSING_SOURCE_DATA").length;
   const visibleWatchlist = useMemo(() => {
     const items = watchlistFilter === "all"
       ? watchlist
@@ -315,7 +317,7 @@ export function ScannerWorkspaceSection() {
           <div className="grid grid-cols-3 gap-2 sm:min-w-[420px]">
             <SmallStat label="Active scanners" value={String(calculatedCount)} detail={`${nativeCount} engines · ${formulaCount} distinct formulas`} />
             <SmallStat label="JOVADO engines" value={String(nativeCount)} detail="run inside JOVADO" />
-            <SmallStat label="Needs source data" value={String(dataPendingCount)} detail={dataPendingCount ? `${runnableCount} ready to run now` : "all scanners ready"} />
+            <SmallStat label="Formula coverage" value={`${formulaAvailableCount}/${formulaCount}`} detail={formulaBlockedCount ? `${formulaPartialCount} partial · ${formulaBlockedCount} need source data` : formulaPartialCount ? `${formulaPartialCount} have newer-listing gaps` : "all formula data available"} />
           </div>
         </div>
       </GlassCard>
@@ -337,9 +339,15 @@ export function ScannerWorkspaceSection() {
             <div className="max-h-[620px] space-y-1 overflow-y-auto pr-1">
               {filteredCatalog.map((item) => {
                 const active = item.scanner_id === selectedId;
+                const coverage = item.latest_run?.coverage;
+                const runSummary = !item.latest_run
+                  ? item.source_type === "native_engine" ? "Awaiting local run" : item.source_type === "chartink_snapshot" ? "Awaiting source snapshot" : "Awaiting formula run"
+                  : coverage === "MISSING_SOURCE_DATA" ? `Needs data · ${formatDisplayDate(item.latest_run.as_of_date)}`
+                  : coverage === "PARTIAL" ? `${item.latest_run.source_count} matches · partial data`
+                  : `${item.latest_run.source_count} matches · ${formatDisplayDate(item.latest_run.as_of_date)}`;
                 return <button key={item.scanner_id} type="button" onClick={() => chooseScanner(item.scanner_id)} className="w-full rounded-lg border px-3 py-2 text-left" style={{ borderColor: active ? "var(--accent-up)" : "transparent", backgroundColor: active ? "var(--accent-dim)" : "transparent" }}>
                   <div className="flex items-center justify-between gap-2"><span className="truncate text-sm font-semibold" style={{ color: "var(--text-primary)" }}>{item.label}</span><span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={{ color: item.source_type === "native_engine" ? "var(--accent-up)" : item.source_type === "chartink_snapshot" ? "#60a5fa" : "#c4b5fd", backgroundColor: "color-mix(in srgb, var(--surface) 80%, transparent)" }}>{item.timeframe}</span></div>
-                  <p className="mt-0.5 text-[11px]" style={{ color: item.latest_run ? "var(--accent-up)" : "var(--text-secondary)" }}>{item.latest_run ? `${item.latest_run.source_count} matches · ${formatDisplayDate(item.latest_run.as_of_date)}` : item.source_type === "native_engine" ? "Awaiting local run" : item.source_type === "chartink_snapshot" ? "Awaiting source snapshot" : "Awaiting formula run"}</p>
+                  <p className="mt-0.5 text-[11px]" style={{ color: coverage === "MISSING_SOURCE_DATA" ? "#fbbf24" : item.latest_run ? "var(--accent-up)" : "var(--text-secondary)" }}>{runSummary}</p>
                 </button>;
               })}
             </div>

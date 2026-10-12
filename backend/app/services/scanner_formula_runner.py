@@ -48,6 +48,34 @@ def _resample_intraday(rows: list[IntradayCandle], frequency: str) -> pd.DataFra
     return grouped.reset_index()
 
 
+def _daily_groups(db, *, earliest: date, target_date: date, excluded_symbols: set[str]):
+    """Yield one complete daily frame source at a time.
+
+    Long-history formulas must be accurate, but loading several years for the
+    whole market into memory made an all-scanner run unnecessarily heavy.  A
+    streaming, symbol-ordered query keeps memory bounded to one stock.
+    """
+    statement = (
+        select(Price)
+        .where(Price.date.between(earliest, target_date))
+        .order_by(Price.symbol, Price.date)
+        .execution_options(stream_results=True)
+    )
+    current_symbol: str | None = None
+    current_rows: list[Price] = []
+    for row in db.scalars(statement).yield_per(5_000):
+        if row.symbol in excluded_symbols or any(value is None for value in (row.open, row.high, row.low, row.close)):
+            continue
+        if current_symbol is not None and row.symbol != current_symbol:
+            if current_rows:
+                yield current_symbol, current_rows
+            current_rows = []
+        current_symbol = row.symbol
+        current_rows.append(row)
+    if current_symbol is not None and current_rows:
+        yield current_symbol, current_rows
+
+
 def run_user_formula_scanners(
     as_of_date: date | None = None,
     *,
@@ -74,15 +102,7 @@ def run_user_formula_scanners(
         if target_date is None:
             return {"status": "NO_PRICE_DATA", "runs": []}
 
-        earliest = target_date - timedelta(days=460)
-        price_rows = db.scalars(
-            select(Price).where(Price.date.between(earliest, target_date)).order_by(Price.symbol, Price.date)
-        ).all()
-        daily_by_symbol: dict[str, list[Price]] = defaultdict(list)
         excluded_symbols = get_etf_excluded_symbols()
-        for row in price_rows:
-            if row.symbol not in excluded_symbols and row.close is not None and row.high is not None and row.low is not None and row.open is not None:
-                daily_by_symbol[row.symbol].append(row)
 
         hourly_rows = db.scalars(
             select(IntradayCandle).where(
@@ -119,15 +139,35 @@ def run_user_formula_scanners(
 
         results_by_scanner: dict[str, list[tuple[str, object]]] = defaultdict(list)
         status_counts: dict[str, Counter[str]] = defaultdict(Counter)
-        for symbol, rows in daily_by_symbol.items():
-            daily = _frame(rows, "date")
-            hourly = _frame(hourly_by_symbol[symbol], "ts") if hourly_by_symbol.get(symbol) else None
-            minute_15 = _resample_intraday(minute_by_symbol[symbol], "15min") if minute_by_symbol.get(symbol) else None
-            minute_5 = _resample_intraday(minute_by_symbol[symbol], "5min") if minute_by_symbol.get(symbol) else None
-            for result in evaluate_external_scanners(daily, hourly=hourly, minute_15=minute_15, minute_5=minute_5):
-                status_counts[result.scanner_id][result.status] += 1
-                if result.status == "MATCH":
-                    results_by_scanner[result.scanner_id].append((symbol, result))
+        evaluated_symbols: dict[str, int] = defaultdict(int)
+        missing_requirements: dict[str, set[str]] = defaultdict(set)
+        scanners_by_history: dict[int, tuple[object, ...]] = {}
+        for item in selected_scanners:
+            scanners_by_history[item.history_days] = (*scanners_by_history.get(item.history_days, ()), item)
+
+        for history_days, scanners in scanners_by_history.items():
+            earliest = target_date - timedelta(days=history_days)
+            scanner_ids_for_history = tuple(item.scanner_id for item in scanners)
+            for symbol, rows in _daily_groups(db, earliest=earliest, target_date=target_date, excluded_symbols=excluded_symbols):
+                daily = _frame(rows, "date")
+                hourly = _frame(hourly_by_symbol[symbol], "ts") if hourly_by_symbol.get(symbol) else None
+                minute_15 = _resample_intraday(minute_by_symbol[symbol], "15min") if minute_by_symbol.get(symbol) else None
+                minute_5 = _resample_intraday(minute_by_symbol[symbol], "5min") if minute_by_symbol.get(symbol) else None
+                for result in evaluate_external_scanners(
+                    daily,
+                    hourly=hourly,
+                    minute_15=minute_15,
+                    minute_5=minute_5,
+                    scanner_ids=scanner_ids_for_history,
+                ):
+                    evaluated_symbols[result.scanner_id] += 1
+                    status_counts[result.scanner_id][result.status] += 1
+                    if result.status == "DATA_REQUIRED":
+                        required = result.evidence.get("required")
+                        if isinstance(required, str):
+                            missing_requirements[result.scanner_id].update(part.strip() for part in required.split(",") if part.strip())
+                    if result.status == "MATCH":
+                        results_by_scanner[result.scanner_id].append((symbol, result))
 
         summary_runs: list[dict[str, object]] = []
         for catalog_item in selected_scanners:
@@ -147,13 +187,19 @@ def run_user_formula_scanners(
                 # may otherwise insert the children first in one batch.
                 db.flush()
             matches = results_by_scanner[catalog_item.scanner_id]
-            run.status = "COMPLETE"
+            counts = status_counts[catalog_item.scanner_id]
+            decisive_count = counts["MATCH"] + counts["NO_MATCH"]
+            coverage = "READY" if counts["DATA_REQUIRED"] == 0 else "PARTIAL" if decisive_count else "MISSING_SOURCE_DATA"
+            run.status = "DATA_REQUIRED" if coverage == "MISSING_SOURCE_DATA" else "COMPLETE"
             run.source_count = len(matches)
             run.source_url = None
             run.metadata_json = {
                 "integrity": "user_formula_evaluated_verbatim",
-                "evaluated_symbols": len(daily_by_symbol),
-                "result_counts": dict(status_counts[catalog_item.scanner_id]),
+                "evaluated_symbols": evaluated_symbols[catalog_item.scanner_id],
+                "result_counts": dict(counts),
+                "coverage": coverage,
+                "missing_requirements": sorted(missing_requirements[catalog_item.scanner_id]),
+                "history_days_loaded": catalog_item.history_days,
                 "duplicate_of": catalog_item.duplicate_of,
                 "as_of": str(target_date),
             }
@@ -164,6 +210,6 @@ def run_user_formula_scanners(
                     as_of_date=target_date, symbol=symbol, result_status=result.status,
                     evidence={"reason": result.reason, **result.evidence},
                 ))
-            summary_runs.append({"scanner_id": catalog_item.scanner_id, "matches": len(matches), "result_counts": dict(status_counts[catalog_item.scanner_id])})
+            summary_runs.append({"scanner_id": catalog_item.scanner_id, "matches": len(matches), "result_counts": dict(counts), "coverage": coverage})
         db.commit()
-        return {"status": "COMPLETE", "as_of_date": str(target_date), "evaluated_symbols": len(daily_by_symbol), "runs": summary_runs}
+        return {"status": "COMPLETE", "as_of_date": str(target_date), "runs": summary_runs}

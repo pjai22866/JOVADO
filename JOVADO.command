@@ -228,6 +228,13 @@ backend_source_changed=0
 if [[ "$backend_source_stamp" != "$previous_backend_source_stamp" ]]; then
   backend_source_changed=1
 fi
+# A previous failed restart can leave a healthy but older API on the same
+# port.  The running service must identify itself as this exact source stamp;
+# the local stamp file by itself is not proof of that.
+served_backend_stamp=$(curl -fsS --max-time 2 "http://localhost:$backend_port/health" 2>/dev/null | "$python_bin" -c 'import json, sys; print((json.load(sys.stdin).get("runtime_stamp") or ""))' 2>/dev/null || true)
+if [[ "$served_backend_stamp" != "$backend_source_stamp" ]]; then
+  backend_source_changed=1
+fi
 # The normal daily app must not keep Next.js' file watcher and hot-reload
 # runtime alive.  Rebuild the optimized web app only when its source changes,
 # then leave the smaller production server running for regular use.
@@ -239,6 +246,12 @@ previous_frontend_source_stamp=$(cat "$frontend_source_stamp_file" 2>/dev/null |
 previous_frontend_runtime_mode=$(cat "$frontend_runtime_mode_file" 2>/dev/null || true)
 frontend_source_changed=0
 if [[ "$frontend_source_stamp" != "$previous_frontend_source_stamp" || "$previous_frontend_runtime_mode" != "production" ]]; then
+  frontend_source_changed=1
+fi
+# The Next runtime has its own stamp endpoint for the same reason as the API:
+# a responsive old frontend is not proof that the new UI is live.
+served_frontend_stamp=$(curl -fsS --max-time 2 "http://localhost:$frontend_port/api/runtime" 2>/dev/null | "$python_bin" -c 'import json, sys; print((json.load(sys.stdin).get("runtimeStamp") or ""))' 2>/dev/null || true)
+if [[ "$served_frontend_stamp" != "$frontend_source_stamp" ]]; then
   frontend_source_changed=1
 fi
 if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$project_dir/backend/" "$runtime_backend/"; then
@@ -267,10 +280,18 @@ echo "Preparing database migrations..."
 start_api=0
 if prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" "$backend_source_changed"; then
   start_api=1
+elif (( backend_source_changed )); then
+  # Do not mark a new source version as live when an older listener still
+  # owns the port.  That previously made the launcher look successful while
+  # the browser continued to call an old API, producing intermittent server
+  # errors and missing routes after an update.
+  echo "JOVADO could not safely replace the existing API process."
+  echo "Use STOP_JOVADO.command once, then open JOVADO again. The new code has not been marked as live."
+  exit 1
 fi
 if (( start_api )); then
   echo "Starting JOVADO API..."
-  (cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
+  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_RUNTIME_STAMP="$backend_source_stamp" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
 fi
 
 # Do not run app.main on 8020: it would start a second setup-monitor worker.
@@ -476,6 +497,12 @@ fi
 start_web=0
 if prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" "$frontend_source_changed"; then
   start_web=1
+elif (( frontend_source_changed )); then
+  # Same guard as the API: never advance the frontend source stamp while a
+  # previous Next server is still answering on the live port.
+  echo "JOVADO could not safely replace the existing web process."
+  echo "Use STOP_JOVADO.command once, then open JOVADO again. The new UI has not been marked as live."
+  exit 1
 fi
 if (( start_web )); then
   echo "Building optimized JOVADO web..."
@@ -487,6 +514,7 @@ if (( start_web )); then
   (cd "$project_dir/frontend" && env \
     NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
     API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
+    JOVADO_FRONTEND_STAMP="$frontend_source_stamp" \
     nohup npm run start -- --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 &)
 fi
 
