@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from app.engines.indicators.rsi import rsi
+from app.engines.indicators.bollinger import bollinger_bands
 
 ScannerStatus = Literal["MATCH", "NO_MATCH", "DATA_REQUIRED"]
 
@@ -68,6 +69,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_13_vcp_sunil_gurjar", "VCP Scanner by Sunil Gurjar", "1D + 1W", "52-week range and daily SMA 50/200 trend template", ("market_cap_cr",)),
     ScannerDefinition("custom_14_ema10_sma21_crossover", "10 EMA / 21 SMA Crossover", "1D", "EMA 10 crosses above SMA 21 on the completed daily candle"),
     ScannerDefinition("custom_15_revised_abct_system", "Revised ABCT System 1", "1D + 1W + 1M", "Weekly and prior-month RSI(14) above 60 with daily volume at least 100,000"),
+    ScannerDefinition("custom_16_hourly_squeeze_breakout", "Hourly Squeeze Breakout", "1H", "Bollinger Band(20,2) width is at most two ATR(14) with market cap at least ₹5,000 Cr", ("60m_candles", "market_cap_cr")),
 )
 
 
@@ -151,6 +153,41 @@ def _hourly_ema_coil(hourly: pd.DataFrame | None, daily_close: float, definition
     spread = max(abs(e20 - e50), abs(e50 - e100), abs(e20 - e100))
     passed = bool(spread <= tolerance)
     return _result(definition, "MATCH" if passed else "NO_MATCH", "EMA 20/50/100 are within 0.5% of daily close" if passed else "EMA compression exceeds 0.5%", ema20=round(e20, 2), ema50=round(e50, 2), ema100=round(e100, 2), max_spread=round(spread, 2), tolerance=round(tolerance, 2))
+
+
+def _atr(frame: pd.DataFrame, period: int = 14) -> pd.Series:
+    previous = frame["close"].shift(1)
+    true_range = pd.concat(
+        [frame["high"] - frame["low"], (frame["high"] - previous).abs(), (frame["low"] - previous).abs()],
+        axis=1,
+    ).max(axis=1)
+    return true_range.rolling(period).mean()
+
+
+def _hourly_squeeze_breakout(hourly: pd.DataFrame | None, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
+    if market_cap_cr is None:
+        return _need(definition, ("market_cap_cr",))
+    if hourly is None or len(hourly) < 20:
+        return _need(definition, ("20 completed 1H candles",))
+    frame = _normalise(hourly)
+    bands = bollinger_bands(frame["close"].astype(float), 20, 2.0)
+    atr14 = _atr(frame, 14)
+    width = float(bands["bb_upper"].iloc[-1] - bands["bb_lower"].iloc[-1])
+    threshold = float(atr14.iloc[-1] * 2)
+    if pd.isna(width) or pd.isna(threshold):
+        return _need(definition, ("completed Bollinger(20) and ATR(14) history",))
+    passed = bool(width <= threshold and market_cap_cr >= 5_000)
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "Hourly Bollinger width is within 2 × ATR(14) and market-cap requirement passes" if passed else "Hourly squeeze width or market-cap requirement not met",
+        market_cap_cr=market_cap_cr,
+        upper_band=round(float(bands["bb_upper"].iloc[-1]), 2),
+        lower_band=round(float(bands["bb_lower"].iloc[-1]), 2),
+        band_width=round(width, 2),
+        atr14=round(float(atr14.iloc[-1]), 2),
+        max_band_width=round(threshold, 2),
+    )
 
 
 def _ema10_sma21_crossover(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
@@ -418,6 +455,7 @@ def evaluate_external_scanners(
         "custom_13_vcp_sunil_gurjar": _vcp_sunil_gurjar(d, market_cap_cr, definitions["custom_13_vcp_sunil_gurjar"]),
         "custom_14_ema10_sma21_crossover": _ema10_sma21_crossover(d, definitions["custom_14_ema10_sma21_crossover"]),
         "custom_15_revised_abct_system": _revised_abct_system(d, definitions["custom_15_revised_abct_system"]),
+        "custom_16_hourly_squeeze_breakout": _hourly_squeeze_breakout(hourly, market_cap_cr, definitions["custom_16_hourly_squeeze_breakout"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]

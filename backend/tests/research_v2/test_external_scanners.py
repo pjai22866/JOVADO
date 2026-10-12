@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 14
+    assert len(SCANNER_DEFINITIONS) == 15
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -75,6 +75,20 @@ def test_revised_abct_requires_strong_weekly_and_prior_month_rsi() -> None:
     assert result.status == "MATCH"
     assert result.evidence["weekly_rsi14"] > 60
     assert result.evidence["prior_month_rsi14"] > 60
+
+
+def test_hourly_squeeze_uses_bollinger_width_against_atr() -> None:
+    daily = _daily(rows=30)
+    hourly = pd.DataFrame({
+        "open": [100.0] * 30, "high": [101.0] * 30, "low": [99.0] * 30,
+        "close": [100.0] * 30, "volume": [10_000.0] * 30,
+    })
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily, hourly=hourly, market_cap_cr=5_000)
+    }["custom_16_hourly_squeeze_breakout"]
+    assert result.status == "MATCH"
+    assert result.evidence["band_width"] <= result.evidence["max_band_width"]
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:
