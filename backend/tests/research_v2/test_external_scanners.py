@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 20
+    assert len(SCANNER_DEFINITIONS) == 21
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -217,6 +217,27 @@ def test_npc_scan_uses_turnover_atr_volume_and_lower_range_close() -> None:
     assert result.evidence["atr1"] > 1.2 * result.evidence["atr20"]
     assert result.evidence["volume"] > 1.2 * result.evidence["volume_sma20"]
     assert result.evidence["close"] < result.evidence["lower_60_threshold"]
+
+
+def test_chatgpt_hourly_bo_uses_the_supplied_sma_rsi_and_price_window() -> None:
+    rng = np.random.default_rng(1)
+    closes = 180.0 + np.cumsum(np.r_[rng.normal(0.05, 0.5, 50), rng.normal(0.15, 0.6, 10)])
+    hourly = pd.DataFrame({
+        "open": closes - 0.5,
+        "high": closes + 1.0,
+        "low": closes - 1.0,
+        "close": closes,
+        "volume": np.full(len(closes), 10_000.0),
+    })
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(_daily(), hourly=hourly)
+    }["custom_22_chatgpt_hourly_bo"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["close"] > result.evidence["sma50"]
+    assert result.evidence["sma20"] > result.evidence["sma50"]
+    assert 50 < result.evidence["rsi14"] < 65
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:

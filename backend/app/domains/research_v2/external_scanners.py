@@ -75,6 +75,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_19_sr_trading_school_b", "SR Trading School B", "1D + 1W + 1M", "RSI(9) strengthening above its 21-period WMA across daily, weekly, and monthly candles"),
     ScannerDefinition("custom_20_conversion", "Conversion", "1W + 1Q", "Weekly EMA 20/50/100/150/200 compression, breakout above the stack, and two-quarter price floor"),
     ScannerDefinition("custom_21_npc_scan", "NPC Scan", "1D", "Liquid down day with ATR and volume expansion, closing in the lower 60% of its range"),
+    ScannerDefinition("custom_22_chatgpt_hourly_bo", "ChatGPT Hourly BO", "1H", "Hourly SMA 20/50 strength with RSI(14) between 50 and 65 and the supplied high condition", ("60m_candles",)),
 )
 
 
@@ -201,6 +202,43 @@ def _hourly_squeeze_breakout(hourly: pd.DataFrame | None, market_cap_cr: float |
         band_width=round(width, 2),
         atr14=round(float(atr14.iloc[-1]), 2),
         max_band_width=round(threshold, 2),
+    )
+
+
+def _chatgpt_hourly_bo(hourly: pd.DataFrame | None, definition: ScannerDefinition) -> ScannerResult:
+    """Verbatim ChatGPT Hourly BO condition set supplied by the user."""
+    if hourly is None or len(hourly) < 50:
+        return _need(definition, ("50 completed 1H candles",))
+    frame = _normalise(hourly)
+    close = frame["close"].astype(float)
+    high = frame["high"].astype(float)
+    sma20 = close.rolling(20).mean().iloc[-1]
+    sma50 = close.rolling(50).mean().iloc[-1]
+    rsi14 = rsi(close, 14).iloc[-1]
+    latest_close = float(close.iloc[-1])
+    latest_high = float(high.iloc[-1])
+    high_threshold = max(20.0, latest_high) * 0.95
+    if any(pd.isna(value) for value in (sma20, sma50, rsi14)):
+        return _need(definition, ("completed hourly SMA(20/50) and RSI(14) history",))
+    passed = bool(
+        latest_close > sma50
+        and sma20 > sma50
+        and latest_high >= high_threshold
+        and rsi14 > 50
+        and rsi14 < 65
+        and latest_close > 150
+        and latest_close < 2_500
+    )
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "ChatGPT Hourly BO conditions pass" if passed else "Hourly SMA, RSI, price, or supplied high condition not met",
+        close=round(latest_close, 2),
+        high=round(latest_high, 2),
+        sma20=round(float(sma20), 2),
+        sma50=round(float(sma50), 2),
+        rsi14=round(float(rsi14), 2),
+        supplied_high_threshold=round(high_threshold, 2),
     )
 
 
@@ -738,6 +776,7 @@ def evaluate_external_scanners(
         "custom_19_sr_trading_school_b": _sr_trading_school_b(d, definitions["custom_19_sr_trading_school_b"]),
         "custom_20_conversion": _conversion(d, definitions["custom_20_conversion"]),
         "custom_21_npc_scan": _npc_scan(d, definitions["custom_21_npc_scan"]),
+        "custom_22_chatgpt_hourly_bo": _chatgpt_hourly_bo(hourly, definitions["custom_22_chatgpt_hourly_bo"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]
