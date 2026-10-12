@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 15
+    assert len(SCANNER_DEFINITIONS) == 16
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -89,6 +89,59 @@ def test_hourly_squeeze_uses_bollinger_width_against_atr() -> None:
     }["custom_16_hourly_squeeze_breakout"]
     assert result.status == "MATCH"
     assert result.evidence["band_width"] <= result.evidence["max_band_width"]
+
+
+def test_daily_squeeze_can_match_a_proved_daily_trigger_without_intraday_data() -> None:
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(_daily(rows=120))
+    }["custom_17_daily_squeeze_breakout"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["signal_side"] == "BULLISH"
+    assert result.evidence["trigger"] == "daily RSI(14) > 60"
+
+
+def test_daily_squeeze_waits_for_intraday_data_only_when_its_or_branches_need_it() -> None:
+    daily = _daily(rows=120)
+    daily.loc[:, ["open", "high", "low", "close"]] = 100.0
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily)
+    }["custom_17_daily_squeeze_breakout"]
+
+    assert result.status == "DATA_REQUIRED"
+    assert "1H candles" in result.reason
+    assert "15m candles" in result.reason
+    assert "5m candles" in result.reason
+
+
+def test_daily_squeeze_preserves_the_supplied_all_timeframe_bearish_branch() -> None:
+    dates = pd.bdate_range("2025-01-01", periods=120, tz="UTC")
+    closes = np.linspace(200.0, 100.0, 120)
+    daily = pd.DataFrame({
+        "date": dates,
+        "open": closes,
+        "high": closes + 1,
+        "low": closes - 1,
+        "close": closes,
+        "volume": np.full(120, 250_000.0),
+    })
+    intraday_closes = np.linspace(200.0, 100.0, 30)
+    intraday = pd.DataFrame({
+        "open": intraday_closes,
+        "high": intraday_closes + 1,
+        "low": intraday_closes - 1,
+        "close": intraday_closes,
+        "volume": np.full(30, 10_000.0),
+    })
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily, hourly=intraday, minute_15=intraday, minute_5=intraday)
+    }["custom_17_daily_squeeze_breakout"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["signal_side"] == "BEARISH"
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:

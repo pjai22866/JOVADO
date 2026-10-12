@@ -70,6 +70,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_14_ema10_sma21_crossover", "10 EMA / 21 SMA Crossover", "1D", "EMA 10 crosses above SMA 21 on the completed daily candle"),
     ScannerDefinition("custom_15_revised_abct_system", "Revised ABCT System 1", "1D + 1W + 1M", "Weekly and prior-month RSI(14) above 60 with daily volume at least 100,000"),
     ScannerDefinition("custom_16_hourly_squeeze_breakout", "Hourly Squeeze Breakout", "1H", "Bollinger Band(20,2) width is at most two ATR(14) with market cap at least ₹5,000 Cr", ("60m_candles", "market_cap_cr")),
+    ScannerDefinition("custom_17_daily_squeeze_breakout", "Daily Squeeze Breakout", "1D + 1H + 15m + 5m + 1W", "Multi-timeframe RSI or opening-gap trigger, including the supplied all-timeframe bearish branch", ("60m_candles", "15m_candles", "5m_candles")),
 )
 
 
@@ -229,6 +230,95 @@ def _revised_abct_system(d: pd.DataFrame, definition: ScannerDefinition) -> Scan
         prior_month_rsi14=round(float(monthly_rsi.iloc[-2]), 2),
         daily_volume=int(daily_volume),
     )
+
+
+def _latest_rsi(frame: pd.DataFrame | None) -> float | None:
+    """Return the latest completed Wilder RSI(14), without inventing a value."""
+    if frame is None or len(frame) < 15:
+        return None
+    value = rsi(_normalise(frame)["close"].astype(float), 14).iloc[-1]
+    return None if pd.isna(value) else float(value)
+
+
+def _daily_squeeze_breakout(
+    d: pd.DataFrame,
+    hourly: pd.DataFrame | None,
+    minute_15: pd.DataFrame | None,
+    minute_5: pd.DataFrame | None,
+    definition: ScannerDefinition,
+) -> ScannerResult:
+    """Transcribe the supplied Daily Squeeze Breakout formula exactly.
+
+    The bullish part is an OR expression. A proved daily/weekly/gap signal is
+    therefore a valid match even if intraday history has not been collected.
+    Intraday data is only required when it is needed to decide the remaining
+    OR branches or the all-timeframe bearish branch.
+    """
+    if len(d) < 15:
+        return _need(definition, ("15 completed daily candles",))
+
+    daily_rsi = _latest_rsi(d)
+    if daily_rsi is None:
+        return _need(definition, ("completed daily RSI(14) history",))
+
+    today_open = float(d["open"].iloc[-1])
+    prior_close = float(d["close"].iloc[-2])
+    opening_gap_pct = (today_open / prior_close - 1) * 100 if prior_close else np.nan
+    base_evidence: dict[str, float | str | None] = {
+        "daily_rsi14": round(daily_rsi, 2),
+        "opening_gap_pct": round(float(opening_gap_pct), 2),
+        "weekly_rsi14": None,
+        "hourly_rsi14": None,
+        "rsi_15m": None,
+        "rsi_5m": None,
+    }
+
+    if daily_rsi > 60 or today_open > prior_close:
+        trigger = "daily RSI(14) > 60" if daily_rsi > 60 else "daily open > prior close"
+        return _result(definition, "MATCH", f"Daily Squeeze Breakout matched: {trigger}", signal_side="BULLISH", trigger=trigger, **base_evidence)
+
+    weekly = _weekly(d)
+    weekly_rsi = _latest_rsi(weekly)
+    if weekly_rsi is not None:
+        base_evidence["weekly_rsi14"] = round(weekly_rsi, 2)
+        if weekly_rsi > 50:
+            return _result(definition, "MATCH", "Daily Squeeze Breakout matched: weekly RSI(14) > 50", signal_side="BULLISH", trigger="weekly RSI(14) > 50", **base_evidence)
+
+    hourly_rsi = _latest_rsi(hourly)
+    rsi_15m = _latest_rsi(minute_15)
+    rsi_5m = _latest_rsi(minute_5)
+    base_evidence.update(
+        hourly_rsi14=round(hourly_rsi, 2) if hourly_rsi is not None else None,
+        rsi_15m=round(rsi_15m, 2) if rsi_15m is not None else None,
+        rsi_5m=round(rsi_5m, 2) if rsi_5m is not None else None,
+    )
+    for label, value in (("1H RSI(14) > 60", hourly_rsi), ("15m RSI(14) > 60", rsi_15m), ("5m RSI(14) > 60", rsi_5m)):
+        if value is not None and value > 60:
+            return _result(definition, "MATCH", f"Daily Squeeze Breakout matched: {label}", signal_side="BULLISH", trigger=label, **base_evidence)
+
+    missing: list[str] = []
+    if weekly_rsi is None:
+        missing.append("15 completed weekly candles")
+    if hourly_rsi is None:
+        missing.append("15 completed 1H candles")
+    if rsi_15m is None:
+        missing.append("15 completed 15m candles")
+    if rsi_5m is None:
+        missing.append("15 completed 5m candles")
+    if missing:
+        return _need(definition, missing)
+
+    bearish = bool(
+        daily_rsi < 40
+        and hourly_rsi < 40
+        and rsi_15m < 40
+        and rsi_5m < 40
+        and today_open < prior_close
+        and weekly_rsi < 50
+    )
+    if bearish:
+        return _result(definition, "MATCH", "Daily Squeeze Breakout matched: supplied all-timeframe bearish branch", signal_side="BEARISH", trigger="all RSI thresholds bearish", **base_evidence)
+    return _result(definition, "NO_MATCH", "No supplied bullish OR trigger or all-timeframe bearish branch matched", signal_side="NEUTRAL", **base_evidence)
 
 
 def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
@@ -456,6 +546,7 @@ def evaluate_external_scanners(
         "custom_14_ema10_sma21_crossover": _ema10_sma21_crossover(d, definitions["custom_14_ema10_sma21_crossover"]),
         "custom_15_revised_abct_system": _revised_abct_system(d, definitions["custom_15_revised_abct_system"]),
         "custom_16_hourly_squeeze_breakout": _hourly_squeeze_breakout(hourly, market_cap_cr, definitions["custom_16_hourly_squeeze_breakout"]),
+        "custom_17_daily_squeeze_breakout": _daily_squeeze_breakout(d, hourly, minute_15, minute_5, definitions["custom_17_daily_squeeze_breakout"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]

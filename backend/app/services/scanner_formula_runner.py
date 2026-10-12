@@ -29,6 +29,25 @@ def _frame(rows: list[object], time_key: str) -> pd.DataFrame:
     ])
 
 
+def _resample_intraday(rows: list[IntradayCandle], frequency: str) -> pd.DataFrame | None:
+    """Build completed 15m/5m candles from the immutable one-minute source."""
+    if not rows:
+        return None
+    frame = _frame(rows, "ts")
+    if frame.empty:
+        return None
+    frame["date"] = pd.to_datetime(frame["date"], utc=True, errors="coerce")
+    frame = frame.dropna(subset=["date"]).sort_values("date").set_index("date")
+    grouped = frame.resample(frequency).agg(
+        open=("open", "first"),
+        high=("high", "max"),
+        low=("low", "min"),
+        close=("close", "last"),
+        volume=("volume", "sum"),
+    ).dropna(subset=["open", "high", "low", "close"])
+    return grouped.reset_index()
+
+
 def run_user_formula_scanners(
     as_of_date: date | None = None,
     *,
@@ -42,6 +61,15 @@ def run_user_formula_scanners(
     imported scanner snapshots remain immutable and untouched.
     """
     with SessionLocal() as db:
+        selected_scanners = CUSTOM_SCANNERS
+        if scanner_ids is not None:
+            wanted = set(scanner_ids)
+            known = {item.scanner_id for item in CUSTOM_SCANNERS}
+            unknown = wanted - known
+            if unknown:
+                raise ValueError(f"Unknown formula scanner id: {', '.join(sorted(unknown))}")
+            selected_scanners = tuple(item for item in CUSTOM_SCANNERS if item.scanner_id in wanted)
+
         target_date = as_of_date or db.scalar(select(func.max(Price.date)))
         if target_date is None:
             return {"status": "NO_PRICE_DATA", "runs": []}
@@ -67,24 +95,39 @@ def run_user_formula_scanners(
             if row.close is not None and row.high is not None and row.low is not None and row.open is not None:
                 hourly_by_symbol[row.symbol].append(row)
 
+        requires_minute_candles = any(
+            "15m_candles" in item.requires
+            or "5m_candles" in item.requires
+            or "15m_session" in item.requires
+            or "5m_session" in item.requires
+            for item in selected_scanners
+        )
+        minute_by_symbol: dict[str, list[IntradayCandle]] = defaultdict(list)
+        if requires_minute_candles:
+            session_start = datetime.combine(target_date, datetime.min.time(), tzinfo=timezone.utc)
+            session_end = session_start + timedelta(days=1)
+            minute_rows = db.scalars(
+                select(IntradayCandle).where(
+                    IntradayCandle.timeframe == "1minute",
+                    IntradayCandle.ts >= session_start,
+                    IntradayCandle.ts < session_end,
+                ).order_by(IntradayCandle.symbol, IntradayCandle.ts)
+            ).all()
+            for row in minute_rows:
+                if row.close is not None and row.high is not None and row.low is not None and row.open is not None:
+                    minute_by_symbol[row.symbol].append(row)
+
         results_by_scanner: dict[str, list[tuple[str, object]]] = defaultdict(list)
         status_counts: dict[str, Counter[str]] = defaultdict(Counter)
         for symbol, rows in daily_by_symbol.items():
             daily = _frame(rows, "date")
             hourly = _frame(hourly_by_symbol[symbol], "ts") if hourly_by_symbol.get(symbol) else None
-            for result in evaluate_external_scanners(daily, hourly=hourly):
+            minute_15 = _resample_intraday(minute_by_symbol[symbol], "15min") if minute_by_symbol.get(symbol) else None
+            minute_5 = _resample_intraday(minute_by_symbol[symbol], "5min") if minute_by_symbol.get(symbol) else None
+            for result in evaluate_external_scanners(daily, hourly=hourly, minute_15=minute_15, minute_5=minute_5):
                 status_counts[result.scanner_id][result.status] += 1
                 if result.status == "MATCH":
                     results_by_scanner[result.scanner_id].append((symbol, result))
-
-        selected_scanners = CUSTOM_SCANNERS
-        if scanner_ids is not None:
-            wanted = set(scanner_ids)
-            known = {item.scanner_id for item in CUSTOM_SCANNERS}
-            unknown = wanted - known
-            if unknown:
-                raise ValueError(f"Unknown formula scanner id: {', '.join(sorted(unknown))}")
-            selected_scanners = tuple(item for item in CUSTOM_SCANNERS if item.scanner_id in wanted)
 
         summary_runs: list[dict[str, object]] = []
         for catalog_item in selected_scanners:
