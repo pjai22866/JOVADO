@@ -72,6 +72,7 @@ SCANNER_DEFINITIONS: tuple[ScannerDefinition, ...] = (
     ScannerDefinition("custom_16_hourly_squeeze_breakout", "Hourly Squeeze Breakout", "1H", "Bollinger Band(20,2) width is at most two ATR(14) with market cap at least ₹5,000 Cr", ("60m_candles", "market_cap_cr")),
     ScannerDefinition("custom_17_daily_squeeze_breakout", "Daily Squeeze Breakout", "1D + 1H + 15m + 5m + 1W", "Multi-timeframe RSI or opening-gap trigger, including the supplied all-timeframe bearish branch", ("60m_candles", "15m_candles", "5m_candles")),
     ScannerDefinition("custom_18_sr_trading_school_a", "SR Trading School A", "1D + 1W", "Daily volume above the supplied SMA(close,20) term, with daily/weekly Bollinger and RSI strength"),
+    ScannerDefinition("custom_19_sr_trading_school_b", "SR Trading School B", "1D + 1W + 1M", "RSI(9) strengthening above its 21-period WMA across daily, weekly, and monthly candles"),
 )
 
 
@@ -364,6 +365,55 @@ def _sr_trading_school_a(d: pd.DataFrame, definition: ScannerDefinition) -> Scan
     )
 
 
+def _sr_trading_school_b(d: pd.DataFrame, definition: ScannerDefinition) -> ScannerResult:
+    """Verbatim SR Trading School B multi-timeframe RSI(9) rule."""
+    weekly = _weekly(d)
+    monthly = _monthly(d)
+    if len(d) < 30 or len(weekly) < 30 or len(monthly) < 30:
+        return _need(definition, ("30 completed daily, weekly, and monthly candles",))
+
+    daily_rsi = rsi(d["close"].astype(float), 9)
+    weekly_rsi = rsi(weekly["close"].astype(float), 9)
+    monthly_rsi = rsi(monthly["close"].astype(float), 9)
+    daily_wma = _wma(daily_rsi, 21)
+    weekly_wma = _wma(weekly_rsi, 21)
+    monthly_wma = _wma(monthly_rsi, 21)
+
+    values = (
+        daily_rsi.iloc[-1], daily_rsi.iloc[-2], daily_wma.iloc[-1],
+        weekly_rsi.iloc[-1], weekly_rsi.iloc[-2], weekly_wma.iloc[-1],
+        monthly_rsi.iloc[-1], monthly_rsi.iloc[-2], monthly_wma.iloc[-1],
+    )
+    if any(pd.isna(value) for value in values):
+        return _need(definition, ("completed RSI(9) and RSI-WMA(21) history",))
+
+    passed = bool(
+        monthly_wma.iloc[-1] < monthly_rsi.iloc[-1]
+        and weekly_wma.iloc[-1] < weekly_rsi.iloc[-1]
+        and monthly_rsi.iloc[-1] > monthly_rsi.iloc[-2]
+        and weekly_rsi.iloc[-1] > weekly_rsi.iloc[-2]
+        and daily_rsi.iloc[-1] > daily_rsi.iloc[-2]
+        and daily_rsi.iloc[-1] > 50
+        and weekly_rsi.iloc[-1] > 50
+        and monthly_rsi.iloc[-1] > 50
+        and daily_wma.iloc[-1] < daily_rsi.iloc[-1]
+    )
+    return _result(
+        definition,
+        "MATCH" if passed else "NO_MATCH",
+        "SR Trading School B multi-timeframe RSI conditions pass" if passed else "One or more Daily/Weekly/Monthly RSI(9) strength conditions did not pass",
+        daily_rsi9=round(float(daily_rsi.iloc[-1]), 2),
+        prior_daily_rsi9=round(float(daily_rsi.iloc[-2]), 2),
+        daily_rsi9_wma21=round(float(daily_wma.iloc[-1]), 2),
+        weekly_rsi9=round(float(weekly_rsi.iloc[-1]), 2),
+        prior_weekly_rsi9=round(float(weekly_rsi.iloc[-2]), 2),
+        weekly_rsi9_wma21=round(float(weekly_wma.iloc[-1]), 2),
+        monthly_rsi9=round(float(monthly_rsi.iloc[-1]), 2),
+        prior_monthly_rsi9=round(float(monthly_rsi.iloc[-2]), 2),
+        monthly_rsi9_wma21=round(float(monthly_wma.iloc[-1]), 2),
+    )
+
+
 def _vcp_tight(d: pd.DataFrame, market_cap_cr: float | None, definition: ScannerDefinition) -> ScannerResult:
     """Verbatim 09-10-2026 VCP Tight / RVB-band compression rule.
 
@@ -591,6 +641,7 @@ def evaluate_external_scanners(
         "custom_16_hourly_squeeze_breakout": _hourly_squeeze_breakout(hourly, market_cap_cr, definitions["custom_16_hourly_squeeze_breakout"]),
         "custom_17_daily_squeeze_breakout": _daily_squeeze_breakout(d, hourly, minute_15, minute_5, definitions["custom_17_daily_squeeze_breakout"]),
         "custom_18_sr_trading_school_a": _sr_trading_school_a(d, definitions["custom_18_sr_trading_school_a"]),
+        "custom_19_sr_trading_school_b": _sr_trading_school_b(d, definitions["custom_19_sr_trading_school_b"]),
     }
     alias = definitions["custom_06_21d_volume_breakout_alias"]
     rule_05 = by_id["custom_05_21d_volume_breakout"]

@@ -14,7 +14,7 @@ def _daily(rows: int = 280) -> pd.DataFrame:
 
 
 def test_registry_preserves_all_user_rules_and_duplicate_provenance() -> None:
-    assert len(SCANNER_DEFINITIONS) == 17
+    assert len(SCANNER_DEFINITIONS) == 18
     duplicate = next(item for item in SCANNER_DEFINITIONS if item.scanner_id.endswith("alias"))
     assert duplicate.duplicate_of == "custom_05_21d_volume_breakout"
 
@@ -156,6 +156,28 @@ def test_sr_trading_school_a_preserves_the_supplied_sma_close_volume_term() -> N
     assert result.evidence["volume"] > result.evidence["sma_close20"]
     assert result.evidence["close"] > result.evidence["daily_upper_bollinger20"]
     assert result.evidence["close"] > result.evidence["weekly_upper_bollinger20"]
+
+
+def test_sr_trading_school_b_requires_strengthening_rsi9_on_all_three_timeframes() -> None:
+    rows = 900
+    closes = np.r_[np.linspace(100.0, 90.0, 700), np.linspace(90.0, 250.0, 200)]
+    daily = pd.DataFrame({
+        "date": pd.bdate_range("2023-01-01", periods=rows, tz="UTC"),
+        "open": closes - 0.5,
+        "high": closes + 1,
+        "low": closes - 1,
+        "close": closes,
+        "volume": np.full(rows, 250_000.0),
+    })
+    result = {
+        item.scanner_id: item
+        for item in evaluate_external_scanners(daily)
+    }["custom_19_sr_trading_school_b"]
+
+    assert result.status == "MATCH"
+    assert result.evidence["daily_rsi9"] > 50
+    assert result.evidence["weekly_rsi9"] > 50
+    assert result.evidence["monthly_rsi9"] > 50
 
 
 def test_20_ema_chartink_rule_uses_the_supplied_microstructure_inputs() -> None:
