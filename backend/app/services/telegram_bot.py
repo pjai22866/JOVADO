@@ -41,16 +41,25 @@ class TelegramBotClient:
         return result if isinstance(result, dict) else {}
 
     def discover_chats(self) -> list[dict[str, str]]:
-        result = self._request("getUpdates", {"timeout": 0, "allowed_updates": ["message", "edited_message"]})
+        result = self._request(
+            "getUpdates",
+            {"timeout": 0, "allowed_updates": ["message", "edited_message", "channel_post", "my_chat_member"]},
+        )
         chats: dict[str, dict[str, str]] = {}
         for update in result if isinstance(result, list) else []:
-            message = update.get("message") or update.get("edited_message") if isinstance(update, dict) else None
+            message = None
+            membership = None
+            if isinstance(update, dict):
+                message = update.get("message") or update.get("edited_message") or update.get("channel_post")
+                membership = update.get("my_chat_member")
             chat = message.get("chat") if isinstance(message, dict) else None
+            if not isinstance(chat, dict) and isinstance(membership, dict):
+                chat = membership.get("chat")
             if not isinstance(chat, dict) or chat.get("id") is None:
                 continue
             chat_id = str(chat["id"])
             title = str(chat.get("title") or " ".join(filter(None, [chat.get("first_name"), chat.get("last_name")])) or chat.get("username") or chat_id)
-            chat_type = "GROUP" if str(chat.get("type", "private")) in {"group", "supergroup"} else "PERSONAL"
+            chat_type = "GROUP" if str(chat.get("type", "private")) in {"group", "supergroup", "channel"} else "PERSONAL"
             chats[chat_id] = {"chat_id": chat_id, "label": title, "recipient_type": chat_type}
         return sorted(chats.values(), key=lambda item: (item["recipient_type"], item["label"].lower()))
 

@@ -44,6 +44,7 @@ def test_discover_chats_deduplicates_started_personal_chats(monkeypatch):
         {"message": {"chat": {"id": 10, "type": "private", "first_name": "Jaimin"}}},
         {"edited_message": {"chat": {"id": 10, "type": "private", "first_name": "Jaimin"}}},
         {"message": {"chat": {"id": -20, "type": "supergroup", "title": "Family"}}},
+        {"my_chat_member": {"chat": {"id": -21, "type": "group", "title": "JOVADO Family Alerts"}}},
     ]
     response = httpx.Response(200, json={"ok": True, "result": updates})
     monkeypatch.setattr(telegram_bot.httpx, "Client", lambda **_kwargs: FakeClient([response], calls))
@@ -51,6 +52,7 @@ def test_discover_chats_deduplicates_started_personal_chats(monkeypatch):
     chats = TelegramBotClient("123456:fixture-token-not-real").discover_chats()
     assert chats == [
         {"chat_id": "-20", "label": "Family", "recipient_type": "GROUP"},
+        {"chat_id": "-21", "label": "JOVADO Family Alerts", "recipient_type": "GROUP"},
         {"chat_id": "10", "label": "Jaimin", "recipient_type": "PERSONAL"},
     ]
 
