@@ -92,6 +92,8 @@ from app.engines.research.vcp_daily import run_vcp_daily_scan
 from app.engines.research.vcp_weekly import run_vcp_weekly_scan
 from app.services.scanner_formula_runner import run_user_formula_scanners
 from app.services.market_reports import generate_market_report
+from app.services.telegram_alerts import dispatch_gcd_cycle_alerts
+from app.core.config import settings
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.db.base import SessionLocal
 from app.db.models.market_refresh_run import MarketRefreshRun
@@ -299,6 +301,24 @@ def run_daily_pipeline() -> dict:
             logger.exception("daily pipeline: GCD Cycle Radar computation failed")
             gcd_cycle_radar_summary = {"status": "FAILED", "reason": f"{type(gcd_radar_error).__name__}: {gcd_radar_error}"}
         formula_scanner_summary = run_user_formula_scanners()
+        # GCD messages are evaluated only from the completed, persisted
+        # after-market Radar batch.  A screen refresh or manual scanner click
+        # cannot create an alert, and a stale source cannot produce one.
+        if sync_ok and source_freshness["fresh"] and gcd_cycle_radar_summary.get("status") == "READY":
+            try:
+                token = settings.telegram_bot_token.get_secret_value() if settings.telegram_bot_token else None
+                with SessionLocal() as db:
+                    gcd_telegram_summary = dispatch_gcd_cycle_alerts(
+                        db, token, date.fromisoformat(gcd_cycle_radar_summary["as_of_date"])
+                    )
+            except Exception as telegram_error:
+                logger.exception("daily pipeline: GCD Telegram dispatch failed")
+                gcd_telegram_summary = {"status": "FAILED", "reason": f"{type(telegram_error).__name__}: {telegram_error}"}
+        else:
+            gcd_telegram_summary = {
+                "status": "SKIPPED",
+                "reason": "GCD alerts require a fresh source and a completed GCD Radar batch.",
+            }
 
         summary = {
             "sync_ok": sync_ok,
@@ -331,6 +351,7 @@ def run_daily_pipeline() -> dict:
             "sr_swave": sr_swave_summary,
             "scan_hub_context": scan_hub_context_summary,
             "gcd_cycle_radar": gcd_cycle_radar_summary,
+            "gcd_telegram_alerts": gcd_telegram_summary,
             "user_formula_scanners": formula_scanner_summary,
         }
         if sync_ok and source_freshness["fresh"]:

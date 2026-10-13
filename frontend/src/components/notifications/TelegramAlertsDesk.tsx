@@ -10,6 +10,7 @@ import {
   sendTelegramResearchAlert,
   sendTelegramTest,
   TelegramStatus,
+  updateGcdTelegramPolicy,
   updateTelegramRecipient,
   verifyTelegramBot,
 } from "@/lib/api";
@@ -133,6 +134,17 @@ export function TelegramAlertsDesk() {
     finally { setBusy(null); }
   }
 
+  async function toggleGcdAutomation(enabled: boolean) {
+    if (!data) return;
+    setBusy("gcd-automation"); setMessage(null);
+    try {
+      await updateGcdTelegramPolicy({ ...data.gcd_policy, enabled });
+      setMessage(enabled ? "GCD calendar and confirmation alerts are now enabled for the next completed after-market refresh." : "GCD automatic alerts are paused. No future messages will be sent until you enable them again.");
+      await refresh();
+    } catch (error) { setMessage(humanError(error)); }
+    finally { setBusy(null); }
+  }
+
   const recipients = data?.recipients ?? [];
   const knownChatIds = new Set(recipients.map((recipient) => recipient.chat_id));
 
@@ -147,6 +159,17 @@ export function TelegramAlertsDesk() {
     </section>
 
     {message ? <p className="mt-4 rounded-lg border px-4 py-3 text-sm" role="status" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", color: "var(--text-secondary)" }}>{message}</p> : null}
+
+    <section className="mt-5 rounded-2xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+      <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Automatic research workflow</p><h2 className="mt-1 text-xl font-bold">GCD Alert Calendar</h2><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>JOVADO evaluates this only after a fresh after-market refresh. It uses historical cycle evidence, seasonality, Daily and Weekly alignment, followed by delivery, volume, OBV and price-reaction confirmation. No price levels, orders or personal portfolio data are sent.</p></div><button type="button" onClick={() => void toggleGcdAutomation(!data?.gcd_policy.enabled)} disabled={!data?.configured || busy !== null} className="min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: data?.gcd_policy.enabled ? "var(--surface-raised)" : "var(--accent-up)", color: data?.gcd_policy.enabled ? "var(--text-primary)" : "var(--button-primary-text)", border: data?.gcd_policy.enabled ? "1px solid var(--border)" : undefined }}>{busy === "gcd-automation" ? "Saving…" : data?.gcd_policy.enabled ? "Pause GCD alerts" : "Enable GCD alerts"}</button></div>
+      <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="text-xs font-bold uppercase tracking-[0.12em]" style={{ color: "var(--accent-up-text)" }}>Monthly plan</p><p className="mt-2 text-sm">Next month&apos;s historical GCD calendar arrives once during the final week of this month.</p></article>
+        <article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="text-xs font-bold uppercase tracking-[0.12em]" style={{ color: "var(--accent-up-text)" }}>Upcoming</p><p className="mt-2 text-sm">One reminder when a qualified cycle is 3–5 calendar days away.</p></article>
+        <article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="text-xs font-bold uppercase tracking-[0.12em]" style={{ color: "var(--accent-up-text)" }}>Focus</p><p className="mt-2 text-sm">0–2 days before the cycle, only when seasonality and both technical views are aligned.</p></article>
+        <article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="text-xs font-bold uppercase tracking-[0.12em]" style={{ color: "var(--accent-up-text)" }}>Active priority</p><p className="mt-2 text-sm">One alert per active cycle when 3 of 4 participation checks confirm it.</p></article>
+      </div>
+      <div className="mt-4 rounded-xl border p-4 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><strong>Safety gate:</strong> bullish only · at least 5 historical years · at least 70% win rate · family group gets research-only GCD messages · personal position, capital, quantity, stop, exit and P&amp;L remain excluded.</div>
+    </section>
 
     <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)]">
       <section className="rounded-2xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>

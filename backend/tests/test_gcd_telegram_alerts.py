@@ -1,0 +1,66 @@
+from datetime import date
+
+from app.services.telegram_alerts import (
+    _compose_active_priority,
+    _core_gcd,
+    _fully_aligned,
+    _participation,
+    gcd_policy_payload,
+)
+
+
+def _candidate() -> dict:
+    return {
+        "symbol": "TEXINFRA",
+        "stage": "READY_FOR_REVIEW",
+        "cycle": {
+            "direction": "bullish",
+            "anchor_date": "2026-10-20",
+            "cycle_id": "1020-bullish",
+            "window_sessions": 15,
+            "sample_years": 6,
+            "win_rate_pct": 83.3,
+        },
+        "seasonality": {"status": "ALIGNED"},
+        "technical": {
+            "daily": {"cycle_alignment": "ALIGNED"},
+            "weekly": {"cycle_alignment": "ALIGNED"},
+        },
+        "participation": {
+            "obv": {"trend": "RISING", "divergence": "NONE"},
+            "volume": {"vs_own_20d": 1.22},
+            "delivery": {"trend": "RISING", "avg_5d_pct": 54.0, "avg_20d_pct": 46.0},
+            "reaction": {"label": "ACCUMULATION"},
+        },
+    }
+
+
+def test_gcd_high_conviction_gate_requires_core_alignment_and_participation():
+    candidate = _candidate()
+    assert _core_gcd(candidate)
+    assert _fully_aligned(candidate)
+    assert _participation(candidate) == (4, False)
+
+    candidate["participation"]["reaction"]["label"] = "DISTRIBUTION"
+    positives, negative = _participation(candidate)
+    assert positives == 3
+    assert negative is True
+
+
+def test_gcd_active_message_has_evidence_but_no_trade_levels_or_private_data():
+    message = _compose_active_priority(_candidate(), date(2026, 10, 13))
+    assert "TEXINFRA — Bullish cycle active" in message
+    assert "Expected window: 2026-10-20 onwards · 15 trading sessions" in message
+    assert "Delivery: Rising" in message
+    assert "OBV: Rising" in message
+    assert "quantity" not in message.lower()
+    assert "p&l" not in message.lower()
+    assert "stop loss" not in message.lower()
+    assert "₹" not in message
+
+
+def test_gcd_policy_defaults_to_paused_and_describes_calendar_schedule():
+    payload = gcd_policy_payload(None)
+    assert payload["enabled"] is False
+    assert "final 7 calendar days" in payload["schedule"]["monthly_plan"]
+    assert "5 years" in payload["gate"]["historical_evidence"]

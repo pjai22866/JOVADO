@@ -728,8 +728,20 @@ export type TelegramDelivery = {
 
 export type TelegramStatus = {
   configured: boolean;
-  mode: "MANUAL_TEST_ONLY";
+  mode: "MANUAL_TEST_ONLY" | "GCD_AUTOMATION";
   automatic_alerts_enabled: boolean;
+  gcd_policy: {
+    policy_key: string;
+    enabled: boolean;
+    personal_enabled: boolean;
+    group_enabled: boolean;
+    monthly_plan_enabled: boolean;
+    upcoming_enabled: boolean;
+    focus_enabled: boolean;
+    active_priority_enabled: boolean;
+    schedule: Record<string, string>;
+    gate: Record<string, string>;
+  };
   routing_policy: {
     family_group: { mode: string; allows: string[]; never_allows: string[] };
     personal: { mode: string; allows: string[] };
@@ -741,6 +753,22 @@ export type TelegramStatus = {
 
 export function getTelegramStatus(): Promise<TelegramStatus> {
   return apiFetch("/api/notifications/telegram");
+}
+
+export function updateGcdTelegramPolicy(payload: {
+  enabled: boolean;
+  personal_enabled: boolean;
+  group_enabled: boolean;
+  monthly_plan_enabled: boolean;
+  upcoming_enabled: boolean;
+  focus_enabled: boolean;
+  active_priority_enabled: boolean;
+}): Promise<TelegramStatus["gcd_policy"]> {
+  return apiFetch("/api/notifications/telegram/gcd-policy", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }
 
 export function saveTelegramBotToken(botToken: string): Promise<{ configured: boolean; message: string }> {

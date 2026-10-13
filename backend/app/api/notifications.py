@@ -15,9 +15,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import BACKEND_ENV_FILE, settings
 from app.db.base import get_db
-from app.db.models.telegram import TelegramDelivery, TelegramRecipient
+from app.db.models.telegram import TelegramAlertPolicy, TelegramDelivery, TelegramRecipient
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
-from app.services.telegram_alerts import ResearchAlert, deliver_manual_research_alert
+from app.services.telegram_alerts import (
+    GCD_POLICY_KEY,
+    ResearchAlert,
+    deliver_manual_research_alert,
+    gcd_policy_payload,
+    get_or_create_gcd_policy,
+)
 
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -72,6 +78,16 @@ class RecipientPatchRequest(BaseModel):
     label: str | None = Field(default=None, min_length=1, max_length=64)
     enabled: bool | None = None
     subscriptions: dict[str, bool] | None = None
+
+
+class GcdAlertPolicyRequest(BaseModel):
+    enabled: bool
+    personal_enabled: bool = True
+    group_enabled: bool = True
+    monthly_plan_enabled: bool = True
+    upcoming_enabled: bool = True
+    focus_enabled: bool = True
+    active_priority_enabled: bool = True
 
 
 class TestMessageRequest(BaseModel):
@@ -174,14 +190,16 @@ def telegram_status(db: Session = Depends(get_db)):
     recipients = db.scalars(select(TelegramRecipient).order_by(TelegramRecipient.created_at.asc())).all()
     deliveries = db.scalars(select(TelegramDelivery).order_by(desc(TelegramDelivery.created_at)).limit(12)).all()
     configured = bool(_token())
+    gcd_policy = db.get(TelegramAlertPolicy, GCD_POLICY_KEY)
     return {
         "configured": configured,
-        "mode": "MANUAL_TEST_ONLY",
-        "automatic_alerts_enabled": False,
+        "mode": "GCD_AUTOMATION" if gcd_policy and gcd_policy.enabled else "MANUAL_TEST_ONLY",
+        "automatic_alerts_enabled": bool(gcd_policy and gcd_policy.enabled),
+        "gcd_policy": gcd_policy_payload(gcd_policy),
         "routing_policy": {
             "family_group": {
-                "mode": "USER_APPROVED_RESEARCH_ONLY",
-                "allows": ["scanner and GCD research", "review zone", "technical context", "generic invalidation reference"],
+                "mode": "GCD_RESEARCH_ONLY",
+                "allows": ["GCD research calendar", "GCD confirmation", "delivery / volume / OBV context", "general risk disclaimer"],
                 "never_allows": ["portfolio", "quantity", "capital", "actual entries", "position stop loss", "partial exits", "P&L"],
             },
             "personal": {
@@ -194,9 +212,21 @@ def telegram_status(db: Session = Depends(get_db)):
         "next_step": (
             "Connect your local bot, then add one personal recipient for each separate Telegram account."
             if not configured
-            else "Use a test message for each personal recipient. Automatic scanner alerts stay off until you approve them."
+            else "Use a test message for each recipient, then enable the reviewed GCD automation only when you are ready."
         ),
     }
+
+
+@router.put("/telegram/gcd-policy")
+def update_gcd_alert_policy(payload: GcdAlertPolicyRequest, db: Session = Depends(get_db)):
+    if payload.enabled and not _token():
+        raise HTTPException(status_code=409, detail="Connect the Telegram bot before enabling GCD automation.")
+    policy = get_or_create_gcd_policy(db)
+    for field, value in payload.model_dump().items():
+        setattr(policy, field, value)
+    db.commit()
+    db.refresh(policy)
+    return gcd_policy_payload(policy)
 
 
 @router.post("/telegram/bot-token")

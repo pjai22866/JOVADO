@@ -14,6 +14,7 @@ import pandas as pd
 from sqlalchemy import text
 
 from app.db.base import engine
+from app.engines.indicators.obv import obv as compute_obv
 from app.engines.indicators.rsi import rsi as wilder_rsi
 from app.engines.research.fo_data import get_futures_oi_buildup
 from app.engines.research.stock_profile import load_price_history, resample_ohlcv
@@ -343,6 +344,40 @@ def _participation_context(history: pd.DataFrame) -> dict:
     change_pct = None
     if len(history) >= 2 and float(history["close"].iloc[-2]):
         change_pct = _number((float(history["close"].iloc[-1]) / float(history["close"].iloc[-2]) - 1) * 100)
+    obv_rows = history.tail(DECISION_LOOKBACK_SESSIONS + 1).copy()
+    obv_rows["volume"] = pd.to_numeric(obv_rows["volume"], errors="coerce").fillna(0)
+    obv_series = compute_obv(obv_rows[["close", "volume"]]) if len(obv_rows) >= 2 else pd.Series(dtype=float)
+    price_change_20d = None
+    obv_change = None
+    if len(obv_rows) >= 2 and float(obv_rows["close"].iloc[0]):
+        price_change_20d = _number((float(obv_rows["close"].iloc[-1]) / float(obv_rows["close"].iloc[0]) - 1) * 100)
+    if len(obv_series) >= 2:
+        obv_change = float(obv_series.iloc[-1] - obv_series.iloc[0])
+    if obv_change is None:
+        obv_trend = "UNAVAILABLE"
+    elif obv_change > 0:
+        obv_trend = "RISING"
+    elif obv_change < 0:
+        obv_trend = "FALLING"
+    else:
+        obv_trend = "FLAT"
+    divergence = "NONE"
+    if price_change_20d is not None and obv_change is not None:
+        if price_change_20d <= 0 and obv_change > 0:
+            divergence = "BULLISH"
+        elif price_change_20d > 0 and obv_change < 0:
+            divergence = "BEARISH"
+
+    delivery_supportive = delivery["trend"] == "RISING" or (delivery["vs_own_20d"] or 0) >= 1.10
+    volume_supportive = (volume_ratio or 0) >= 0.80
+    price_up = float(last["close"]) >= float(last["open"])
+    if price_up and delivery_supportive and volume_supportive:
+        reaction = "ACCUMULATION"
+    elif not price_up and delivery_supportive and volume_supportive:
+        reaction = "DISTRIBUTION"
+    else:
+        reaction = "NEUTRAL"
+
     return {
         "delivery": delivery,
         "volume": {
@@ -357,6 +392,17 @@ def _participation_context(history: pd.DataFrame) -> dict:
             "today_turnover": current_turnover,
             "avg_turnover_20d": avg_turnover,
             "note": "Turnover is shown as a liquidity reference; no universal liquidity threshold is assumed.",
+        },
+        "obv": {
+            "status": "READY" if len(obv_series) >= 2 else "UNAVAILABLE",
+            "trend": obv_trend,
+            "divergence": divergence,
+            "price_change_20d_pct": price_change_20d,
+        },
+        "reaction": {
+            "status": "READY" if current_volume is not None else "UNAVAILABLE",
+            "label": reaction,
+            "note": "Accumulation/distribution is a daily participation read, not a trade instruction.",
         },
     }
 
@@ -621,6 +667,7 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         for direction in ("bullish", "bearish")
         if any(cycle["direction"] == direction for cycle in selected.values())
     }
+    participation = _participation_context(history)
     for cycle in selected.values():
         seasonality = _seasonality_confirmation(history, cycle)
         technical = technical_by_direction[cycle["direction"]]
@@ -665,6 +712,12 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
                     "trend": technical["weekly"]["trend"],
                     "cycle_alignment": weekly_alignment,
                 },
+            },
+            "participation": {
+                "delivery": participation["delivery"],
+                "volume": participation["volume"],
+                "obv": participation["obv"],
+                "reaction": participation["reaction"],
             },
         })
     rows.sort(key=lambda item: (

@@ -52,3 +52,27 @@ class TelegramDelivery(Base):
     attempted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     delivered_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+
+class TelegramAlertPolicy(Base):
+    """One explicit local switchboard for safe automatic research alerts.
+
+    The default is deliberately off.  Automatic delivery can only be enabled
+    after the user has reviewed the rules in JOVADO; portfolio and position
+    events do not belong to this policy.
+    """
+
+    __tablename__ = "telegram_alert_policies"
+    __table_args__ = {"schema": "india"}
+
+    policy_key: Mapped[str] = mapped_column(String, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    personal_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    group_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    monthly_plan_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    upcoming_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    focus_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    active_priority_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
