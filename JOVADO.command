@@ -272,7 +272,7 @@ chmod 700 "$fno_candle_refresh_runner"
 chmod 700 "$runtime_root"
 if [[ -f "$runtime_backend/.env" ]]; then chmod 600 "$runtime_backend/.env"; fi
 echo "Preparing database migrations..."
-(cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_BACKEND_DIR="$runtime_backend" "$python_bin" -c 'import os; from alembic.config import Config; from alembic import command; backend_dir=os.environ["JOVADO_BACKEND_DIR"]; cfg=Config(os.path.join(backend_dir, "alembic.ini")); cfg.set_main_option("script_location", os.path.join(backend_dir, "alembic")); cfg.set_main_option("prepend_sys_path", backend_dir); command.upgrade(cfg, "head")')
+(cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_BACKEND_DIR="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" "$python_bin" -c 'import os; from alembic.config import Config; from alembic import command; backend_dir=os.environ["JOVADO_BACKEND_DIR"]; cfg=Config(os.path.join(backend_dir, "alembic.ini")); cfg.set_main_option("script_location", os.path.join(backend_dir, "alembic")); cfg.set_main_option("prepend_sys_path", backend_dir); command.upgrade(cfg, "head")')
 
 # A normal Desktop double-click keeps a healthy unchanged API running.  A
 # source update replaces it once, only after the updated runtime and database
@@ -291,7 +291,7 @@ elif (( backend_source_changed )); then
 fi
 if (( start_api )); then
   echo "Starting JOVADO API..."
-  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_RUNTIME_STAMP="$backend_source_stamp" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
+  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
 fi
 
 # Do not run app.main on 8020: it would start a second setup-monitor worker.

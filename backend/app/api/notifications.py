@@ -1,0 +1,258 @@
+"""Local-first Telegram notification setup and explicit test delivery."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from re import compile as re_compile
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+import os
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, SecretStr, field_validator
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from app.core.config import BACKEND_ENV_FILE, settings
+from app.db.base import get_db
+from app.db.models.telegram import TelegramDelivery, TelegramRecipient
+from app.services.telegram_bot import TelegramBotClient, TelegramBotError
+
+
+router = APIRouter(prefix="/api/notifications", tags=["notifications"])
+
+DEFAULT_SUBSCRIPTIONS = {
+    "scanner_results": True,
+    "cycle_radar": True,
+    "trade_gate": True,
+    "position_updates": True,
+}
+CHAT_ID_PATTERN = re_compile(r"^-?\d{3,20}$")
+TOKEN_LINE = re_compile(r"^TELEGRAM_BOT_TOKEN=.*$", flags=0)
+
+
+class BotTokenRequest(BaseModel):
+    bot_token: str = Field(min_length=10, max_length=256)
+
+    @field_validator("bot_token")
+    @classmethod
+    def valid_token_shape(cls, value: str) -> str:
+        token = value.strip()
+        if ":" not in token:
+            raise ValueError("Enter the bot token supplied by BotFather.")
+        return token
+
+
+class RecipientRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=64)
+    chat_id: str = Field(min_length=3, max_length=20)
+    recipient_type: str = "PERSONAL"
+    enabled: bool = True
+    subscriptions: dict[str, bool] = Field(default_factory=lambda: DEFAULT_SUBSCRIPTIONS.copy())
+
+    @field_validator("chat_id")
+    @classmethod
+    def valid_chat_id(cls, value: str) -> str:
+        chat_id = value.strip()
+        if not CHAT_ID_PATTERN.fullmatch(chat_id):
+            raise ValueError("Telegram chat ID must be a number. Group IDs may begin with a minus sign.")
+        return chat_id
+
+    @field_validator("recipient_type")
+    @classmethod
+    def valid_recipient_type(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in {"PERSONAL", "GROUP"}:
+            raise ValueError("Recipient type must be PERSONAL or GROUP.")
+        return normalized
+
+
+class RecipientPatchRequest(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=64)
+    enabled: bool | None = None
+    subscriptions: dict[str, bool] | None = None
+
+
+class TestMessageRequest(BaseModel):
+    recipient_id: str = Field(min_length=1, max_length=80)
+
+
+def _token() -> str | None:
+    secret = settings.telegram_bot_token
+    return secret.get_secret_value().strip() if secret else None
+
+
+def _recipient_payload(recipient: TelegramRecipient) -> dict[str, object]:
+    return {
+        "recipient_id": recipient.recipient_id,
+        "label": recipient.label,
+        "chat_id": recipient.chat_id,
+        "recipient_type": recipient.recipient_type,
+        "enabled": recipient.enabled,
+        "subscriptions": recipient.subscriptions or {},
+        "created_at": recipient.created_at.isoformat() if recipient.created_at else None,
+    }
+
+
+def _delivery_payload(delivery: TelegramDelivery) -> dict[str, object]:
+    return {
+        "delivery_id": delivery.delivery_id,
+        "recipient_id": delivery.recipient_id,
+        "category": delivery.category,
+        "status": delivery.status,
+        "message_preview": delivery.message_preview,
+        "error_message": delivery.error_message,
+        "created_at": delivery.created_at.isoformat() if delivery.created_at else None,
+    }
+
+
+def _save_bot_token_locally(token: str) -> None:
+    """Atomically upsert the local token without ever returning it to a client."""
+    path = Path(BACKEND_ENV_FILE)
+    existing = path.read_text(encoding="utf-8") if path.exists() else ""
+    lines = existing.splitlines()
+    replacement = f"TELEGRAM_BOT_TOKEN={token}"
+    found = False
+    rewritten: list[str] = []
+    for line in lines:
+        if TOKEN_LINE.fullmatch(line):
+            rewritten.append(replacement)
+            found = True
+        else:
+            rewritten.append(line)
+    if not found:
+        if rewritten and rewritten[-1] != "":
+            rewritten.append("")
+        rewritten.append(replacement)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as staged:
+        staged.write("\n".join(rewritten).rstrip("\n") + "\n")
+        staged_path = Path(staged.name)
+    os.chmod(staged_path, 0o600)
+    staged_path.replace(path)
+    os.chmod(path, 0o600)
+
+
+@router.get("/telegram")
+def telegram_status(db: Session = Depends(get_db)):
+    recipients = db.scalars(select(TelegramRecipient).order_by(TelegramRecipient.created_at.asc())).all()
+    deliveries = db.scalars(select(TelegramDelivery).order_by(desc(TelegramDelivery.created_at)).limit(12)).all()
+    configured = bool(_token())
+    return {
+        "configured": configured,
+        "mode": "MANUAL_TEST_ONLY",
+        "automatic_alerts_enabled": False,
+        "recipients": [_recipient_payload(recipient) for recipient in recipients],
+        "recent_deliveries": [_delivery_payload(delivery) for delivery in deliveries],
+        "next_step": (
+            "Connect your local bot, then add one personal recipient for each separate Telegram account."
+            if not configured
+            else "Use a test message for each personal recipient. Automatic scanner alerts stay off until you approve them."
+        ),
+    }
+
+
+@router.post("/telegram/bot-token")
+def save_bot_token(payload: BotTokenRequest):
+    _save_bot_token_locally(payload.bot_token)
+    # Pydantic settings are loaded once during startup. Update only this
+    # in-memory backend process too, so the user does not have to restart just
+    # to verify the bot or discover chats.
+    settings.telegram_bot_token = SecretStr(payload.bot_token)
+    return {"configured": True, "message": "Bot token saved locally. It is never shown again in JOVADO."}
+
+
+@router.post("/telegram/verify-bot")
+def verify_bot():
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=409, detail="Connect the Telegram bot first.")
+    try:
+        bot = TelegramBotClient(token).get_me()
+    except TelegramBotError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"connected": True, "bot_name": bot.get("first_name") or bot.get("username") or "Telegram bot"}
+
+
+@router.post("/telegram/discover-chats")
+def discover_chats():
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=409, detail="Connect the Telegram bot first.")
+    try:
+        chats = TelegramBotClient(token).discover_chats()
+    except TelegramBotError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"chats": chats, "note": "Only chats that have sent your bot a message can appear here."}
+
+
+@router.post("/telegram/recipients", status_code=201)
+def add_recipient(payload: RecipientRequest, db: Session = Depends(get_db)):
+    duplicate = db.scalar(select(TelegramRecipient).where(TelegramRecipient.chat_id == payload.chat_id))
+    if duplicate:
+        raise HTTPException(status_code=409, detail="This Telegram chat is already in your notification list.")
+    recipient = TelegramRecipient(
+        recipient_id=f"tg_{uuid4().hex}",
+        label=payload.label.strip(),
+        chat_id=payload.chat_id,
+        recipient_type=payload.recipient_type,
+        enabled=payload.enabled,
+        subscriptions={**DEFAULT_SUBSCRIPTIONS, **payload.subscriptions},
+    )
+    db.add(recipient)
+    db.commit()
+    db.refresh(recipient)
+    return _recipient_payload(recipient)
+
+
+@router.patch("/telegram/recipients/{recipient_id}")
+def update_recipient(recipient_id: str, payload: RecipientPatchRequest, db: Session = Depends(get_db)):
+    recipient = db.get(TelegramRecipient, recipient_id)
+    if not recipient:
+        raise HTTPException(status_code=404, detail="Telegram recipient was not found.")
+    if payload.label is not None:
+        recipient.label = payload.label.strip()
+    if payload.enabled is not None:
+        recipient.enabled = payload.enabled
+    if payload.subscriptions is not None:
+        recipient.subscriptions = {**DEFAULT_SUBSCRIPTIONS, **payload.subscriptions}
+    db.commit()
+    db.refresh(recipient)
+    return _recipient_payload(recipient)
+
+
+@router.post("/telegram/test-message")
+def send_test_message(payload: TestMessageRequest, db: Session = Depends(get_db)):
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=409, detail="Connect the Telegram bot first.")
+    recipient = db.get(TelegramRecipient, payload.recipient_id)
+    if not recipient:
+        raise HTTPException(status_code=404, detail="Telegram recipient was not found.")
+    if not recipient.enabled:
+        raise HTTPException(status_code=409, detail="Enable this recipient before sending a test.")
+
+    message = "JOVADO Telegram connection confirmed. This is a manual test message; automatic alerts are still off."
+    delivery = TelegramDelivery(
+        delivery_id=f"tgd_{uuid4().hex}",
+        event_key=f"manual-test:{uuid4().hex}",
+        recipient_id=recipient.recipient_id,
+        category="MANUAL_TEST",
+        message_preview=message,
+        status="QUEUED",
+        attempted_at=datetime.now(timezone.utc),
+    )
+    db.add(delivery)
+    db.flush()
+    try:
+        delivery.provider_message_id = TelegramBotClient(token).send_message(recipient.chat_id, message)
+        delivery.status = "SENT"
+        delivery.delivered_at = datetime.now(timezone.utc)
+    except TelegramBotError as exc:
+        delivery.status = "FAILED"
+        delivery.error_message = str(exc)
+        db.commit()
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    db.commit()
+    return {"status": "SENT", "recipient": recipient.label, "delivery": _delivery_payload(delivery)}

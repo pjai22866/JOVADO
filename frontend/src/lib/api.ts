@@ -706,6 +706,79 @@ export function getScannerValidation(scannerId: string): Promise<ScannerValidati
   return scannerWorkspaceFetch(`/scanners/${encodeURIComponent(scannerId)}/validation`);
 }
 
+export type TelegramRecipient = {
+  recipient_id: string;
+  label: string;
+  chat_id: string;
+  recipient_type: "PERSONAL" | "GROUP";
+  enabled: boolean;
+  subscriptions: Record<string, boolean>;
+  created_at: string | null;
+};
+
+export type TelegramDelivery = {
+  delivery_id: string;
+  recipient_id: string;
+  category: string;
+  status: "QUEUED" | "SENT" | "FAILED";
+  message_preview: string;
+  error_message: string | null;
+  created_at: string | null;
+};
+
+export type TelegramStatus = {
+  configured: boolean;
+  mode: "MANUAL_TEST_ONLY";
+  automatic_alerts_enabled: boolean;
+  recipients: TelegramRecipient[];
+  recent_deliveries: TelegramDelivery[];
+  next_step: string;
+};
+
+export function getTelegramStatus(): Promise<TelegramStatus> {
+  return apiFetch("/api/notifications/telegram");
+}
+
+export function saveTelegramBotToken(botToken: string): Promise<{ configured: boolean; message: string }> {
+  return apiFetch("/api/notifications/telegram/bot-token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bot_token: botToken }),
+  });
+}
+
+export function verifyTelegramBot(): Promise<{ connected: boolean; bot_name: string }> {
+  return apiFetch("/api/notifications/telegram/verify-bot", { method: "POST" });
+}
+
+export function discoverTelegramChats(): Promise<{ chats: { chat_id: string; label: string; recipient_type: "PERSONAL" | "GROUP" }[]; note: string }> {
+  return apiFetch("/api/notifications/telegram/discover-chats", { method: "POST" });
+}
+
+export function addTelegramRecipient(payload: { label: string; chat_id: string; recipient_type: "PERSONAL" | "GROUP" }): Promise<TelegramRecipient> {
+  return apiFetch("/api/notifications/telegram/recipients", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateTelegramRecipient(recipientId: string, payload: { label?: string; enabled?: boolean; subscriptions?: Record<string, boolean> }): Promise<TelegramRecipient> {
+  return apiFetch(`/api/notifications/telegram/recipients/${encodeURIComponent(recipientId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendTelegramTest(recipientId: string): Promise<{ status: "SENT"; recipient: string; delivery: TelegramDelivery }> {
+  return apiFetch("/api/notifications/telegram/test-message", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ recipient_id: recipientId }),
+  });
+}
+
 export function runAllLocalScanners(): Promise<{ status: string; native: { status: string; native_scanners?: number; completed?: number; failed?: number }; formulas: { status: string; evaluated_symbols?: number } }> {
   return scannerWorkspaceFetch("/run-all-local", { method: "POST" });
 }

@@ -1,0 +1,54 @@
+"""Local persistence for Telegram recipients and auditable deliveries.
+
+The bot token deliberately does not live in this database.  It remains in
+the local ``backend/.env`` file and is only read by the backend process.
+"""
+from datetime import datetime
+
+from sqlalchemy import Boolean, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+class TelegramRecipient(Base):
+    __tablename__ = "telegram_recipients"
+    __table_args__ = (
+        UniqueConstraint("chat_id", name="uq_telegram_recipient_chat"),
+        {"schema": "india"},
+    )
+
+    recipient_id: Mapped[str] = mapped_column(String, primary_key=True)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    chat_id: Mapped[str] = mapped_column(String, nullable=False)
+    recipient_type: Mapped[str] = mapped_column(String, nullable=False, server_default="PERSONAL")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    subscriptions: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class TelegramDelivery(Base):
+    __tablename__ = "telegram_deliveries"
+    __table_args__ = (
+        UniqueConstraint("event_key", "recipient_id", name="uq_telegram_delivery_event_recipient"),
+        Index("ix_telegram_deliveries_created", "created_at"),
+        {"schema": "india"},
+    )
+
+    delivery_id: Mapped[str] = mapped_column(String, primary_key=True)
+    event_key: Mapped[str] = mapped_column(String, nullable=False)
+    recipient_id: Mapped[str] = mapped_column(
+        ForeignKey("india.telegram_recipients.recipient_id", ondelete="CASCADE"), nullable=False
+    )
+    category: Mapped[str] = mapped_column(String, nullable=False)
+    message_preview: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, server_default="QUEUED")
+    provider_message_id: Mapped[str | None] = mapped_column(String)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    attempted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    delivered_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
