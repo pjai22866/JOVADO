@@ -730,6 +730,10 @@ export type TelegramStatus = {
   configured: boolean;
   mode: "MANUAL_TEST_ONLY";
   automatic_alerts_enabled: boolean;
+  routing_policy: {
+    family_group: { mode: string; allows: string[]; never_allows: string[] };
+    personal: { mode: string; allows: string[] };
+  };
   recipients: TelegramRecipient[];
   recent_deliveries: TelegramDelivery[];
   next_step: string;
@@ -776,6 +780,26 @@ export function sendTelegramTest(recipientId: string): Promise<{ status: "SENT";
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ recipient_id: recipientId }),
+  });
+}
+
+export type TelegramResearchAlert = {
+  symbol: string;
+  status: string;
+  sources: string;
+  reason: string;
+  review_zone?: string | null;
+  invalidation?: string | null;
+  context?: string | null;
+  as_of?: string | null;
+  recipient_types: ("PERSONAL" | "GROUP")[];
+};
+
+export function sendTelegramResearchAlert(payload: TelegramResearchAlert): Promise<{ message: string; sent: { recipient: string; recipient_type: "PERSONAL" | "GROUP" }[]; failed: { recipient: string; error: string }[] }> {
+  return apiFetch("/api/notifications/telegram/research-alert", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
 }
 

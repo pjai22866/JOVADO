@@ -17,6 +17,7 @@ from app.core.config import BACKEND_ENV_FILE, settings
 from app.db.base import get_db
 from app.db.models.telegram import TelegramDelivery, TelegramRecipient
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
+from app.services.telegram_alerts import ResearchAlert, deliver_manual_research_alert
 
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
@@ -75,6 +76,40 @@ class RecipientPatchRequest(BaseModel):
 
 class TestMessageRequest(BaseModel):
     recipient_id: str = Field(min_length=1, max_length=80)
+
+
+class ResearchAlertRequest(BaseModel):
+    """A deliberately family-safe stock research message.
+
+    The API does not expose quantity, capital, P&L, booked profit or any other
+    private portfolio field.  Those belong to the private-only notification
+    stream that will be wired separately.
+    """
+    symbol: str = Field(min_length=1, max_length=32)
+    status: str = Field(min_length=1, max_length=48)
+    sources: str = Field(min_length=1, max_length=180)
+    reason: str = Field(min_length=1, max_length=420)
+    review_zone: str | None = Field(default=None, max_length=140)
+    invalidation: str | None = Field(default=None, max_length=140)
+    context: str | None = Field(default=None, max_length=280)
+    as_of: str | None = Field(default=None, max_length=64)
+    recipient_types: list[str] = Field(default_factory=lambda: ["PERSONAL", "GROUP"], min_length=1, max_length=2)
+
+    @field_validator("symbol")
+    @classmethod
+    def normalise_symbol(cls, value: str) -> str:
+        symbol = value.strip().upper()
+        if not re_compile(r"^[A-Z0-9&._-]{1,32}$").fullmatch(symbol):
+            raise ValueError("Use a valid stock symbol.")
+        return symbol
+
+    @field_validator("recipient_types")
+    @classmethod
+    def validate_recipient_types(cls, values: list[str]) -> list[str]:
+        normalised = sorted({value.strip().upper() for value in values})
+        if not normalised or any(value not in {"PERSONAL", "GROUP"} for value in normalised):
+            raise ValueError("Choose Personal, Family group, or both.")
+        return normalised
 
 
 def _token() -> str | None:
@@ -143,6 +178,17 @@ def telegram_status(db: Session = Depends(get_db)):
         "configured": configured,
         "mode": "MANUAL_TEST_ONLY",
         "automatic_alerts_enabled": False,
+        "routing_policy": {
+            "family_group": {
+                "mode": "USER_APPROVED_RESEARCH_ONLY",
+                "allows": ["scanner and GCD research", "review zone", "technical context", "generic invalidation reference"],
+                "never_allows": ["portfolio", "quantity", "capital", "actual entries", "position stop loss", "partial exits", "P&L"],
+            },
+            "personal": {
+                "mode": "PRIVATE_CHANNEL",
+                "allows": ["research alerts", "future position updates", "future portfolio summaries"],
+            },
+        },
         "recipients": [_recipient_payload(recipient) for recipient in recipients],
         "recent_deliveries": [_delivery_payload(delivery) for delivery in deliveries],
         "next_step": (
@@ -256,3 +302,34 @@ def send_test_message(payload: TestMessageRequest, db: Session = Depends(get_db)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     db.commit()
     return {"status": "SENT", "recipient": recipient.label, "delivery": _delivery_payload(delivery)}
+
+
+@router.post("/telegram/research-alert")
+def send_research_alert(payload: ResearchAlertRequest, db: Session = Depends(get_db)):
+    """Send an explicitly approved, family-safe research alert.
+
+    There is intentionally no scheduler or scanner hook here. A user action is
+    required for every group delivery until a separate high-priority policy is
+    approved and implemented.
+    """
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=409, detail="Connect the Telegram bot first.")
+    result = deliver_manual_research_alert(
+        db,
+        token,
+        ResearchAlert(
+            symbol=payload.symbol,
+            status=payload.status.strip(),
+            sources=payload.sources.strip(),
+            reason=payload.reason.strip(),
+            review_zone=payload.review_zone.strip() if payload.review_zone and payload.review_zone.strip() else None,
+            invalidation=payload.invalidation.strip() if payload.invalidation and payload.invalidation.strip() else None,
+            context=payload.context.strip() if payload.context and payload.context.strip() else None,
+            as_of=payload.as_of.strip() if payload.as_of and payload.as_of.strip() else None,
+        ),
+        payload.recipient_types,
+    )
+    if not result["sent"] and result["failed"]:
+        raise HTTPException(status_code=502, detail="Telegram could not deliver this research alert.")
+    return result

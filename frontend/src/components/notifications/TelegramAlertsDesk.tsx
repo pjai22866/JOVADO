@@ -7,6 +7,7 @@ import {
   discoverTelegramChats,
   getTelegramStatus,
   saveTelegramBotToken,
+  sendTelegramResearchAlert,
   sendTelegramTest,
   TelegramStatus,
   updateTelegramRecipient,
@@ -27,6 +28,9 @@ export function TelegramAlertsDesk() {
   const [foundChats, setFoundChats] = useState<DiscoverableChat[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [research, setResearch] = useState({ symbol: "", status: "Ready for review", sources: "", reason: "", review_zone: "", invalidation: "", context: "", as_of: new Date().toISOString().slice(0, 10) });
+  const [sendPersonalResearch, setSendPersonalResearch] = useState(true);
+  const [sendFamilyResearch, setSendFamilyResearch] = useState(true);
 
   const refresh = useCallback(async () => {
     try {
@@ -112,17 +116,34 @@ export function TelegramAlertsDesk() {
     finally { setBusy(null); }
   }
 
+  async function shareResearch(event: FormEvent) {
+    event.preventDefault();
+    const recipientTypes: ("PERSONAL" | "GROUP")[] = [
+      ...(sendPersonalResearch ? ["PERSONAL" as const] : []),
+      ...(sendFamilyResearch ? ["GROUP" as const] : []),
+    ];
+    if (!recipientTypes.length) { setMessage("Choose at least one destination."); return; }
+    setBusy("research-share"); setMessage(null);
+    try {
+      const result = await sendTelegramResearchAlert({ ...research, recipient_types: recipientTypes });
+      const sentTo = result.sent.map((recipient) => recipient.recipient).join(", ");
+      setMessage(sentTo ? `Research alert sent to ${sentTo}.` : result.failed[0]?.error || "No enabled receiver was available.");
+      await refresh();
+    } catch (error) { setMessage(humanError(error)); await refresh(); }
+    finally { setBusy(null); }
+  }
+
   const recipients = data?.recipients ?? [];
   const knownChatIds = new Set(recipients.map((recipient) => recipient.chat_id));
 
   return <div className="mx-auto max-w-7xl px-4 py-7 md:px-6">
     <section className="rounded-2xl border p-5 md:p-7" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
-      <p className="text-xs font-bold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Personal notification setup</p>
+      <p className="text-xs font-bold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Private alerts and family research</p>
       <div className="mt-2 flex flex-wrap items-start justify-between gap-4">
-        <div><h1 className="text-3xl font-bold">Telegram alerts</h1><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Connect one bot to your own Telegram accounts first. The same account on two phones needs only one receiver because Telegram already keeps both devices in sync.</p></div>
+        <div><h1 className="text-3xl font-bold">Telegram alerts</h1><p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Personal receivers are your private channel. The family group receives only stock-research alerts that you approve; it never receives portfolio, quantity, entry, exit or P&amp;L data.</p></div>
         <span className="rounded-full px-3 py-2 text-xs font-bold" style={{ backgroundColor: data?.configured ? "var(--accent-dim)" : "color-mix(in srgb, var(--down-text) 16%, transparent)", color: data?.configured ? "var(--accent-up-text)" : "var(--down-text)" }}>{data?.configured ? "BOT CONNECTED" : "BOT NOT CONNECTED"}</span>
       </div>
-      <div className="mt-5 rounded-xl border p-4 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><strong>Safe start:</strong> Automatic scanner and trade alerts are off. First confirm a test message on every personal receiver. Family-group delivery can be added later without changing these personal receivers.</div>
+      <div className="mt-5 rounded-xl border p-4 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><strong>Safe start:</strong> Automatic scanner and trade alerts are off. Family research is sent only when you approve it below. Private position and portfolio alerts stay personal-only when their event wiring is added.</div>
     </section>
 
     {message ? <p className="mt-4 rounded-lg border px-4 py-3 text-sm" role="status" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)", color: "var(--text-secondary)" }}>{message}</p> : null}
@@ -141,6 +162,26 @@ export function TelegramAlertsDesk() {
         <form className="mt-4 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]" onSubmit={addRecipient}><label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Receiver label</span><input required value={label} onChange={(event) => setLabel(event.target.value)} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label><label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Telegram chat ID</span><input required value={chatId} onChange={(event) => setChatId(event.target.value)} placeholder="Example: 123456789" className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label><button type="submit" disabled={busy !== null || !chatId.trim()} className="mt-5 min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy === "recipient" ? "Adding…" : "Add receiver"}</button></form>
       </section>
     </div>
+
+    <section className="mt-5 rounded-2xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+      <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Approved sharing</p><h2 className="mt-1 text-xl font-bold">Send a research alert</h2><p className="mt-1 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Use this after you filter or review a stock in GCD, Scanner Workspace, Combined Radar or Watchlist. It creates a research-only message, never a personal trade update.</p></div><span className="rounded-full px-3 py-2 text-xs font-bold" style={{ backgroundColor: "var(--surface-raised)", color: "var(--text-secondary)" }}>USER APPROVAL REQUIRED</span></div>
+      <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="text-xs font-bold uppercase tracking-[0.12em]" style={{ color: "var(--accent-up-text)" }}>Family group</p><p className="mt-2 text-sm">Research source, reason, review zone and general risk reference.</p><p className="mt-2 text-xs" style={{ color: "var(--down-text)" }}>Never: portfolio, quantity, entry record, exits or P&amp;L.</p></article>
+        <article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="text-xs font-bold uppercase tracking-[0.12em]" style={{ color: "var(--accent-up-text)" }}>Personal Telegram</p><p className="mt-2 text-sm">Receives the same research idea now. Private position and portfolio notifications will be added only here.</p></article>
+      </div>
+      <form className="mt-5 grid gap-3 lg:grid-cols-2" onSubmit={shareResearch}>
+        <label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Stock symbol</span><input required value={research.symbol} onChange={(event) => setResearch((value) => ({ ...value, symbol: event.target.value.toUpperCase() }))} placeholder="Example: TEXINFRA" className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label>
+        <label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Research status</span><select value={research.status} onChange={(event) => setResearch((value) => ({ ...value, status: event.target.value }))} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }}><option>Ready for review</option><option>High-priority research</option><option>Watch closely</option><option>Cycle aligned</option></select></label>
+        <label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Source / evidence</span><input required value={research.sources} onChange={(event) => setResearch((value) => ({ ...value, sources: event.target.value }))} placeholder="Example: GCD Cycle + CSS + Scanner overlap" className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label>
+        <label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Review / buy zone</span><input value={research.review_zone} onChange={(event) => setResearch((value) => ({ ...value, review_zone: event.target.value }))} placeholder="Example: Review near ₹96–₹100" className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label>
+        <label className="lg:col-span-2"><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Why it is on the radar</span><textarea required value={research.reason} onChange={(event) => setResearch((value) => ({ ...value, reason: event.target.value }))} placeholder="Example: Bullish GCD window is active and the stock is showing scanner overlap with technical alignment." className="min-h-24 w-full rounded-lg border px-3 py-2 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label>
+        <label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Invalidation reference</span><input value={research.invalidation} onChange={(event) => setResearch((value) => ({ ...value, invalidation: event.target.value }))} placeholder="Example: Review again below ₹92" className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label>
+        <label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Context</span><input value={research.context} onChange={(event) => setResearch((value) => ({ ...value, context: event.target.value }))} placeholder="Optional chart or sector context" className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label>
+        <label><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>As-of date</span><input value={research.as_of} onChange={(event) => setResearch((value) => ({ ...value, as_of: event.target.value }))} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)" }} /></label>
+        <fieldset className="flex flex-wrap items-center gap-4 rounded-lg border px-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><legend className="sr-only">Recipients</legend><label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={sendPersonalResearch} onChange={(event) => setSendPersonalResearch(event.target.checked)} /> Personal</label><label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={sendFamilyResearch} onChange={(event) => setSendFamilyResearch(event.target.checked)} /> Family group</label></fieldset>
+        <div className="lg:col-span-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="max-w-3xl text-xs leading-5" style={{ color: "var(--text-secondary)" }}>Message preview: <strong>JOVADO • Research candidate</strong> · {research.symbol || "SYMBOL"} — {research.status} · source, reason, optional review zone and invalidation reference · research-only disclaimer. No personal trade or portfolio values are included.</p><button type="submit" disabled={!data?.configured || busy !== null} className="min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy === "research-share" ? "Sending…" : "Send approved research alert"}</button></div>
+      </form>
+    </section>
 
     <section className="mt-5 rounded-2xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
       <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-lg font-bold">Personal delivery list</h2><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>{recipients.length ? "Test every enabled receiver before we turn on any market alert." : "No personal receiver has been added yet."}</p></div><span className="rounded-full px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: "var(--surface-raised)", color: "var(--text-secondary)" }}>{recipients.length} personal {recipients.length === 1 ? "receiver" : "receivers"}</span></div>

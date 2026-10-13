@@ -2,6 +2,7 @@ import httpx
 import pytest
 
 from app.services import telegram_bot
+from app.services.telegram_alerts import ResearchAlert, compose_research_alert
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
 
 
@@ -65,3 +66,23 @@ def test_telegram_client_uses_provider_error_without_exposing_token(monkeypatch)
     with pytest.raises(TelegramBotError, match="Unauthorized") as error:
         TelegramBotClient("123456:fixture-token-not-real").get_me()
     assert "fixture-token-not-real" not in str(error.value)
+
+
+def test_research_alert_message_has_research_context_but_no_private_trade_fields():
+    message = compose_research_alert(
+        ResearchAlert(
+            symbol="TEXINFRA",
+            status="Ready for review",
+            sources="GCD Cycle + CSS",
+            reason="Cycle and technical evidence are aligned.",
+            review_zone="₹96–₹100",
+            invalidation="Review below ₹92",
+            as_of="2026-10-13",
+        )
+    )
+    assert "TEXINFRA — Ready for review" in message
+    assert "Source: GCD Cycle + CSS" in message
+    assert "Review zone: ₹96–₹100" in message
+    assert "Research alert only" in message
+    assert "quantity" not in message.lower()
+    assert "p&l" not in message.lower()
