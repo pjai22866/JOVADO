@@ -21,9 +21,9 @@ class TelegramBotClient:
             raise TelegramBotError("Telegram bot token is not configured.")
         self._base_url = f"https://api.telegram.org/bot{token.strip()}"
 
-    def _request(self, endpoint: str, payload: dict[str, Any] | None = None) -> Any:
+    def _request(self, endpoint: str, payload: dict[str, Any] | None = None, *, timeout_seconds: float = 12.0) -> Any:
         try:
-            with httpx.Client(timeout=12.0) as client:
+            with httpx.Client(timeout=timeout_seconds) as client:
                 response = client.post(f"{self._base_url}/{endpoint}", json=payload)
         except httpx.HTTPError as exc:
             raise TelegramBotError("Telegram could not be reached. Check your internet connection and try again.") from exc
@@ -63,11 +63,13 @@ class TelegramBotClient:
             chats[chat_id] = {"chat_id": chat_id, "label": title, "recipient_type": chat_type}
         return sorted(chats.values(), key=lambda item: (item["recipient_type"], item["label"].lower()))
 
-    def get_updates(self, *, offset: int | None = None) -> list[dict[str, Any]]:
-        payload: dict[str, Any] = {"timeout": 0, "allowed_updates": ["message", "callback_query"]}
+    def get_updates(self, *, offset: int | None = None, timeout_seconds: int = 0) -> list[dict[str, Any]]:
+        """Read updates, optionally using Telegram's efficient long poll."""
+        wait = max(0, min(int(timeout_seconds), 50))
+        payload: dict[str, Any] = {"timeout": wait, "allowed_updates": ["message", "callback_query"]}
         if offset is not None:
             payload["offset"] = offset
-        result = self._request("getUpdates", payload)
+        result = self._request("getUpdates", payload, timeout_seconds=max(12.0, wait + 10.0))
         return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
 
     def answer_callback_query(self, callback_query_id: str) -> None:

@@ -57,7 +57,7 @@ market_refresh_check="$runtime_scripts/maybe_run_market_refresh.py"
 weekly_market_report_runner="$runtime_scripts/run_weekly_market_report.sh"
 monthly_seasonality_runner="$runtime_scripts/run_monthly_seasonality_refresh.sh"
 fno_candle_refresh_runner="$runtime_scripts/run_fno_candle_refresh.sh"
-telegram_command_runner="$runtime_scripts/run_telegram_command_poll.sh"
+telegram_command_runner="$runtime_scripts/run_telegram_command_listener.sh"
 market_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.market-refresh.plist"
 weekly_market_report_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.weekly-market-report.plist"
 monthly_seasonality_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.monthly-seasonality-refresh.plist"
@@ -263,7 +263,7 @@ if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$proje
   exit 1
 fi
 mkdir -p "$runtime_scripts"
-if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$project_dir/scripts/poll_telegram_commands.py" "$project_dir/scripts/run_telegram_command_poll.sh" "$runtime_scripts/"; then
+if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$project_dir/scripts/poll_telegram_commands.py" "$project_dir/scripts/run_telegram_command_poll.sh" "$project_dir/scripts/run_telegram_command_listener.sh" "$runtime_scripts/"; then
   echo "JOVADO could not prepare its after-market refresh job."
   exit 1
 fi
@@ -480,9 +480,10 @@ PLIST
   launchctl bootstrap "gui/$(id -u)" "$fno_candle_refresh_launch_agent" >/dev/null 2>&1 || \
     echo "JOVADO could not activate the F&O candle schedule; it will retry on the next launch."
 
-  # Telegram commands are read by a short, locked process. It exits after one
-  # request; it does not hold a permanent connection or wake the market-data
-  # stack. STOP_JOVADO.command unloads this helper too.
+  # Telegram commands use one small long-poll process while JOVADO is open.
+  # Telegram holds the wait, so the Mac stays idle between messages. The
+  # process never starts Docker or a market refresh; STOP_JOVADO.command
+  # unloads it immediately.
   cat > "$telegram_command_launch_agent" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -491,7 +492,8 @@ PLIST
   <key>Label</key><string>com.jaimin.jovado.telegram-commands</string>
   <key>ProgramArguments</key>
   <array><string>$telegram_command_runner</string></array>
-  <key>StartInterval</key><integer>120</integer>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>/tmp/jovado-telegram-commands-launchd.log</string>
   <key>StandardErrorPath</key><string>/tmp/jovado-telegram-commands-launchd.log</string>
 </dict>

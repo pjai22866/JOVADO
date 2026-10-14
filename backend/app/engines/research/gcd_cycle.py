@@ -179,12 +179,17 @@ def _month_audit(history: pd.DataFrame, months: list[int]) -> list[dict]:
         if not returns:
             continue
         positive = sum(value > 0 for value in returns)
+        negative = sum(value <= 0 for value in returns)
         out.append({
             "month": month,
             "month_name": names[month - 1],
             "years": len(returns),
+            "positive_years": positive,
+            "negative_years": negative,
             "average_return_pct": round(sum(returns) / len(returns), 2),
             "median_return_pct": round(float(median(returns)), 2),
+            "best_return_pct": round(max(returns), 2),
+            "worst_return_pct": round(min(returns), 2),
             "win_rate_pct": round(positive / len(returns) * 100, 1),
         })
     return out
@@ -748,7 +753,11 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         priority += 12 if seasonality["status"] == "ALIGNED" else 4 if seasonality["status"] == "PARTIAL" else 0
         priority += technical_aligned * 6
         priority -= 8 if technical_conflicting else 0
-        public_cycle = {key: value for key, value in cycle.items() if key not in {"annual_results", "unavailable_years"}}
+        # The Radar is calculated once after market and is the source used by
+        # the mobile bot. Persist the evidence behind the score as well, so a
+        # Telegram detail request can be immediate and never needs to rerun a
+        # symbol's historical calculation during a conversation.
+        public_cycle = dict(cycle)
         participation = _participation_context(history, cycle)
         rows.append({
             "symbol": symbol,
@@ -758,6 +767,8 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
             "seasonality": {
                 "status": seasonality["status"],
                 "summary": seasonality["summary"],
+                "months": seasonality["months"],
+                "all_months": _month_audit(history, list(range(1, 13))),
             },
             "technical": {
                 "daily": {

@@ -281,9 +281,8 @@ def discover_chats():
 def process_gcd_commands(db: Session = Depends(get_db)):
     """Run one explicit local Telegram GCD command check.
 
-    The regular two-minute helper performs the same safe check.  This button
-    lets the user receive a reply immediately after sending a command, without
-    waiting for the next short background pass.
+    The local listener normally handles messages as they arrive while JOVADO
+    is running. This button is a safe immediate fallback after a fresh launch.
     """
     token = _token()
     if not token:

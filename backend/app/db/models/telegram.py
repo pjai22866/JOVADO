@@ -94,3 +94,27 @@ class TelegramBotCursor(Base):
     updated_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+class TelegramCommandSession(Base):
+    """The opt-in command mode for one verified Telegram user.
+
+    Telegram groups are useful for broadcast alerts but are not a safe place
+    for a person's research details.  The session is therefore keyed by the
+    Telegram sender id and points to that person's enabled private recipient.
+    Any command they happen to send from a group is still answered only in
+    their private chat.
+    """
+
+    __tablename__ = "telegram_command_sessions"
+    __table_args__ = {"schema": "india"}
+
+    telegram_user_id: Mapped[str] = mapped_column(String, primary_key=True)
+    recipient_id: Mapped[str] = mapped_column(
+        ForeignKey("india.telegram_recipients.recipient_id", ondelete="CASCADE"), nullable=False
+    )
+    mode: Mapped[str | None] = mapped_column(String)
+    last_symbol: Mapped[str | None] = mapped_column(String)
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
