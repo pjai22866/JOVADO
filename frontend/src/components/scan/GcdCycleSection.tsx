@@ -317,6 +317,13 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
     </article>;
   }
   const { plan, technical, sector, participation, fno } = context;
+  const preCycleDelivery = participation.pre_cycle_delivery ?? {
+    signal: "UNAVAILABLE",
+    reason: "Pre-cycle delivery will appear after the next completed Radar refresh.",
+    five_vs_20d: null,
+    fifteen_vs_20d: null,
+    above_baseline_days_15: null,
+  };
   const deliveryTone = participation.delivery.trend === "RISING" ? "up" : participation.delivery.trend === "FALLING" ? "down" : "warning" as const;
   const fnoTone = fno.signal === "LONG_BUILDUP" || fno.signal === "SHORT_COVERING" ? "up" : fno.signal === "SHORT_BUILDUP" || fno.signal === "LONG_UNWINDING" ? "down" : "warning" as const;
   const sectorTone = sector.nifty_relative.outperformance_pct === null ? "warning" : sector.nifty_relative.outperformance_pct >= 0 ? "up" : "down";
@@ -341,7 +348,7 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
       <TechnicalEvidence label="Weekly" data={technical.weekly} />
     </div>
 
-    <div className="mt-3 grid gap-3 lg:grid-cols-2 xl:grid-cols-4">
+    <div className="mt-3 grid gap-3 lg:grid-cols-2 xl:grid-cols-5">
       <EvidenceCard eyebrow="SECTOR & RELATIVE" title={sector.sector ?? "Sector unavailable"} tone={sectorTone}>
         <EvidenceLine label="Industry" value={sector.industry ?? "—"} />
         <EvidenceLine label="vs Nifty 50" value={sector.nifty_relative.outperformance_pct === null ? "Unavailable" : `${maybePct(sector.nifty_relative.outperformance_pct)} over ${sector.nifty_relative.sessions}D`} tone={sectorTone} />
@@ -351,6 +358,11 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
         <EvidenceLine label="Today / 20D avg" value={participation.delivery.today_pct === null ? "Unavailable" : `${participation.delivery.today_pct.toFixed(1)}% / ${participation.delivery.avg_20d_pct?.toFixed(1) ?? "—"}%`} />
         <EvidenceLine label="vs own 20D" value={participation.delivery.vs_own_20d === null ? "—" : `${participation.delivery.vs_own_20d.toFixed(2)}×`} tone={deliveryTone} />
         {participation.delivery.reason && <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{participation.delivery.reason}</p>}
+      </EvidenceCard>
+      <EvidenceCard eyebrow="PRE-CYCLE DELIVERY" title={readable(preCycleDelivery.signal)} tone={preCycleDelivery.signal === "BUILDING" ? "up" : preCycleDelivery.signal === "FADING" ? "down" : "warning"}>
+        <EvidenceLine label="5D / 15D vs own 20D" value={preCycleDelivery.five_vs_20d === null ? "—" : `${preCycleDelivery.five_vs_20d.toFixed(2)}× / ${preCycleDelivery.fifteen_vs_20d?.toFixed(2) ?? "—"}×`} />
+        <EvidenceLine label="Above normal days" value={preCycleDelivery.above_baseline_days_15 === null ? "—" : `${preCycleDelivery.above_baseline_days_15}/15`} />
+        <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{preCycleDelivery.reason}</p>
       </EvidenceCard>
       <EvidenceCard eyebrow="VOLUME & LIQUIDITY" title={participation.volume.status === "READY" ? "Local participation" : "Unavailable"}>
         <EvidenceLine label="Volume vs 20D" value={participation.volume.vs_own_20d === null ? "—" : `${participation.volume.vs_own_20d.toFixed(2)}×`} tone={participation.volume.vs_own_20d !== null && participation.volume.vs_own_20d >= 1.2 ? "up" : undefined} />

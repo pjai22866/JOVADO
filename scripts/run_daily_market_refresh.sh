@@ -98,7 +98,18 @@ print -r -- "$(date '+%Y-%m-%d %H:%M:%S') source refresh started" >> "$refresh_l
 # Source first, then import/recompute. A source failure is logged, but does
 # not discard the existing confirmed database. daily_pipeline will mark its
 # freshness stale and will not generate a new 'fresh' report from old data.
-if ! run_refresh_stage "$python_bin" "$source_refresh_runner"; then
+source_refresh_ok=0
+# A single short retry handles a transient provider/DNS failure without
+# creating a permanent background loop or running during the trading day.
+for source_attempt in 1 2; do
+  if run_refresh_stage "$python_bin" "$source_refresh_runner"; then
+    source_refresh_ok=1
+    break
+  fi
+  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') source refresh attempt $source_attempt failed" >> "$refresh_log"
+  [[ "$source_attempt" -lt 2 ]] && sleep 20
+done
+if [[ "$source_refresh_ok" -ne 1 ]]; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') source refresh failed; retaining prior confirmed data" >> "$refresh_log"
 else
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') source refresh finished" >> "$refresh_log"

@@ -291,7 +291,61 @@ def _technical_context(history: pd.DataFrame, direction: str) -> dict:
     }
 
 
-def _participation_context(history: pd.DataFrame) -> dict:
+def _pre_cycle_delivery_context(history: pd.DataFrame, cycle: dict | None, delivery_rows: pd.DataFrame) -> dict:
+    """Measure whether delivery was building *before* the relevant cycle.
+
+    This is deliberately a separate confirmation.  It never changes the
+    historical GCD win rate or turns a cycle into an order.  Far-away calendar
+    windows are marked as not yet relevant instead of inventing a verdict from
+    an unrelated recent fortnight.
+    """
+    if cycle is None:
+        return {
+            "status": "NOT_REQUESTED", "signal": "UNAVAILABLE", "reason": "No cycle window was selected.",
+            "avg_5d_pct": None, "avg_15d_pct": None, "avg_20d_pct": None,
+            "five_vs_20d": None, "fifteen_vs_20d": None, "above_baseline_days_15": None,
+        }
+    state = str(cycle.get("state") or "UPCOMING")
+    days_to_window = int(cycle.get("days_to_window") or 0)
+    if state == "UPCOMING" and days_to_window > 20:
+        return {
+            "status": "NOT_YET_RELEVANT", "signal": "WAIT", "reason": "The cycle is more than 20 calendar days away, so pre-cycle delivery is not evaluated yet.",
+            "avg_5d_pct": None, "avg_15d_pct": None, "avg_20d_pct": None,
+            "five_vs_20d": None, "fifteen_vs_20d": None, "above_baseline_days_15": None,
+        }
+    if len(delivery_rows) < 20:
+        return {
+            "status": "UNAVAILABLE", "signal": "UNAVAILABLE", "reason": "At least 20 delivery observations are needed for a pre-cycle baseline.",
+            "avg_5d_pct": None, "avg_15d_pct": None, "avg_20d_pct": None,
+            "five_vs_20d": None, "fifteen_vs_20d": None, "above_baseline_days_15": None,
+        }
+    trailing = delivery_rows.tail(20).copy()
+    avg_5d = float(trailing["deliv_pct"].tail(5).mean())
+    avg_15d = float(trailing["deliv_pct"].tail(15).mean())
+    avg_20d = float(trailing["deliv_pct"].mean())
+    five_ratio = avg_5d / avg_20d if avg_20d > 0 else None
+    fifteen_ratio = avg_15d / avg_20d if avg_20d > 0 else None
+    above_days = int((trailing["deliv_pct"].tail(15) >= avg_20d).sum())
+    if (five_ratio or 0) >= 1.05 and (fifteen_ratio or 0) >= 1.02 and above_days >= 8:
+        signal = "BUILDING"
+    elif (five_ratio or 0) <= 0.95 and (fifteen_ratio or 0) <= 0.98:
+        signal = "FADING"
+    else:
+        signal = "NEUTRAL"
+    return {
+        "status": "ACTIVE_WINDOW" if state == "ACTIVE" else "PRE_CYCLE_WINDOW",
+        "signal": signal,
+        "reason": "5D and 15D delivery are compared with the stock's own 20D delivery baseline; this is confirmation only, not an entry signal.",
+        "avg_5d_pct": _number(avg_5d, 1),
+        "avg_15d_pct": _number(avg_15d, 1),
+        "avg_20d_pct": _number(avg_20d, 1),
+        "five_vs_20d": _number(five_ratio, 2),
+        "fifteen_vs_20d": _number(fifteen_ratio, 2),
+        "above_baseline_days_15": above_days,
+    }
+
+
+def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> dict:
     """Delivery, volume and liquidity from the imported daily NSE rows.
 
     A stock's delivery percentage is compared with its own normal rather
@@ -312,8 +366,10 @@ def _participation_context(history: pd.DataFrame) -> dict:
     if len(delivery_rows) == 0:
         delivery = {
             "status": "UNAVAILABLE",
+            "data_as_of": None,
             "today_pct": None,
             "avg_5d_pct": None,
+            "avg_15d_pct": None,
             "avg_20d_pct": None,
             "vs_own_20d": None,
             "trend": "UNAVAILABLE",
@@ -322,6 +378,7 @@ def _participation_context(history: pd.DataFrame) -> dict:
     else:
         current = float(delivery_rows["deliv_pct"].iloc[-1])
         avg_5d = float(delivery_rows["deliv_pct"].tail(5).mean())
+        avg_15d = float(delivery_rows["deliv_pct"].tail(15).mean())
         avg_20d = float(delivery_rows["deliv_pct"].tail(20).mean())
         if len(delivery_rows) < 20:
             trend = "INSUFFICIENT_HISTORY"
@@ -333,8 +390,10 @@ def _participation_context(history: pd.DataFrame) -> dict:
             trend = "STABLE"
         delivery = {
             "status": "READY",
+            "data_as_of": delivery_rows["DATE"].iloc[-1].date().isoformat(),
             "today_pct": _number(current, 1),
             "avg_5d_pct": _number(avg_5d, 1),
+            "avg_15d_pct": _number(avg_15d, 1),
             "avg_20d_pct": _number(avg_20d, 1),
             "vs_own_20d": _number(current / avg_20d, 2) if avg_20d > 0 else None,
             "trend": trend,
@@ -380,6 +439,7 @@ def _participation_context(history: pd.DataFrame) -> dict:
 
     return {
         "delivery": delivery,
+        "pre_cycle_delivery": _pre_cycle_delivery_context(history, cycle, delivery_rows),
         "volume": {
             "status": "READY" if current_volume is not None and avg_volume is not None else "UNAVAILABLE",
             "today": current_volume,
@@ -541,7 +601,7 @@ def _decision_context(symbol: str, history: pd.DataFrame, cycle: dict) -> dict:
         "plan": _decision_plan(cycle, technical),
         "technical": technical,
         "sector": _sector_context(symbol, history),
-        "participation": _participation_context(history),
+        "participation": _participation_context(history, cycle),
         "fno": _fo_context(symbol),
     }
 
@@ -667,7 +727,6 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         for direction in ("bullish", "bearish")
         if any(cycle["direction"] == direction for cycle in selected.values())
     }
-    participation = _participation_context(history)
     for cycle in selected.values():
         seasonality = _seasonality_confirmation(history, cycle)
         technical = technical_by_direction[cycle["direction"]]
@@ -690,6 +749,7 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         priority += technical_aligned * 6
         priority -= 8 if technical_conflicting else 0
         public_cycle = {key: value for key, value in cycle.items() if key not in {"annual_results", "unavailable_years"}}
+        participation = _participation_context(history, cycle)
         rows.append({
             "symbol": symbol,
             "stage": stage,
@@ -715,6 +775,7 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
             },
             "participation": {
                 "delivery": participation["delivery"],
+                "pre_cycle_delivery": participation["pre_cycle_delivery"],
                 "volume": participation["volume"],
                 "obv": participation["obv"],
                 "reaction": participation["reaction"],

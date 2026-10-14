@@ -55,7 +55,7 @@ import logging
 import json
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -94,7 +94,7 @@ from app.services.scanner_formula_runner import run_user_formula_scanners
 from app.services.market_reports import generate_market_report
 from app.services.telegram_alerts import dispatch_gcd_cycle_alerts
 from app.core.config import settings
-from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
+from app.services.market_data_freshness import latest_completed_market_date, market_source_freshness
 from app.db.base import SessionLocal
 from app.db.models.market_refresh_run import MarketRefreshRun
 from app.db.models.prices import Price
@@ -105,7 +105,6 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[5]
 _SYNC_SCRIPT = str(_PROJECT_ROOT / "scripts" / "sync_sqlite_daily.py")
 _PIPELINE_KEY = "daily_market_refresh"
 _INDIA_TIME = ZoneInfo("Asia/Kolkata")
-_AFTER_MARKET_REFRESH_TIME = (16, 0)
 
 
 def _safe_json(value: object) -> dict:
@@ -168,74 +167,12 @@ def _record_refresh_finish(
 
 
 def _latest_completed_market_date(now: datetime) -> tuple[date | None, str | None]:
-    """Return the newest NSE session whose daily candle should be complete.
-
-    Before the after-market window, the newest valid target is the prior NSE
-    session. After that window it is today's session. This keeps a morning
-    app launch from incorrectly expecting a candle that is still forming.
-    """
-    refresh_hour, refresh_minute = _AFTER_MARKET_REFRESH_TIME
-    candidate = now.date()
-    if (now.hour, now.minute) < (refresh_hour, refresh_minute):
-        candidate -= timedelta(days=1)
-
-    for _ in range(14):
-        try:
-            calendar = build_nse_capital_market_calendar(candidate.year)
-            if calendar.session_for(candidate) is not None:
-                return candidate, None
-        except ValueError:
-            # Calendars beyond the verified manifest use a conservative
-            # weekday fallback. A future holiday will not be claimed as a
-            # confirmed session until its official calendar is added.
-            if candidate.weekday() < 5:
-                return candidate, "Verified NSE calendar unavailable; using weekday fallback."
-        candidate -= timedelta(days=1)
-    return None, "No completed NSE capital-market session could be resolved."
+    """Compatibility wrapper retained for the existing pipeline audit."""
+    return latest_completed_market_date(now)
 
 
 def _market_source_freshness() -> dict:
-    """Prove that the latest completed source candle exists before reporting.
-
-    A successful incremental sync can legitimately move zero rows when the
-    legacy writer has not finished yet.  Treating that as fresh would create a
-    plausible but incorrect after-market report, so freshness is checked
-    against the current NSE session and the actual newest local price date.
-    """
-    now = datetime.now(_INDIA_TIME)
-    expected_date, calendar_note = _latest_completed_market_date(now)
-    if expected_date is None:
-        return {
-            "expected_market_date": None,
-            "latest_price_date": None,
-            "fresh": False,
-            "reason": calendar_note,
-        }
-
-    try:
-        with SessionLocal() as db:
-            latest_price_date = db.scalar(select(func.max(Price.date)))
-    except SQLAlchemyError as exc:
-        return {
-            "expected_market_date": expected_date.isoformat(),
-            "latest_price_date": None,
-            "fresh": False,
-            "reason": f"Could not verify the latest local price date: {exc}",
-        }
-
-    fresh = latest_price_date == expected_date
-    return {
-        "expected_market_date": expected_date.isoformat(),
-        "latest_price_date": latest_price_date.isoformat() if latest_price_date else None,
-        "fresh": fresh,
-        "reason": (
-            calendar_note
-            if fresh and calendar_note
-            else None
-            if fresh
-            else "Latest local price date does not match the latest completed NSE session."
-        ),
-    }
+    return market_source_freshness()
 
 
 def run_daily_pipeline() -> dict:

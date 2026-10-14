@@ -13,6 +13,7 @@ type DirectionFilter = "all" | GcdDirection;
 type ConfirmationFilter = "all" | "seasonality" | "technical" | "both";
 type EvidenceFilter = "all" | "proven";
 type MonthFilter = "all" | number;
+type RadarView = "cards" | "matrix";
 
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -57,6 +58,23 @@ function closeLabel(value: number | null | undefined) {
   return value == null ? "Unavailable" : `₹${new Intl.NumberFormat("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)}`;
 }
 
+function confirmationText(value: string) {
+  return readable(value).replace("For Review", "");
+}
+
+function ConfirmationMatrix({ candidates, onOpen }: { candidates: GcdRadarCandidate[]; onOpen: (candidate: GcdRadarCandidate) => void }) {
+  return <div className="overflow-x-auto rounded-2xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+    <table className="min-w-[980px] w-full text-left text-xs">
+      <caption className="caption-top px-4 py-3 text-left text-sm" style={{ color: "var(--text-secondary)" }}>Every matching cycle remains visible here. “Building” means delivery has risen versus the stock’s own 20-day baseline before or during the relevant cycle window; it is research context, not a trade call.</caption>
+      <thead style={{ backgroundColor: "var(--surface-raised)", color: "var(--text-secondary)" }}><tr>{["Stock", "GCD evidence", "Seasonality", "Daily", "Weekly", "Pre-cycle delivery", "Volume", "OBV", "Review"].map((label) => <th key={label} className="whitespace-nowrap border-b px-3 py-3 font-bold" style={{ borderColor: "var(--border)" }}>{label}</th>)}</tr></thead>
+      <tbody>{candidates.map((candidate) => {
+        const preCycle = candidate.participation?.pre_cycle_delivery;
+        return <tr key={`${candidate.symbol}-${candidate.cycle.cycle_id}`} className="border-b last:border-0" style={{ borderColor: "var(--border)" }}><td className="px-3 py-3 font-mono font-bold" style={{ color: "var(--text-primary)" }}>{candidate.symbol}</td><td className="px-3 py-3">{candidate.cycle.sample_years}Y · {candidate.cycle.win_rate_pct.toFixed(0)}%</td><td className="px-3 py-3" style={{ color: candidate.seasonality.status === "ALIGNED" ? "var(--accent-up-text)" : "var(--warning-text)" }}>{confirmationText(candidate.seasonality.status)}</td><td className="px-3 py-3" style={{ color: alignmentTone(candidate.technical.daily.cycle_alignment) }}>{confirmationText(candidate.technical.daily.cycle_alignment)}</td><td className="px-3 py-3" style={{ color: alignmentTone(candidate.technical.weekly.cycle_alignment) }}>{confirmationText(candidate.technical.weekly.cycle_alignment)}</td><td className="px-3 py-3" style={{ color: preCycle?.signal === "BUILDING" ? "var(--accent-up-text)" : preCycle?.signal === "FADING" ? "var(--down-text)" : "var(--warning-text)" }}>{preCycle ? `${confirmationText(preCycle.signal)}${preCycle.five_vs_20d !== null ? ` · ${preCycle.five_vs_20d.toFixed(2)}×` : ""}` : "Refresh pending"}</td><td className="px-3 py-3">{candidate.participation?.volume.vs_own_20d?.toFixed(2) ?? "—"}×</td><td className="px-3 py-3">{confirmationText(candidate.participation?.obv.trend ?? "UNAVAILABLE")}</td><td className="px-3 py-3"><button type="button" onClick={() => onOpen(candidate)} className="rounded-lg border px-2.5 py-1.5 font-bold" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Open</button></td></tr>;
+      })}</tbody>
+    </table>
+  </div>;
+}
+
 function CandidateLiveChart({ symbol }: { symbol: string }) {
   const [report, setReport] = useState<SymbolResearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -88,7 +106,14 @@ function CandidateLiveChart({ symbol }: { symbol: string }) {
 }
 
 function CandidateRow({ candidate, dataAsOf, onOpen }: { candidate: GcdRadarCandidate; dataAsOf?: string; onOpen: () => void }) {
-  const { cycle, seasonality, technical } = candidate;
+  const { cycle, seasonality, technical, participation } = candidate;
+  const preCycleDelivery = participation?.pre_cycle_delivery ?? {
+    signal: "UNAVAILABLE",
+    reason: "Pre-cycle delivery will appear after the next completed Radar refresh.",
+    five_vs_20d: null,
+    fifteen_vs_20d: null,
+    above_baseline_days_15: null,
+  };
   const timing = cycle.state === "ACTIVE" ? "Active now" : `Starts in ${cycle.days_to_window}D`;
   const [chartOpen, setChartOpen] = useState(false);
   return <article className="rounded-2xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
@@ -96,12 +121,14 @@ function CandidateRow({ candidate, dataAsOf, onOpen }: { candidate: GcdRadarCand
       <div><div className="flex items-center gap-2"><h3 className="font-mono text-base font-bold" style={{ color: "var(--text-primary)" }}>{candidate.symbol}</h3><span className="rounded-full px-2 py-0.5 text-xs font-bold" style={{ color: stageTone(candidate.stage), backgroundColor: "var(--surface-raised)" }}>{stageCopy[candidate.stage]}</span></div><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{candidate.sector ?? "Sector unavailable"} · {timing}</p></div>
       <div className="flex flex-wrap gap-2"><button type="button" onClick={() => setChartOpen((open) => !open)} aria-expanded={chartOpen} className="rounded-xl border px-3 py-2 text-sm font-bold" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}>{chartOpen ? "Hide research chart" : "Open research chart"}</button><button type="button" onClick={onOpen} className="rounded-xl border px-3 py-2 text-sm font-bold" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Open GCD detail →</button></div>
     </div>
-    <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
+    <div className="mt-4 grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
       <div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Cycle window</p><p className="mt-1 font-semibold" style={{ color: "var(--text-primary)" }}>{formatDisplayDate(cycle.anchor_date)} · {cycle.direction === "bullish" ? "Bullish" : "Bearish"}</p></div>
       <div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Last confirmed close</p><p className="mt-1 font-semibold" style={{ color: "var(--text-primary)" }}>{closeLabel(technical.daily.close)}</p><p className="text-xs" style={{ color: "var(--text-secondary)" }}>{dataAsOf ? `As of ${formatDisplayDate(dataAsOf)}` : "As-of date unavailable"}</p></div>
       <div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Historical evidence</p><p className="mt-1 font-semibold" style={{ color: "var(--text-primary)" }}>{cycle.sample_years} years · {cycle.win_rate_pct.toFixed(0)}% win</p><p className="text-xs" style={{ color: cycle.average_return_pct >= 0 ? "var(--accent-up-text)" : "var(--down-text)" }}>{cycle.average_return_pct >= 0 ? "+" : ""}{cycle.average_return_pct.toFixed(2)}% average</p></div>
       <div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Seasonality</p><p className="mt-1 font-semibold" style={{ color: seasonality.status === "ALIGNED" ? "var(--accent-up-text)" : "var(--warning-text)" }}>{readable(seasonality.status)}</p><p className="text-xs leading-4" style={{ color: "var(--text-secondary)" }}>{seasonality.summary}</p></div>
       <div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Technical context</p><p className="mt-1 text-xs">Daily <b style={{ color: alignmentTone(technical.daily.cycle_alignment) }}>{readable(technical.daily.cycle_alignment)}</b> · Weekly <b style={{ color: alignmentTone(technical.weekly.cycle_alignment) }}>{readable(technical.weekly.cycle_alignment)}</b></p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>RSI 14: {technical.daily.rsi14?.toFixed(1) ?? "Unavailable"} / {technical.weekly.rsi14?.toFixed(1) ?? "Unavailable"}</p></div>
+      <div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Pre-cycle delivery</p><p className="mt-1 font-semibold" style={{ color: preCycleDelivery.signal === "BUILDING" ? "var(--accent-up-text)" : preCycleDelivery.signal === "FADING" ? "var(--down-text)" : "var(--warning-text)" }}>{readable(preCycleDelivery.signal)}</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{preCycleDelivery.five_vs_20d === null ? preCycleDelivery.reason : `5D ${preCycleDelivery.five_vs_20d.toFixed(2)}× · 15D ${preCycleDelivery.fifteen_vs_20d?.toFixed(2) ?? "—"}× own 20D · ${preCycleDelivery.above_baseline_days_15 ?? "—"}/15 above normal`}</p></div>
+      <div><p className="text-xs" style={{ color: "var(--text-secondary)" }}>Current participation</p><p className="mt-1 text-xs" style={{ color: "var(--text-primary)" }}>OBV <b>{readable(participation.obv.trend)}</b> · Volume {participation.volume.vs_own_20d?.toFixed(2) ?? "—"}×</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>Delivery through {participation.delivery.data_as_of ? formatDisplayDate(participation.delivery.data_as_of) : "unavailable"}</p></div>
     </div>
     {chartOpen && <CandidateLiveChart symbol={candidate.symbol} />}
   </article>;
@@ -115,6 +142,7 @@ export function GcdCycleRadar({ onOpenCandidate }: { onOpenCandidate: (symbol: s
   const [confirmationFilter, setConfirmationFilter] = useState<ConfirmationFilter>("all");
   const [evidenceFilter, setEvidenceFilter] = useState<EvidenceFilter>("all");
   const [priorityOnly, setPriorityOnly] = useState(false);
+  const [view, setView] = useState<RadarView>("cards");
   const [annualCalendarAvailable, setAnnualCalendarAvailable] = useState(true);
   const [data, setData] = useState<GcdCycleRadar | null>(null);
   const [loading, setLoading] = useState(true);
@@ -192,7 +220,7 @@ export function GcdCycleRadar({ onOpenCandidate }: { onOpenCandidate: (symbol: s
     setPriorityOnly(false);
   };
   return <section className="mt-5 space-y-5">
-    <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-xs font-bold tracking-[.18em]" style={{ color: "var(--accent-up-text)" }}>AUTOMATIC AFTER-MARKET RESEARCH QUEUE</p><h2 className="mt-1 font-[family-name:var(--font-heading)] text-2xl font-bold" style={{ color: "var(--text-primary)" }}>GCD Cycle Radar</h2><p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>Checks every locally stored stock for an active or near-term historical date-window. Seasonality and technical context help order the review queue; this is not an automatic trade call.</p></div><p className="rounded-full px-3 py-2 text-xs font-semibold" style={{ color: "var(--text-secondary)", backgroundColor: "var(--surface-raised)" }}>{data?.data_as_of ? `Data as of ${formatDisplayDate(data.data_as_of)}` : "Refresh status pending"}</p></div>
+    <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-xs font-bold tracking-[.18em]" style={{ color: "var(--accent-up-text)" }}>AUTOMATIC AFTER-MARKET RESEARCH QUEUE</p><h2 className="mt-1 font-[family-name:var(--font-heading)] text-2xl font-bold" style={{ color: "var(--text-primary)" }}>GCD Cycle Radar</h2><p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>Checks every locally stored stock for an active or near-term historical date-window. Seasonality and technical context help order the review queue; this is not an automatic trade call.</p></div><p className="rounded-full px-3 py-2 text-xs font-semibold" style={{ color: "var(--text-secondary)", backgroundColor: "var(--surface-raised)" }}>{data?.data_as_of ? `Radar run ${formatDisplayDate(data.data_as_of)}` : "Refresh status pending"}</p></div>
     <div className="space-y-3 rounded-2xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }} aria-label="Cycle Radar filters">
       <div className="flex flex-wrap items-center gap-2">
         <span className="mr-1 text-xs font-bold tracking-[.12em]" style={{ color: "var(--text-secondary)" }}>WINDOW</span>
@@ -218,15 +246,18 @@ export function GcdCycleRadar({ onOpenCandidate }: { onOpenCandidate: (symbol: s
         {(["all", "proven"] as EvidenceFilter[]).map((value) => <button key={value} type="button" aria-pressed={evidenceFilter === value} onClick={() => { setPriorityOnly(false); setEvidenceFilter(value); }} className="rounded-full px-3 py-2 text-sm font-bold" style={buttonStyle(evidenceFilter === value)}>{value === "all" ? "All evidence" : "5Y+ · 70%+ win"}</button>)}
         <button type="button" aria-pressed={priorityOnly} onClick={selectPriority} className="ml-1 rounded-full border px-3 py-2 text-sm font-bold" style={{ borderColor: "var(--accent-up)", ...buttonStyle(priorityOnly) }}>Today’s priority {priorityCount > 0 ? `(${priorityCount})` : ""}</button>
         <button type="button" onClick={clearFilters} className="rounded-full px-3 py-2 text-sm font-semibold" style={{ color: "var(--text-secondary)" }}>Clear filters</button>
+        <span className="ml-2 text-xs font-bold tracking-[.12em]" style={{ color: "var(--text-secondary)" }}>VIEW</span>
+        {(["cards", "matrix"] as RadarView[]).map((value) => <button key={value} type="button" aria-pressed={view === value} onClick={() => setView(value)} className="rounded-full px-3 py-2 text-sm font-bold" style={buttonStyle(view === value)}>{value === "cards" ? "Cards" : "Confirmation matrix"}</button>)}
       </div>
     </div>
     {!annualCalendarAvailable && <p className="rounded-xl border px-4 py-3 text-sm" role="status" style={{ borderColor: "var(--warning-text)", backgroundColor: "var(--warning-tint-bg)", color: "var(--warning-text)" }}>The current local API is still on the earlier 30-day Radar version. Next 7D / 14D / 30D remains available; the annual month calendar will appear automatically after JOVADO restarts with the update.</p>}
     {loading && <div className="h-72 animate-pulse rounded-2xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--skeleton-bg)" }} />}
     {!loading && error && <div className="rounded-2xl border p-4 text-sm" style={{ borderColor: "var(--down)", color: "var(--down-text)", backgroundColor: "var(--down-tint-bg)" }}><p>{error}</p><button type="button" onClick={() => void load(stageFilter)} className="mt-3 rounded-lg border px-3 py-2 font-bold" style={{ borderColor: "var(--down)", color: "var(--down-text)" }}>Try again</button></div>}
     {!loading && !error && data?.status === "WAITING_FOR_REFRESH" && <div className="rounded-2xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><h3 className="font-semibold" style={{ color: "var(--text-primary)" }}>Waiting for the first completed Cycle Radar refresh</h3><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>{data.message}</p></div>}
+    {!loading && !error && data?.status === "STALE" && <div className="rounded-2xl border p-5" role="status" style={{ borderColor: "var(--warning-text)", backgroundColor: "var(--warning-tint-bg)" }}><h3 className="font-semibold" style={{ color: "var(--warning-text)" }}>GCD confirmation is paused until fresh data is ready</h3><p className="mt-2 text-sm" style={{ color: "var(--text-primary)" }}>{data.message}</p><div className="mt-3 grid gap-2 text-xs sm:grid-cols-3" style={{ color: "var(--text-secondary)" }}><p>Expected market date: {data.freshness?.expected_market_date ? formatDisplayDate(data.freshness.expected_market_date) : "—"}</p><p>Latest price: {data.freshness?.latest_price_date ? formatDisplayDate(data.freshness.latest_price_date) : "—"}</p><p>Radar run: {data.data_as_of ? formatDisplayDate(data.data_as_of) : "—"}</p></div><button type="button" onClick={() => void load(stageFilter)} className="mt-4 rounded-lg border px-3 py-2 text-sm font-bold" style={{ borderColor: "var(--warning-text)", color: "var(--warning-text)" }}>Check again</button></div>}
     {!loading && !error && data?.status === "READY" && <><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[["Ready for review", coverage?.ready_count ?? 0, "var(--accent-up-text)"], ["Watch closely", coverage?.watching_count ?? 0, "var(--warning-text)"], ["Cycle evidence only", coverage?.cycle_only_count ?? 0, "var(--text-secondary)"], ["Showing after filters", candidates.length, "var(--text-primary)"]].map(([label, value, color]) => <div key={String(label)} className="rounded-2xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><p className="text-xs" style={{ color: "var(--text-secondary)" }}>{label}</p><p className="mt-1 text-2xl font-bold" style={{ color: String(color) }}>{value}</p></div>)}</div>
       <p className="text-sm" aria-live="polite" style={{ color: "var(--text-secondary)" }}>Showing {candidates.length.toLocaleString()} of {rangeCandidates.length.toLocaleString()} candidates in {monthFilter === "all" ? `the next ${horizon} days` : `${months[monthFilter - 1]} cycle month`}.</p>
-      <div className="space-y-3">{candidates.map((candidate) => <CandidateRow key={`${candidate.symbol}-${candidate.cycle.cycle_id}`} candidate={candidate} dataAsOf={data.data_as_of} onOpen={() => onOpenCandidate(candidate.symbol, candidate.cycle.cycle_id)} />)}{candidates.length === 0 && <div className="rounded-2xl border p-5 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>No cycle matches these filters. Widen one filter to continue your review; this is not a hidden scan failure.</div>}</div>
+      {view === "matrix" && candidates.length > 0 ? <ConfirmationMatrix candidates={candidates} onOpen={(candidate) => onOpenCandidate(candidate.symbol, candidate.cycle.cycle_id)} /> : <div className="space-y-3">{candidates.map((candidate) => <CandidateRow key={`${candidate.symbol}-${candidate.cycle.cycle_id}`} candidate={candidate} dataAsOf={data.data_as_of} onOpen={() => onOpenCandidate(candidate.symbol, candidate.cycle.cycle_id)} />)}{candidates.length === 0 && <div className="rounded-2xl border p-5 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>No cycle matches these filters. Widen one filter to continue your review; this is not a hidden scan failure.</div>}</div>}
       {coverage && <aside className="rounded-2xl border p-4 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><h3 className="font-semibold" style={{ color: "var(--text-primary)" }}>Coverage audit</h3><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Checked {coverage.analysed_count.toLocaleString()} of {coverage.universe_count.toLocaleString()} stored symbols. {coverage.insufficient_history_count.toLocaleString()} need longer history · {coverage.stale_data_count.toLocaleString()} have stale candles · {coverage.no_window_count.toLocaleString()} have no qualifying window in the annual Radar range · {coverage.processing_error_count.toLocaleString()} processing issue(s).</p>{coverage.issue && <p className="mt-2" style={{ color: "var(--warning-text)" }}>{coverage.issue}</p>}</aside>}</>}
   </section>;
 }

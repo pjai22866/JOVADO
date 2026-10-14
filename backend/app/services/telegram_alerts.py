@@ -168,6 +168,7 @@ def _participation(candidate: dict) -> tuple[int, bool]:
     """Return positive confirmation count and any explicit negative signal."""
     data = candidate.get("participation") or {}
     delivery = data.get("delivery") or {}
+    pre_cycle_delivery = data.get("pre_cycle_delivery") or {}
     volume = data.get("volume") or {}
     obv = data.get("obv") or {}
     reaction = data.get("reaction") or {}
@@ -176,7 +177,11 @@ def _participation(candidate: dict) -> tuple[int, bool]:
         positive += 1
     if float(volume.get("vs_own_20d") or 0) >= 0.80:
         positive += 1
-    if delivery.get("trend") == "RISING" or float(delivery.get("vs_own_20d") or 0) >= 1.10:
+    if (
+        pre_cycle_delivery.get("signal") == "BUILDING"
+        or delivery.get("trend") == "RISING"
+        or float(delivery.get("vs_own_20d") or 0) >= 1.10
+    ):
         positive += 1
     if reaction.get("label") == "ACCUMULATION":
         positive += 1
@@ -217,6 +222,7 @@ def _compose_active_priority(candidate: dict, as_of: date) -> str:
     cycle = candidate.get("cycle") or {}
     participation = candidate.get("participation") or {}
     delivery = participation.get("delivery") or {}
+    pre_cycle_delivery = participation.get("pre_cycle_delivery") or {}
     volume = participation.get("volume") or {}
     obv = participation.get("obv") or {}
     reaction = participation.get("reaction") or {}
@@ -233,6 +239,7 @@ def _compose_active_priority(candidate: dict, as_of: date) -> str:
         f"• OBV: {obv.get('trend', 'Unavailable').title()} · divergence: {obv.get('divergence', 'NONE').title()}",
         f"• Volume: {volume.get('vs_own_20d', '—')}× 20D average",
         f"• Delivery: {delivery.get('trend', 'Unavailable').title()} · 5D {delivery.get('avg_5d_pct', '—')}% / 20D {delivery.get('avg_20d_pct', '—')}%",
+        f"• Pre-cycle delivery: {pre_cycle_delivery.get('signal', 'Unavailable').title()} · 5D {pre_cycle_delivery.get('five_vs_20d', '—')}× / 15D {pre_cycle_delivery.get('fifteen_vs_20d', '—')}× own 20D",
         f"• Price reaction: {reaction.get('label', 'Unavailable').title()}",
         "",
         f"Data as of: {as_of.isoformat()}",

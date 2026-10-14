@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.base import engine
 from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate, GcdCycleRadarRun
+from app.services.market_data_freshness import market_source_freshness
 
 
 _STAGE_ORDER = {"READY_FOR_REVIEW": 0, "WATCH_CLOSELY": 1, "CYCLE_ONLY": 2}
@@ -22,6 +23,19 @@ def _waiting(message: str, horizon_days: int) -> dict:
         "horizon_days": horizon_days,
         "candidates": [],
         "coverage": None,
+    }
+
+
+def _stale(message: str, horizon_days: int, *, data_as_of: str | None, freshness: dict, coverage: dict | None) -> dict:
+    """Never present an old Radar batch as current confirmation."""
+    return {
+        "status": "STALE",
+        "message": message,
+        "data_as_of": data_as_of,
+        "horizon_days": horizon_days,
+        "candidates": [],
+        "coverage": coverage,
+        "freshness": freshness,
     }
 
 
@@ -45,6 +59,32 @@ def get_gcd_cycle_radar(*, horizon_days: int = 30, stage: str = "all") -> dict:
         # A desktop launch can briefly precede migration application.  This is a
         # calm, actionable empty state rather than an opaque server error.
         return _waiting("Cycle Radar is preparing its local research table. It will be available after the next refresh.", horizon_days)
+
+    source_freshness = market_source_freshness()
+    coverage = {
+        "universe_count": run["universe_count"],
+        "analysed_count": run["analysed_count"],
+        "candidate_count": run["candidate_count"],
+        "ready_count": run["ready_count"],
+        "watching_count": run["watching_count"],
+        "cycle_only_count": run["cycle_only_count"],
+        "insufficient_history_count": run["insufficient_history_count"],
+        "stale_data_count": run["stale_data_count"],
+        "no_window_count": run["no_window_count"],
+        "processing_error_count": run["processing_error_count"],
+        "issue": run["issue"],
+        "completed_at": run["completed_at"].isoformat() if run["completed_at"] else None,
+    }
+    batch_is_current = source_freshness["fresh"] and run["as_of_date"].isoformat() == source_freshness["latest_price_date"]
+    if not batch_is_current:
+        reason = source_freshness.get("reason") or "The completed Cycle Radar batch is older than the latest local price data."
+        return _stale(
+            f"GCD confirmation is paused until the next completed after-market Radar refresh. {reason}",
+            horizon_days,
+            data_as_of=run["as_of_date"].isoformat(),
+            freshness=source_freshness,
+            coverage=coverage,
+        )
 
     try:
         # New batches persist one bounded annual calendar per symbol.  Older
@@ -71,20 +111,8 @@ def get_gcd_cycle_radar(*, horizon_days: int = 30, stage: str = "all") -> dict:
             "data_as_of": run["as_of_date"].isoformat(),
             "horizon_days": horizon_days,
             "candidates": candidates,
-            "coverage": {
-                "universe_count": run["universe_count"],
-                "analysed_count": run["analysed_count"],
-                "candidate_count": run["candidate_count"],
-                "ready_count": run["ready_count"],
-                "watching_count": run["watching_count"],
-                "cycle_only_count": run["cycle_only_count"],
-                "insufficient_history_count": run["insufficient_history_count"],
-                "stale_data_count": run["stale_data_count"],
-                "no_window_count": run["no_window_count"],
-                "processing_error_count": run["processing_error_count"],
-                "issue": run["issue"],
-                "completed_at": run["completed_at"].isoformat() if run["completed_at"] else None,
-            },
+            "coverage": coverage,
+            "freshness": source_freshness,
             "note": "This is a historical research queue, not an automatic entry, exit or trade call.",
         }
     except Exception:

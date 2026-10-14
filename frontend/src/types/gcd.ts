@@ -111,6 +111,7 @@ export interface GcdDecisionContext {
   };
   participation: {
     delivery: GcdDeliveryContext;
+    pre_cycle_delivery: GcdPreCycleDeliveryContext;
     volume: GcdVolumeContext;
     liquidity: GcdLiquidityContext;
   };
@@ -128,8 +129,10 @@ export interface GcdRelativeStrength {
 
 export interface GcdDeliveryContext {
   status: "READY" | "UNAVAILABLE";
+  data_as_of?: string | null;
   today_pct: number | null;
   avg_5d_pct: number | null;
+  avg_15d_pct?: number | null;
   avg_20d_pct: number | null;
   vs_own_20d: number | null;
   trend: "RISING" | "FALLING" | "STABLE" | "INSUFFICIENT_HISTORY" | "UNAVAILABLE";
@@ -198,6 +201,30 @@ export interface GcdRadarCandidate {
     daily: GcdTechnicalTimeframe;
     weekly: GcdTechnicalTimeframe;
   };
+  participation: {
+    delivery: GcdDeliveryContext;
+    pre_cycle_delivery: GcdPreCycleDeliveryContext;
+    volume: GcdVolumeContext;
+    obv: {
+      status: "READY" | "UNAVAILABLE";
+      trend: "RISING" | "FALLING" | "FLAT" | "UNAVAILABLE";
+      divergence: "BULLISH" | "BEARISH" | "NONE";
+      price_change_20d_pct: number | null;
+    };
+    reaction: { status: "READY" | "UNAVAILABLE"; label: "ACCUMULATION" | "DISTRIBUTION" | "NEUTRAL"; note: string };
+  };
+}
+
+export interface GcdPreCycleDeliveryContext {
+  status: "PRE_CYCLE_WINDOW" | "ACTIVE_WINDOW" | "NOT_YET_RELEVANT" | "NOT_REQUESTED" | "UNAVAILABLE";
+  signal: "BUILDING" | "FADING" | "NEUTRAL" | "WAIT" | "UNAVAILABLE";
+  reason: string;
+  avg_5d_pct: number | null;
+  avg_15d_pct: number | null;
+  avg_20d_pct: number | null;
+  five_vs_20d: number | null;
+  fifteen_vs_20d: number | null;
+  above_baseline_days_15: number | null;
 }
 
 export interface GcdRadarCoverage {
@@ -215,12 +242,20 @@ export interface GcdRadarCoverage {
   completed_at: string | null;
 }
 
+export interface GcdRadarFreshness {
+  expected_market_date: string | null;
+  latest_price_date: string | null;
+  fresh: boolean;
+  reason: string | null;
+}
+
 export interface GcdCycleRadar {
-  status: "READY" | "WAITING_FOR_REFRESH";
+  status: "READY" | "WAITING_FOR_REFRESH" | "STALE";
   message?: string;
   note?: string;
   data_as_of?: string;
   horizon_days: number;
   candidates: GcdRadarCandidate[];
   coverage: GcdRadarCoverage | null;
+  freshness?: GcdRadarFreshness;
 }
