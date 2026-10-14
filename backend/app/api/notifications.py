@@ -17,7 +17,7 @@ from app.core.config import BACKEND_ENV_FILE, settings
 from app.db.base import get_db
 from app.db.models.telegram import TelegramAlertPolicy, TelegramDelivery, TelegramRecipient
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
-from app.services.telegram_gcd_queries import poll_gcd_commands
+from app.services.telegram_gcd_queries import TELEGRAM_COMMANDS, poll_gcd_commands
 from app.services.telegram_alerts import (
     GCD_POLICY_KEY,
     ResearchAlert,
@@ -250,6 +250,19 @@ def verify_bot():
     except TelegramBotError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"connected": True, "bot_name": bot.get("first_name") or bot.get("username") or "Telegram bot"}
+
+
+@router.post("/telegram/configure-command-menu")
+def configure_telegram_command_menu():
+    """Put only the available, privacy-reviewed commands in Telegram's / menu."""
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=409, detail="Connect the Telegram bot first.")
+    try:
+        TelegramBotClient(token).set_commands(TELEGRAM_COMMANDS)
+    except TelegramBotError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"status": "READY", "commands": TELEGRAM_COMMANDS}
 
 
 @router.post("/telegram/discover-chats")

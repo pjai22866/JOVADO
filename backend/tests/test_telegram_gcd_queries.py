@@ -1,7 +1,9 @@
 from app.services.telegram_gcd_queries import (
     _command_from_update,
+    _current_delivery_text,
     _freshness_message,
     _full_reply,
+    _pre_cycle_delivery_text,
     _quick_reply,
     suggest_symbols,
 )
@@ -45,6 +47,7 @@ def test_gcd_command_parser_handles_quick_full_and_safe_callback_choices():
     assert _command_from_update({"message": {"chat": {"id": 101}, "text": "/gcd RELIANCE"}}) == ("101", "RELIANCE", False, None)
     assert _command_from_update({"callback_query": {"id": "callback-1", "data": "gcd:q:RELIANCE", "message": {"chat": {"id": -202}}}}) == ("-202", "RELIANCE", False, "callback-1")
     assert _command_from_update({"message": {"chat": {"id": 101}, "text": "/gcd RELIANCE please"}}) is None
+    assert _command_from_update({"message": {"chat": {"id": 101}, "text": "/help"}}) == ("101", "", False, None)
 
 
 def test_quick_and_full_replies_show_exact_cycle_date_not_a_relative_countdown():
@@ -67,3 +70,8 @@ def test_stale_radar_message_never_presents_an_old_confirmation():
     assert "Expected completed market date: 2026-10-13" in message
     assert "Latest GCD Radar run: 2026-10-12" in message
     assert "No old cycle confirmation" in message
+
+
+def test_missing_pre_cycle_delivery_explains_that_the_saved_batch_needs_refresh():
+    assert _pre_cycle_delivery_text({}) == "Pending next completed GCD Radar refresh"
+    assert _current_delivery_text({"trend": "FALLING", "avg_5d_pct": 36.2, "avg_20d_pct": 39.4}) == "Falling · 5D 36.2% / 20D 39.4%"

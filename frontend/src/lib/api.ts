@@ -783,6 +783,10 @@ export function verifyTelegramBot(): Promise<{ connected: boolean; bot_name: str
   return apiFetch("/api/notifications/telegram/verify-bot", { method: "POST" });
 }
 
+export function configureTelegramCommandMenu(): Promise<{ status: "READY"; commands: { command: string; description: string }[] }> {
+  return apiFetch("/api/notifications/telegram/configure-command-menu", { method: "POST" });
+}
+
 export function discoverTelegramChats(): Promise<{ chats: { chat_id: string; label: string; recipient_type: "PERSONAL" | "GROUP" }[]; note: string }> {
   return apiFetch("/api/notifications/telegram/discover-chats", { method: "POST" });
 }

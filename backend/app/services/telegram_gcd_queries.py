@@ -23,7 +23,15 @@ from app.services.telegram_bot import TelegramBotClient, TelegramBotError
 
 CURSOR_KEY = "GCD_COMMANDS"
 _COMMAND = re.compile(r"^/?gcd(?:@\w+)?(?:\s+([A-Za-z0-9&._-]+))?(?:\s+(full))?\s*$", re.IGNORECASE)
+_HELP_COMMAND = re.compile(r"^/?(?:help|start)(?:@\w+)?\s*$", re.IGNORECASE)
 logger = logging.getLogger(__name__)
+
+# This is intentionally a real menu, not a list of future promises.  New
+# commands join only once their backend logic and privacy rules exist.
+TELEGRAM_COMMANDS = [
+    {"command": "gcd", "description": "Check a stock's GCD cycle"},
+    {"command": "help", "description": "Show available JOVADO research commands"},
+]
 
 
 def _readable(value: object | None) -> str:
@@ -35,6 +43,22 @@ def _price(value: object | None) -> str:
         return f"₹{float(value):,.2f}"
     except (TypeError, ValueError):
         return "Unavailable"
+
+
+def _pre_cycle_delivery_text(pre_cycle: dict) -> str:
+    """Give a useful reason instead of a bare, misleading 'Unavailable'."""
+    if not pre_cycle:
+        return "Pending next completed GCD Radar refresh"
+    signal = _readable(pre_cycle.get("signal"))
+    reason = str(pre_cycle.get("reason") or "").strip()
+    return f"{signal} — {reason}" if reason and signal in {"Unavailable", "Wait"} else signal
+
+
+def _current_delivery_text(delivery: dict) -> str:
+    trend = _readable(delivery.get("trend"))
+    if delivery.get("avg_5d_pct") is None and delivery.get("avg_20d_pct") is None:
+        return f"{trend} — {delivery.get('reason') or 'No delivery percentage is stored.'}"
+    return f"{trend} · 5D {delivery.get('avg_5d_pct') if delivery.get('avg_5d_pct') is not None else '—'}% / 20D {delivery.get('avg_20d_pct') if delivery.get('avg_20d_pct') is not None else '—'}%"
 
 
 def _normalise_symbol(value: str) -> str:
@@ -59,6 +83,7 @@ def _help_message() -> str:
         "",
         "Use /gcd SYMBOL for a quick GCD check.",
         "Use /gcd SYMBOL full for the detailed research view.",
+        "Type / to open the available command menu.",
         "",
         "Example: /gcd RELIANCE",
         "",
@@ -102,6 +127,7 @@ def _quick_reply(candidate: dict, data_as_of: str) -> str:
     weekly = technical.get("weekly") or {}
     participation = candidate.get("participation") or {}
     pre_cycle = participation.get("pre_cycle_delivery") or {}
+    delivery = participation.get("delivery") or {}
     volume = participation.get("volume") or {}
     obv = participation.get("obv") or {}
     cycle_state = "Active now" if cycle.get("state") == "ACTIVE" else "Upcoming"
@@ -119,7 +145,8 @@ def _quick_reply(candidate: dict, data_as_of: str) -> str:
         f"Seasonality: {_readable((candidate.get('seasonality') or {}).get('status'))}",
         f"Daily / Weekly: {_readable(daily.get('cycle_alignment'))} / {_readable(weekly.get('cycle_alignment'))}",
         "",
-        f"Pre-cycle delivery: {_readable(pre_cycle.get('signal'))}",
+        f"Pre-cycle delivery: {_pre_cycle_delivery_text(pre_cycle)}",
+        f"Current delivery: {_current_delivery_text(delivery)}",
         f"Volume: {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D · OBV: {_readable(obv.get('trend'))}",
         f"Status: {_readable(candidate.get('stage'))}",
         "",
@@ -158,10 +185,11 @@ def _full_reply(candidate: dict, data_as_of: str) -> str:
         f"• Daily RSI / Weekly RSI: {daily.get('rsi14') if daily.get('rsi14') is not None else '—'} / {weekly.get('rsi14') if weekly.get('rsi14') is not None else '—'}",
         "",
         "Participation before cycle",
-        f"• Delivery: {_readable(pre_cycle.get('signal'))}",
+        f"• Pre-cycle delivery: {_pre_cycle_delivery_text(pre_cycle)}",
         f"• 5D / 15D / 20D delivery: {pre_cycle.get('avg_5d_pct') if pre_cycle.get('avg_5d_pct') is not None else '—'}% / {pre_cycle.get('avg_15d_pct') if pre_cycle.get('avg_15d_pct') is not None else '—'}% / {pre_cycle.get('avg_20d_pct') if pre_cycle.get('avg_20d_pct') is not None else '—'}%",
         f"• 5D / 15D versus own 20D: {pre_cycle.get('five_vs_20d') if pre_cycle.get('five_vs_20d') is not None else '—'}× / {pre_cycle.get('fifteen_vs_20d') if pre_cycle.get('fifteen_vs_20d') is not None else '—'}×",
-        f"• Current delivery / volume / OBV: {_readable(delivery.get('trend'))} / {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× / {_readable(obv.get('trend'))}",
+        f"• Current delivery: {_current_delivery_text(delivery)}",
+        f"• Volume / OBV: {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D / {_readable(obv.get('trend'))}",
         f"• Price reaction: {_readable(reaction.get('label'))}",
         "",
         f"Research status: {_readable(candidate.get('stage'))}",
@@ -247,6 +275,8 @@ def _command_from_update(update: dict) -> tuple[str, str, bool, str | None] | No
     if isinstance(sender, dict) and sender.get("is_bot"):
         return None
     text = str(message.get("text") or "").strip()
+    if _HELP_COMMAND.fullmatch(text):
+        return str(message["chat"]["id"]), "", False, None
     match = _COMMAND.fullmatch(text)
     if not match:
         return None
@@ -281,11 +311,22 @@ def poll_gcd_commands(db: Session, token: str) -> dict[str, int]:
                 if recipient is None:
                     counts["ignored"] += 1
                 elif not symbol:
+                    try:
+                        client.send_chat_action(recipient.chat_id)
+                    except TelegramBotError:
+                        pass
                     if _record_reply(db, recipient, update_id, "GCD_QUERY_HELP", _help_message(), client):
                         counts["replied"] += 1
                     else:
                         counts["failed"] += 1
                 else:
+                    try:
+                        # Telegram renders this as "JOVADO is typing…" while
+                        # the local Radar batch is read. No second placeholder
+                        # message is created in the user's chat.
+                        client.send_chat_action(recipient.chat_id)
+                    except TelegramBotError:
+                        pass
                     category, message, markup = _reply_for_symbol(db, symbol, full)
                     if _record_reply(db, recipient, update_id, category, message, client, markup=markup):
                         counts["replied"] += 1

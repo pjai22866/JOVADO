@@ -75,6 +75,19 @@ def test_command_updates_and_inline_choices_use_the_expected_payload(monkeypatch
     assert calls[1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "gcd:q:RELIANCE"
 
 
+def test_telegram_client_can_register_the_truthful_slash_command_menu(monkeypatch):
+    calls = []
+    response = httpx.Response(200, json={"ok": True, "result": True})
+    monkeypatch.setattr(telegram_bot.httpx, "Client", lambda **_kwargs: FakeClient([response], calls))
+
+    TelegramBotClient("123456:fixture-token-not-real").set_commands([
+        {"command": "gcd", "description": "Check a stock's GCD cycle"},
+        {"command": "help", "description": "Show available commands"},
+    ])
+    assert calls[0][0].endswith("/setMyCommands")
+    assert [item["command"] for item in calls[0][1]["commands"]] == ["gcd", "help"]
+
+
 def test_telegram_client_uses_provider_error_without_exposing_token(monkeypatch):
     calls = []
     response = httpx.Response(401, json={"ok": False, "description": "Unauthorized"})

@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   addTelegramRecipient,
   ApiError,
+  configureTelegramCommandMenu,
   discoverTelegramChats,
   getTelegramStatus,
   processTelegramGcdCommands,
@@ -73,6 +74,15 @@ export function TelegramAlertsDesk() {
       else if (result.failed) setMessage("The command was received, but JOVADO could not send the reply. Check the delivery list below.");
       else setMessage("No new /gcd command was waiting. Send /gcd SYMBOL in Telegram, then try again.");
       await refresh();
+    } catch (error) { setMessage(humanError(error)); }
+    finally { setBusy(null); }
+  }
+
+  async function configureCommandMenu() {
+    setBusy("command-menu"); setMessage(null);
+    try {
+      await configureTelegramCommandMenu();
+      setMessage("Telegram command menu is ready. Open a chat with the bot and type / to see GCD and Help.");
     } catch (error) { setMessage(humanError(error)); }
     finally { setBusy(null); }
   }
@@ -202,7 +212,7 @@ export function TelegramAlertsDesk() {
     <section className="mt-5 rounded-2xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
       <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>On-demand GCD research</p><h2 className="mt-1 text-xl font-bold">Ask JOVADO from Telegram</h2><p className="mt-1 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>From an enabled personal chat or the family group, send <strong>/gcd RELIANCE</strong> for a concise research check, or <strong>/gcd RELIANCE full</strong> for the detailed view.</p></div><span className="rounded-full px-3 py-2 text-xs font-bold" style={{ backgroundColor: "var(--surface-raised)", color: "var(--text-secondary)" }}>RESEARCH ONLY</span></div>
       <div className="mt-4 grid gap-3 md:grid-cols-3"><article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="font-semibold">Exact symbol only</p><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>For a spelling mistake, JOVADO shows confirmed choices. It never guesses a stock result.</p></article><article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="font-semibold">Freshness protected</p><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>If the after-market GCD batch is not current, the reply says refresh pending instead of showing old confirmation.</p></article><article className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="font-semibold">No private data</p><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>The reply contains only stock research. It never includes portfolio, quantity, entry, exit or P&amp;L.</p></article></div>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>JOVADO checks new commands automatically every two minutes while it is running. Use this button after sending a command when you want the reply immediately.</p><button type="button" onClick={() => void processGcdCommands()} disabled={!data?.configured || busy !== null} className="min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy === "gcd-commands" ? "Checking…" : "Check Telegram commands now"}</button></div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><p className="max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>JOVADO checks new commands automatically every two minutes while it is running. While a GCD reply is being prepared, Telegram shows its native <strong>typing…</strong> indicator. Use the buttons below when you want to configure or check immediately.</p><div className="flex flex-wrap gap-2"><button type="button" onClick={() => void configureCommandMenu()} disabled={!data?.configured || busy !== null} className="min-h-11 rounded-lg border px-4 text-sm font-bold disabled:opacity-50" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>{busy === "command-menu" ? "Setting menu…" : "Set Telegram / menu"}</button><button type="button" onClick={() => void processGcdCommands()} disabled={!data?.configured || busy !== null} className="min-h-11 rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{busy === "gcd-commands" ? "Checking…" : "Check Telegram commands now"}</button></div></div>
     </section>
 
     <section className="mt-5 rounded-2xl border p-5" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>

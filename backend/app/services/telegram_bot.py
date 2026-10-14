@@ -73,6 +73,14 @@ class TelegramBotClient:
     def answer_callback_query(self, callback_query_id: str) -> None:
         self._request("answerCallbackQuery", {"callback_query_id": callback_query_id})
 
+    def send_chat_action(self, chat_id: str, action: str = "typing") -> None:
+        """Show a short native Telegram progress indicator while researching."""
+        self._request("sendChatAction", {"chat_id": chat_id, "action": action})
+
+    def set_commands(self, commands: list[dict[str, str]]) -> None:
+        """Register the small, truthful slash-command menu for this bot."""
+        self._request("setMyCommands", {"commands": commands})
+
     def send_message(self, chat_id: str, text: str, *, reply_markup: dict[str, Any] | None = None) -> str | None:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
         if reply_markup:
