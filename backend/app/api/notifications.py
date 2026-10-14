@@ -17,6 +17,7 @@ from app.core.config import BACKEND_ENV_FILE, settings
 from app.db.base import get_db
 from app.db.models.telegram import TelegramAlertPolicy, TelegramDelivery, TelegramRecipient
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
+from app.services.telegram_gcd_queries import poll_gcd_commands
 from app.services.telegram_alerts import (
     GCD_POLICY_KEY,
     ResearchAlert,
@@ -261,6 +262,23 @@ def discover_chats():
     except TelegramBotError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"chats": chats, "note": "Only chats that have sent your bot a message can appear here."}
+
+
+@router.post("/telegram/process-gcd-commands")
+def process_gcd_commands(db: Session = Depends(get_db)):
+    """Run one explicit local Telegram GCD command check.
+
+    The regular two-minute helper performs the same safe check.  This button
+    lets the user receive a reply immediately after sending a command, without
+    waiting for the next short background pass.
+    """
+    token = _token()
+    if not token:
+        raise HTTPException(status_code=409, detail="Connect the Telegram bot first.")
+    try:
+        return {"status": "READY", **poll_gcd_commands(db, token)}
+    except TelegramBotError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/telegram/recipients", status_code=201)

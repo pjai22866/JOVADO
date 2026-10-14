@@ -57,10 +57,12 @@ market_refresh_check="$runtime_scripts/maybe_run_market_refresh.py"
 weekly_market_report_runner="$runtime_scripts/run_weekly_market_report.sh"
 monthly_seasonality_runner="$runtime_scripts/run_monthly_seasonality_refresh.sh"
 fno_candle_refresh_runner="$runtime_scripts/run_fno_candle_refresh.sh"
+telegram_command_runner="$runtime_scripts/run_telegram_command_poll.sh"
 market_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.market-refresh.plist"
 weekly_market_report_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.weekly-market-report.plist"
 monthly_seasonality_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.monthly-seasonality-refresh.plist"
 fno_candle_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.fno-candle-refresh.plist"
+telegram_command_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.telegram-commands.plist"
 launch_agents_dir="/Users/jaimin/Library/LaunchAgents"
 # The launcher opens the currently active delivery page directly, so the user
 # never has to find an old tab or remember a long local URL after a restart.
@@ -261,7 +263,7 @@ if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$proje
   exit 1
 fi
 mkdir -p "$runtime_scripts"
-if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$runtime_scripts/"; then
+if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$project_dir/scripts/poll_telegram_commands.py" "$project_dir/scripts/run_telegram_command_poll.sh" "$runtime_scripts/"; then
   echo "JOVADO could not prepare its after-market refresh job."
   exit 1
 fi
@@ -269,6 +271,7 @@ chmod 700 "$market_refresh_runner"
 chmod 700 "$weekly_market_report_runner"
 chmod 700 "$monthly_seasonality_runner"
 chmod 700 "$fno_candle_refresh_runner"
+chmod 700 "$telegram_command_runner"
 chmod 700 "$runtime_root"
 if [[ -f "$runtime_backend/.env" ]]; then chmod 600 "$runtime_backend/.env"; fi
 echo "Preparing database migrations..."
@@ -476,6 +479,27 @@ PLIST
   launchctl bootout "gui/$(id -u)" "$fno_candle_refresh_launch_agent" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$fno_candle_refresh_launch_agent" >/dev/null 2>&1 || \
     echo "JOVADO could not activate the F&O candle schedule; it will retry on the next launch."
+
+  # Telegram commands are read by a short, locked process. It exits after one
+  # request; it does not hold a permanent connection or wake the market-data
+  # stack. STOP_JOVADO.command unloads this helper too.
+  cat > "$telegram_command_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaimin.jovado.telegram-commands</string>
+  <key>ProgramArguments</key>
+  <array><string>$telegram_command_runner</string></array>
+  <key>StartInterval</key><integer>120</integer>
+  <key>StandardOutPath</key><string>/tmp/jovado-telegram-commands-launchd.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-telegram-commands-launchd.log</string>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$telegram_command_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$telegram_command_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the Telegram command check; use the Telegram page button instead."
 }
 
 install_market_refresh_schedule

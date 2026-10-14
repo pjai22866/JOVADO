@@ -11,6 +11,7 @@ frontend_port=3010
 postgres_container="jovado_postgres"
 refresh_pid_file="/tmp/jovado-market-refresh.lock/active-pid"
 refresh_stop_file="/tmp/jovado-market-refresh.lock/stop-requested"
+telegram_command_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.telegram-commands.plist"
 
 stop_port() {
   local port="$1"
@@ -29,6 +30,11 @@ stop_port "$frontend_port" "JOVADO web"
 stop_port "$backend_port" "JOVADO API"
 stop_port "$fallback_backend_port" "JOVADO fallback API"
 stop_port "$upstox_callback_port" "JOVADO Upstox callback"
+
+# The Telegram helper is a short local check while JOVADO is active.  Unload
+# it here, so it cannot wake the Mac or reach the database after the user has
+# intentionally stopped the application.
+launchctl bootout "gui/$(id -u)" "$telegram_command_launch_agent" >/dev/null 2>&1 || true
 
 # A scheduled/catch-up refresh has no listening port.  Its PID is written by
 # JOVADO's own refresh runner, which lets this shortcut stop only that exact

@@ -63,6 +63,19 @@ class TelegramBotClient:
             chats[chat_id] = {"chat_id": chat_id, "label": title, "recipient_type": chat_type}
         return sorted(chats.values(), key=lambda item: (item["recipient_type"], item["label"].lower()))
 
-    def send_message(self, chat_id: str, text: str) -> str | None:
-        result = self._request("sendMessage", {"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+    def get_updates(self, *, offset: int | None = None) -> list[dict[str, Any]]:
+        payload: dict[str, Any] = {"timeout": 0, "allowed_updates": ["message", "callback_query"]}
+        if offset is not None:
+            payload["offset"] = offset
+        result = self._request("getUpdates", payload)
+        return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
+
+    def answer_callback_query(self, callback_query_id: str) -> None:
+        self._request("answerCallbackQuery", {"callback_query_id": callback_query_id})
+
+    def send_message(self, chat_id: str, text: str, *, reply_markup: dict[str, Any] | None = None) -> str | None:
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        result = self._request("sendMessage", payload)
         return str(result.get("message_id")) if isinstance(result, dict) and result.get("message_id") is not None else None

@@ -787,6 +787,10 @@ export function discoverTelegramChats(): Promise<{ chats: { chat_id: string; lab
   return apiFetch("/api/notifications/telegram/discover-chats", { method: "POST" });
 }
 
+export function processTelegramGcdCommands(): Promise<{ status: "READY"; updates: number; replied: number; ignored: number; failed: number }> {
+  return apiFetch("/api/notifications/telegram/process-gcd-commands", { method: "POST" });
+}
+
 export function addTelegramRecipient(payload: { label: string; chat_id: string; recipient_type: "PERSONAL" | "GROUP" }): Promise<TelegramRecipient> {
   return apiFetch("/api/notifications/telegram/recipients", {
     method: "POST",

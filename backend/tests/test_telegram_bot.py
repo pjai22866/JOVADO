@@ -58,6 +58,23 @@ def test_discover_chats_deduplicates_started_personal_chats(monkeypatch):
     ]
 
 
+def test_command_updates_and_inline_choices_use_the_expected_payload(monkeypatch):
+    calls = []
+    response_iter = iter([
+        httpx.Response(200, json={"ok": True, "result": [{"update_id": 41, "message": {"text": "/gcd RELIANCE"}}]}),
+        httpx.Response(200, json={"ok": True, "result": {"message_id": 72}}),
+    ])
+    monkeypatch.setattr(telegram_bot.httpx, "Client", lambda **_kwargs: FakeClient(response_iter, calls))
+
+    client = TelegramBotClient("123456:fixture-token-not-real")
+    assert client.get_updates(offset=40)[0]["update_id"] == 41
+    assert client.send_message("987654", "Choose a symbol", reply_markup={"inline_keyboard": [[{"text": "Quick RELIANCE", "callback_data": "gcd:q:RELIANCE"}]]}) == "72"
+    assert calls[0][0].endswith("/getUpdates")
+    assert calls[0][1]["offset"] == 40
+    assert calls[0][1]["allowed_updates"] == ["message", "callback_query"]
+    assert calls[1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "gcd:q:RELIANCE"
+
+
 def test_telegram_client_uses_provider_error_without_exposing_token(monkeypatch):
     calls = []
     response = httpx.Response(401, json={"ok": False, "description": "Unauthorized"})

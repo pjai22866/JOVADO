@@ -5,7 +5,7 @@ the local ``backend/.env`` file and is only read by the backend process.
 """
 from datetime import datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -73,6 +73,24 @@ class TelegramAlertPolicy(Base):
     upcoming_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     focus_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     active_priority_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class TelegramBotCursor(Base):
+    """Durable checkpoint for Telegram command updates.
+
+    The lightweight local command worker exits after one poll.  Saving the
+    most recent update id means a relaunch never repeats an old command or
+    sends duplicate research replies.
+    """
+
+    __tablename__ = "telegram_bot_cursors"
+    __table_args__ = {"schema": "india"}
+
+    cursor_key: Mapped[str] = mapped_column(String, primary_key=True)
+    last_update_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
