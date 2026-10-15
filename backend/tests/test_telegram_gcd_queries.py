@@ -9,6 +9,9 @@ from app.services.telegram_gcd_queries import (
     _request_from_update,
     _seasonality_reply,
     _returns_summary,
+    _group_private_result_markup,
+    _group_mode_started_message,
+    _private_setup_message,
     suggest_symbols,
 )
 
@@ -46,8 +49,9 @@ def _candidate():
     }
 
 
-def test_gcd_commands_require_an_exact_symbol_but_offer_close_choices():
-    assert suggest_symbols("relians", ["RELIANCE", "RELIGARE", "TCS"]) == ["RELIANCE", "RELIGARE"]
+def test_gcd_commands_offer_only_transparent_local_symbol_choices():
+    assert suggest_symbols("reli", ["RELIANCE", "RELIGARE", "TCS"]) == ["RELIANCE", "RELIGARE"]
+    assert suggest_symbols("relians", ["RELIANCE", "RELIGARE", "TCS"]) == []
     assert suggest_symbols("", ["RELIANCE"]) == []
 
 
@@ -122,3 +126,26 @@ def test_bare_symbol_is_a_request_that_mode_rules_can_guard():
     assert request is not None
     assert request["kind"] == "symbol"
     assert request["symbol"] == "DEEPINDS"
+
+
+def test_group_replies_explain_next_step_without_disclosing_research():
+    assert "Type one stock symbol here" in _group_mode_started_message()
+    assert "Only you can open your result" in _group_mode_started_message()
+    assert "One-time setup" in _private_setup_message()
+
+
+def test_group_private_result_callback_is_member_bound_and_contains_no_symbol():
+    markup = _group_private_result_markup("gp_0123456789abcdef")
+    assert markup["inline_keyboard"][0][0]["callback_data"] == "gcd:p:gp_0123456789abcdef:q"
+    request = _request_from_update({
+        "callback_query": {
+            "id": "callback-1", "data": "gcd:p:gp_0123456789abcdef:s",
+            "from": {"id": 987654},
+            "message": {"chat": {"id": -100123, "type": "supergroup"}},
+        }
+    })
+    assert request is not None
+    assert request["kind"] == "private_group_result"
+    assert request["query_id"] == "gp_0123456789abcdef"
+    assert request["view"] == "s"
+    assert request["symbol"] == ""

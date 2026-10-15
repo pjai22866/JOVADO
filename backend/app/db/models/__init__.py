@@ -34,7 +34,15 @@ from app.db.models.shoot_demand_alert import ShootDemandAlert
 from app.db.models.staircase_alert import StaircaseAlert
 from app.db.models.tight_base_3w_alert import TightBase3wAlert
 from app.db.models.tight_close_3w_alert import TightClose3wAlert
-from app.db.models.telegram import TelegramAlertPolicy, TelegramBotCursor, TelegramCommandSession, TelegramDelivery, TelegramRecipient
+from app.db.models.telegram import (
+    TelegramAlertPolicy,
+    TelegramBotCursor,
+    TelegramCommandSession,
+    TelegramDelivery,
+    TelegramGroupCommandSession,
+    TelegramPrivateResearchQuery,
+    TelegramRecipient,
+)
 from app.db.models.symbol_heat import SymbolHeat
 from app.db.models.upstox_backfill_job import UpstoxBackfillJob
 from app.db.models.upstox_token import UpstoxToken

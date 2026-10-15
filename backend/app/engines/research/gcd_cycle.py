@@ -7,7 +7,7 @@ invalidation: the final outcome and recovery are reported separately.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from statistics import median
 
 import pandas as pd
@@ -30,6 +30,25 @@ MIN_WIN_RATE = 60.0
 REVIEW_CONTEXT_BEFORE_SESSIONS = 80
 REVIEW_CONTEXT_AFTER_SESSIONS = 20
 DECISION_LOOKBACK_SESSIONS = 20
+
+
+def _json_safe(value: object) -> object:
+    """Convert calendar values before placing cycle evidence in JSONB.
+
+    Annual GCD evidence deliberately retains the real entry/exit dates while
+    calculating.  PostgreSQL JSONB cannot serialize Python ``date`` objects,
+    so persist an ISO value at this explicit boundary rather than dropping any
+    historical evidence from the Radar.
+    """
+    if isinstance(value, (date, datetime, pd.Timestamp)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, tuple):
+        return [_json_safe(item) for item in value]
+    return value
 
 
 def _safe_date(year: int, month: int, day: int) -> date:
@@ -757,7 +776,7 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         # the mobile bot. Persist the evidence behind the score as well, so a
         # Telegram detail request can be immediate and never needs to rerun a
         # symbol's historical calculation during a conversation.
-        public_cycle = dict(cycle)
+        public_cycle = _json_safe(cycle)
         participation = _participation_context(history, cycle)
         rows.append({
             "symbol": symbol,

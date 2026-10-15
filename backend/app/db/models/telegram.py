@@ -118,3 +118,39 @@ class TelegramCommandSession(Base):
     updated_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+
+class TelegramGroupCommandSession(Base):
+    """A short-lived research mode for one person inside one family group.
+
+    The mode remembers that a member has asked for GCD without ever storing a
+    research result in the group. The result itself is released only through a
+    Telegram callback alert after the same member taps a button.
+    """
+
+    __tablename__ = "telegram_group_command_sessions"
+    __table_args__ = {"schema": "india"}
+
+    telegram_user_id: Mapped[str] = mapped_column(String, primary_key=True)
+    group_chat_id: Mapped[str] = mapped_column(String, primary_key=True)
+    mode: Mapped[str | None] = mapped_column(String)
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class TelegramPrivateResearchQuery(Base):
+    """A time-limited, member-bound private result requested from a group."""
+
+    __tablename__ = "telegram_private_research_queries"
+    __table_args__ = (
+        Index("ix_telegram_private_research_queries_expiry", "expires_at"),
+        {"schema": "india"},
+    )
+
+    query_id: Mapped[str] = mapped_column(String, primary_key=True)
+    telegram_user_id: Mapped[str] = mapped_column(String, nullable=False)
+    group_chat_id: Mapped[str] = mapped_column(String, nullable=False)
+    symbol: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False)

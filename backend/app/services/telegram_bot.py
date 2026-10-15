@@ -69,11 +69,18 @@ class TelegramBotClient:
         payload: dict[str, Any] = {"timeout": wait, "allowed_updates": ["message", "callback_query"]}
         if offset is not None:
             payload["offset"] = offset
-        result = self._request("getUpdates", payload, timeout_seconds=max(12.0, wait + 10.0))
+        # Telegram long-polling may hold the connection for the full wait
+        # period.  Keep a generous transport margin so a healthy quiet poll
+        # does not look like an error in the listener log.
+        result = self._request("getUpdates", payload, timeout_seconds=max(30.0, wait + 25.0))
         return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
 
-    def answer_callback_query(self, callback_query_id: str) -> None:
-        self._request("answerCallbackQuery", {"callback_query_id": callback_query_id})
+    def answer_callback_query(self, callback_query_id: str, *, text: str | None = None, show_alert: bool = False) -> None:
+        payload: dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text[:200]
+            payload["show_alert"] = show_alert
+        self._request("answerCallbackQuery", payload)
 
     def send_chat_action(self, chat_id: str, action: str = "typing") -> None:
         """Show a short native Telegram progress indicator while researching."""

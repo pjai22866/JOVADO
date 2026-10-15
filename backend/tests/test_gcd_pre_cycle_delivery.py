@@ -1,8 +1,9 @@
 from datetime import date, timedelta
+import json
 
 import pandas as pd
 
-from app.engines.research.gcd_cycle import _participation_context
+from app.engines.research.gcd_cycle import _json_safe, _participation_context
 
 
 def _history(delivery_values: list[float]) -> pd.DataFrame:
@@ -45,3 +46,16 @@ def test_pre_cycle_delivery_does_not_evaluate_a_far_away_cycle():
     pre_cycle = participation["pre_cycle_delivery"]
     assert pre_cycle["status"] == "NOT_YET_RELEVANT"
     assert pre_cycle["signal"] == "WAIT"
+
+
+def test_cycle_evidence_dates_are_safe_to_store_in_postgres_jsonb():
+    evidence = {
+        "annual_results": [
+            {"entry_date": date(2026, 10, 15), "exit_date": date(2026, 11, 5)},
+        ]
+    }
+
+    stored = _json_safe(evidence)
+
+    assert stored["annual_results"][0]["entry_date"] == "2026-10-15"
+    assert json.loads(json.dumps(stored))["annual_results"][0]["exit_date"] == "2026-11-05"

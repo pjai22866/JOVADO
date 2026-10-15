@@ -1,13 +1,14 @@
 """Safe, local Telegram replies for on-demand GCD research.
 
-The worker only reads commands from enabled JOVADO recipients.  It uses the
-already-completed GCD Radar batch, so a Telegram message can never trigger a
-market download, a live calculation, an order, or a portfolio disclosure.
+The worker only reads commands from enabled JOVADO recipients.  Family-group
+research uses Telegram callback alerts: the group sees no research details and
+only the member who made the request can open their result.  All replies use
+the already-completed GCD Radar batch, so a Telegram message can never trigger
+a market download, a live calculation, an order, or a portfolio disclosure.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
-from difflib import get_close_matches
+from datetime import date, datetime, timedelta, timezone
 import logging
 import re
 from uuid import uuid4
@@ -17,7 +18,14 @@ from sqlalchemy.orm import Session
 
 from app.db.models.prices import Price
 from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate, GcdCycleRadarRun
-from app.db.models.telegram import TelegramBotCursor, TelegramCommandSession, TelegramDelivery, TelegramRecipient
+from app.db.models.telegram import (
+    TelegramBotCursor,
+    TelegramCommandSession,
+    TelegramDelivery,
+    TelegramGroupCommandSession,
+    TelegramPrivateResearchQuery,
+    TelegramRecipient,
+)
 from app.services.market_data_freshness import market_source_freshness
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
 
@@ -90,14 +98,17 @@ def _normalise_symbol(value: str) -> str:
 
 
 def suggest_symbols(query: str, symbols: list[str]) -> list[str]:
-    """Offer explicit choices, never a guessed stock result."""
+    """Offer only transparent local-universe suggestions, never a guess."""
     clean = _normalise_symbol(query)
     if not clean:
         return []
     prefix = [symbol for symbol in symbols if symbol.startswith(clean)]
     contains = [symbol for symbol in symbols if clean in symbol and symbol not in prefix]
-    close = get_close_matches(clean, symbols, n=5, cutoff=0.62)
-    return (prefix + contains + [symbol for symbol in close if symbol not in prefix and symbol not in contains])[:3]
+    # A fuzzy spelling match can point to a different real company (for
+    # example, a partial Deep Industries query previously suggested an
+    # unrelated symbol).  Suggestions are deliberately limited to entries in
+    # JOVADO's own price universe which visibly contain what the user typed.
+    return (prefix + contains)[:3]
 
 
 def _help_message() -> str:
@@ -339,6 +350,24 @@ def _result_markup(symbol: str) -> dict:
     }
 
 
+def _group_private_result_markup(query_id: str) -> dict:
+    """Buttons open a Telegram-only alert, never a public group response."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "View my private result", "callback_data": f"gcd:p:{query_id}:q"},
+            ],
+            [
+                {"text": "Cycle evidence", "callback_data": f"gcd:p:{query_id}:c"},
+                {"text": "Seasonality", "callback_data": f"gcd:p:{query_id}:s"},
+            ],
+            [
+                {"text": "Participation", "callback_data": f"gcd:p:{query_id}:d"},
+            ],
+        ]
+    }
+
+
 def _authorised_personal_recipient(db: Session, sender_id: str, chat_id: str, chat_type: str) -> TelegramRecipient | None:
     """Route every research reply to its owner's direct chat, never a group."""
     if chat_type == "private":
@@ -347,11 +376,71 @@ def _authorised_personal_recipient(db: Session, sender_id: str, chat_id: str, ch
             TelegramRecipient.recipient_type == "PERSONAL",
             TelegramRecipient.enabled.is_(True),
         ))
+
+    # A personal /gcd request creates this binding.  Telegram uses a person's
+    # user id as the message sender in a group, while their direct-chat id is
+    # a separately configured recipient.  Resolve through the durable session
+    # first so a family-group request is safely delivered only to that
+    # person's private JOVADO chat.
+    session = db.get(TelegramCommandSession, sender_id)
+    if session is not None:
+        recipient = db.get(TelegramRecipient, session.recipient_id)
+        if recipient and recipient.recipient_type == "PERSONAL" and recipient.enabled:
+            return recipient
+
+    # Backward-compatible path for an existing installation where the direct
+    # chat id already equals the Telegram sender id.
     return db.scalar(select(TelegramRecipient).where(
         TelegramRecipient.chat_id == sender_id,
         TelegramRecipient.recipient_type == "PERSONAL",
         TelegramRecipient.enabled.is_(True),
     ))
+
+
+def _authorised_group_recipient(db: Session, chat_id: str) -> TelegramRecipient | None:
+    """Return a configured family group for a non-sensitive setup reply."""
+    return db.scalar(select(TelegramRecipient).where(
+        TelegramRecipient.chat_id == chat_id,
+        TelegramRecipient.recipient_type == "GROUP",
+        TelegramRecipient.enabled.is_(True),
+    ))
+
+
+def _private_setup_message() -> str:
+    """Explain the one-time private binding without leaking research data."""
+    return "\n".join([
+        "JOVADO • Private GCD setup",
+        "",
+        "I received your request. GCD research stays private, so its result is sent only to your personal JOVADO Alert chat.",
+        "",
+        "One-time setup:",
+        "1. Open JOVADO Alert in a private chat.",
+        "2. Send /gcd once.",
+        "3. Return here and use /gcd@jovado_jaimin_bot, then type a symbol.",
+        "",
+        "After that, I will acknowledge the request here and send the research result privately.",
+    ])
+
+
+def _group_mode_started_message() -> str:
+    """Confirm group input without putting GCD research in the group."""
+    return "\n".join([
+        "JOVADO • GCD ready",
+        "",
+        "Type one stock symbol here — for example RELIANCE or DEEPINDS.",
+        "JOVADO will put a private-view button in this group. Only you can open your result.",
+        "If Telegram does not pass bare text through, use /gcd RELIANCE directly.",
+    ])
+
+
+def _group_private_result_message(symbol: str) -> str:
+    return "\n".join([
+        "JOVADO • Private GCD result ready",
+        "",
+        symbol,
+        "Tap a button below to view the result privately.",
+        "Only the member who requested it can open it.",
+    ])
 
 
 def _set_gcd_mode(db: Session, sender_id: str, recipient: TelegramRecipient, *, last_symbol: str | None = None) -> None:
@@ -376,6 +465,107 @@ def _clear_mode(db: Session, sender_id: str) -> None:
 def _is_gcd_mode(db: Session, sender_id: str) -> bool:
     session = db.get(TelegramCommandSession, sender_id)
     return bool(session and session.mode == "GCD")
+
+
+def _set_group_gcd_mode(db: Session, sender_id: str, group_chat_id: str) -> None:
+    key = {"telegram_user_id": sender_id, "group_chat_id": group_chat_id}
+    session = db.get(TelegramGroupCommandSession, key)
+    if session is None:
+        session = TelegramGroupCommandSession(**key, mode="GCD")
+        db.add(session)
+    session.mode = "GCD"
+    db.flush()
+
+
+def _clear_group_gcd_mode(db: Session, sender_id: str, group_chat_id: str) -> None:
+    session = db.get(TelegramGroupCommandSession, {"telegram_user_id": sender_id, "group_chat_id": group_chat_id})
+    if session:
+        session.mode = None
+        db.flush()
+
+
+def _is_group_gcd_mode(db: Session, sender_id: str, group_chat_id: str) -> bool:
+    session = db.get(TelegramGroupCommandSession, {"telegram_user_id": sender_id, "group_chat_id": group_chat_id})
+    return bool(session and session.mode == "GCD")
+
+
+def _create_private_group_query(db: Session, sender_id: str, group_chat_id: str, symbol: str) -> TelegramPrivateResearchQuery:
+    query = TelegramPrivateResearchQuery(
+        query_id=f"gp_{uuid4().hex[:20]}",
+        telegram_user_id=sender_id,
+        group_chat_id=group_chat_id,
+        symbol=symbol,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=15),
+    )
+    db.add(query)
+    db.flush()
+    return query
+
+
+def _alert_text(lines: list[str]) -> str:
+    """Telegram private callback alerts have a strict 200-character limit."""
+    text = "\n".join(line for line in lines if line).strip()
+    return text if len(text) <= 200 else f"{text[:197].rstrip()}…"
+
+
+def _private_group_result_alert(db: Session, query: TelegramPrivateResearchQuery, view: str) -> str:
+    candidate, radar = _saved_candidate(db, query.symbol)
+    if radar.get("status") != "READY":
+        return _alert_text([
+            f"{query.symbol} • refresh pending",
+            f"Expected market date: {_date((radar.get('freshness') or {}).get('expected_market_date'))}",
+            "Try again after the completed GCD Radar refresh.",
+        ])
+    if candidate is None:
+        symbols = list(db.scalars(select(Price.symbol).distinct().order_by(Price.symbol)).all())
+        suggestions = suggest_symbols(query.symbol, symbols)
+        suffix = f" Try: {', '.join(suggestions)}." if suggestions else " Send /gcd with a listed symbol."
+        return _alert_text([f"No listed symbol found for {query.symbol}.{suffix}"])
+
+    cycle = candidate.get("cycle") or {}
+    technical = candidate.get("technical") or {}
+    daily = technical.get("daily") or {}
+    weekly = technical.get("weekly") or {}
+    seasonality = candidate.get("seasonality") or {}
+    participation = candidate.get("participation") or {}
+    data_as_of = str(radar.get("data_as_of") or "—")
+    if view == "c":
+        return _alert_text([
+            f"{query.symbol} • Cycle evidence",
+            f"{_readable(cycle.get('state'))} · starts {_date(cycle.get('anchor_date'))}",
+            f"{cycle.get('window_sessions') or '—'} sessions · {cycle.get('sample_years') or '—'} years",
+            f"Win rate {cycle.get('win_rate_pct') or '—'}% · median {cycle.get('median_return_pct') or '—'}%",
+            f"Data through {_date(data_as_of)}",
+        ])
+    if view == "s":
+        months = seasonality.get("months") or []
+        names = ", ".join(str(item.get("month_name")) for item in months[:3] if item.get("month_name")) or "No strong month"
+        return _alert_text([
+            f"{query.symbol} • Seasonality",
+            f"{_readable(seasonality.get('status'))}",
+            f"Favourable months: {names}",
+            f"Data through {_date(data_as_of)}",
+        ])
+    if view == "d":
+        pre_cycle = participation.get("pre_cycle_delivery") or {}
+        delivery = participation.get("delivery") or {}
+        volume = participation.get("volume") or {}
+        obv = participation.get("obv") or {}
+        return _alert_text([
+            f"{query.symbol} • Participation",
+            f"Pre-cycle delivery: {_readable(pre_cycle.get('signal'))}",
+            f"Current delivery: {_readable(delivery.get('trend'))}",
+            f"Volume: {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D · OBV {_readable(obv.get('trend'))}",
+            f"Data through {_date(data_as_of)}",
+        ])
+    return _alert_text([
+        f"{query.symbol} • GCD · {_date(data_as_of)}",
+        f"Close {_price(daily.get('close'))}",
+        f"{_readable(cycle.get('state'))} · {_date(cycle.get('anchor_date'))}",
+        f"{cycle.get('sample_years') or '—'}y · {cycle.get('win_rate_pct') or '—'}% win · {_readable(seasonality.get('status'))}",
+        f"D/W: {_readable(daily.get('cycle_alignment'))} / {_readable(weekly.get('cycle_alignment'))}",
+        f"Status: {_readable(candidate.get('stage'))}",
+    ])
 
 
 def _record_reply(db: Session, recipient: TelegramRecipient, update_id: int, category: str, message: str, client: TelegramBotClient, *, markup: dict | None = None) -> bool:
@@ -491,7 +681,13 @@ def _request_from_update(update: dict) -> dict | None:
         data = str(callback.get("data") or "")
         if not isinstance(chat, dict) or chat.get("id") is None or not isinstance(sender, dict) or sender.get("id") is None:
             return None
-        parts = data.split(":", 2)
+        parts = data.split(":")
+        if len(parts) == 4 and parts[0] == "gcd" and parts[1] == "p" and parts[3] in {"q", "c", "s", "d"}:
+            return {
+                "chat_id": str(chat["id"]), "chat_type": str(chat.get("type") or "private"), "sender_id": str(sender["id"]),
+                "kind": "private_group_result", "query_id": parts[2], "view": parts[3], "symbol": "",
+                "callback_id": str(callback.get("id") or ""), "exit": False,
+            }
         if len(parts) >= 2 and parts[0] == "gcd" and parts[1] in {"q", "f", "h", "s", "x"}:
             return {
                 "chat_id": str(chat["id"]), "chat_type": str(chat.get("type") or "private"), "sender_id": str(sender["id"]),
@@ -523,7 +719,7 @@ def _request_from_update(update: dict) -> dict | None:
 
 
 def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict[str, int]:
-    """Process every approved research request once, always via private DM."""
+    """Process direct GCD research and private, per-member family-group results."""
     cursor = db.get(TelegramBotCursor, CURSOR_KEY)
     if cursor is None:
         cursor = TelegramBotCursor(cursor_key=CURSOR_KEY, last_update_id=None)
@@ -537,17 +733,86 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
         try:
             command = _request_from_update(update)
             callback = update.get("callback_query") if isinstance(update.get("callback_query"), dict) else None
-            if callback and callback.get("id"):
+            if callback and callback.get("id") and (command is None or command.get("kind") != "private_group_result"):
                 try:
                     client.answer_callback_query(str(callback["id"]))
                 except TelegramBotError:
                     pass
             if command is None:
                 counts["ignored"] += 1
+            elif command["kind"] == "private_group_result":
+                query = db.get(TelegramPrivateResearchQuery, command["query_id"])
+                now = datetime.now(timezone.utc)
+                is_owner = bool(
+                    query
+                    and query.telegram_user_id == command["sender_id"]
+                    and query.group_chat_id == command["chat_id"]
+                    and query.expires_at >= now
+                )
+                try:
+                    alert = (
+                        _private_group_result_alert(db, query, command["view"])
+                        if is_owner and query is not None
+                        else "This result is private to the member who requested it. Send /gcd to start your own check."
+                    )
+                    client.answer_callback_query(command["callback_id"], text=alert, show_alert=True)
+                    counts["replied"] += 1
+                except TelegramBotError:
+                    counts["failed"] += 1
             else:
+                # A configured group is fully self-contained: a member starts
+                # GCD, enters a symbol, then opens only their own result via a
+                # Telegram callback alert.  No private-chat binding is needed.
+                group = _authorised_group_recipient(db, command["chat_id"]) if command["chat_type"] != "private" else None
+                if group:
+                    if command["exit"]:
+                        _clear_group_gcd_mode(db, command["sender_id"], command["chat_id"])
+                        message = "JOVADO • Research menu\n\nGCD mode is closed. Send /gcd whenever you want another private check."
+                        category = "GCD_GROUP_MODE_EXIT"
+                    elif command["kind"] == "menu":
+                        message = "JOVADO • GCD in this group\n\nSend /gcd, then send a stock symbol. Your result is available only to you through a private-view button."
+                        category = "GCD_GROUP_HELP"
+                    elif command["kind"] == "gcd" and not command["symbol"]:
+                        _set_group_gcd_mode(db, command["sender_id"], command["chat_id"])
+                        message = _group_mode_started_message()
+                        category = "GCD_GROUP_MODE_STARTED"
+                    elif (command["kind"] == "gcd" and command["symbol"]) or (
+                        command["kind"] == "symbol" and _is_group_gcd_mode(db, command["sender_id"], command["chat_id"])
+                    ):
+                        symbol = command["symbol"]
+                        _set_group_gcd_mode(db, command["sender_id"], command["chat_id"])
+                        query = _create_private_group_query(db, command["sender_id"], command["chat_id"], symbol)
+                        message = _group_private_result_message(symbol)
+                        category = "GCD_GROUP_PRIVATE_RESULT"
+                        if _record_reply(db, group, update_id, category, message, client, markup=_group_private_result_markup(query.query_id)):
+                            counts["replied"] += 1
+                        else:
+                            counts["failed"] += 1
+                        continue
+                    elif command["kind"] == "symbol":
+                        message = "JOVADO • Choose a research mode\n\nStart with /gcd, then type one stock symbol, for example RELIANCE."
+                        category = "GCD_GROUP_MODE_REQUIRED"
+                    else:
+                        counts["ignored"] += 1
+                        continue
+                    if _record_reply(db, group, update_id, category, message, client):
+                        counts["replied"] += 1
+                    else:
+                        counts["failed"] += 1
+                    continue
+
                 recipient = _authorised_personal_recipient(db, command["sender_id"], command["chat_id"], command["chat_type"])
                 if recipient is None:
-                    counts["ignored"] += 1
+                    # A group may safely receive one setup acknowledgement,
+                    # but never a symbol result or a portfolio detail.
+                    group = _authorised_group_recipient(db, command["chat_id"]) if command["chat_type"] != "private" else None
+                    if group and command["kind"] in {"gcd", "menu"}:
+                        if _record_reply(db, group, update_id, "GCD_PRIVATE_SETUP", _private_setup_message(), client):
+                            counts["replied"] += 1
+                        else:
+                            counts["failed"] += 1
+                    else:
+                        counts["ignored"] += 1
                 elif command["exit"]:
                     _clear_mode(db, command["sender_id"])
                     if _record_reply(db, recipient, update_id, "GCD_MODE_EXIT", "JOVADO • Research menu\n\nGCD mode is closed. Type /menu when you want to start another research mode.", client):
@@ -564,10 +829,32 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                     else:
                         counts["failed"] += 1
                 elif command["kind"] == "symbol" and not _is_gcd_mode(db, command["sender_id"]):
-                    counts["ignored"] += 1
+                    message = (
+                        "JOVADO • Choose a research mode\n\n"
+                        "Start with /gcd, then type one stock symbol, for example RELIANCE. "
+                        "Use /exit when you are finished."
+                    )
+                    if _record_reply(db, recipient, update_id, "GCD_MODE_REQUIRED", message, client):
+                        counts["replied"] += 1
+                    else:
+                        counts["failed"] += 1
                 elif command["kind"] == "gcd" and not command["symbol"]:
                     _set_gcd_mode(db, command["sender_id"], recipient)
-                    if _record_reply(db, recipient, update_id, "GCD_MODE_STARTED", "JOVADO • GCD mode\n\nGCD mode is active. Send a stock symbol, for example RELIANCE.\n\nUse /exit when you are finished.", client):
+                    if command["chat_type"] != "private":
+                        group = _authorised_group_recipient(db, command["chat_id"])
+                        if group:
+                            _record_reply(db, group, update_id, "GCD_GROUP_ACK", _group_mode_started_message(), client)
+                    try:
+                        client.send_chat_action(recipient.chat_id)
+                    except TelegramBotError:
+                        pass
+                    message = (
+                        "JOVADO • GCD mode ready\n\n"
+                        "Next: type any one stock symbol directly — for example RELIANCE or DEEPINDS.\n\n"
+                        "I will show “typing…” while checking it and send the result here. "
+                        "Keep checking symbols until /exit."
+                    )
+                    if _record_reply(db, recipient, update_id, "GCD_MODE_STARTED", message, client):
                         counts["replied"] += 1
                     else:
                         counts["failed"] += 1
