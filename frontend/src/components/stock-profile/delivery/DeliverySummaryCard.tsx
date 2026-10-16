@@ -4,6 +4,12 @@ import type { DeliverySummary } from "@/types/stock-profile";
 export type HeadlineTone = "up" | "down" | "neutral";
 
 export const HEADLINE_TONE: Record<string, HeadlineTone> = {
+  "Potential accumulation": "up",
+  "Accumulation confirmed": "up",
+  "Distribution warning": "down",
+  "Rally without participation": "down",
+  "Speculative churn": "neutral",
+  "No strong participation signal": "neutral",
   "Accumulation likely": "up",
   "Accumulation-leaning, but mixed": "up",
   "Mixed signals": "neutral",

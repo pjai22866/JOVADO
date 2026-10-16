@@ -26,7 +26,15 @@ export interface SeasonalityWorkspaceRow {
     baseline_trend: string;
     short_trend: string;
     volume: { vs_own_20d: number | null; label: string };
+    liquidity: { today_turnover: number | null; avg_turnover_20d: number | null };
+    obv: { trend: string; divergence: string };
+    delivery_signal: { divergence: string; observation: string };
   } | null;
+  fno: {
+    status: "READY" | "UNAVAILABLE";
+    eligible: boolean | null;
+    data_as_of: string | null;
+  };
   gcd: {
     status: "READY" | "NO_CYCLE";
     data_as_of: string | null;

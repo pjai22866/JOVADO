@@ -12,6 +12,7 @@ import type {
   FoSnapshot,
   FoStrikeOiChange,
   IndustryNewsResponse,
+  MarketParticipation,
   ObvSummaryResponse,
   ObvTimeframe,
   PeersResponse,
@@ -171,6 +172,10 @@ export interface IndexValue {
 
 export function getStockProfileOverview(symbol: string): Promise<StockProfileOverview> {
   return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}`);
+}
+
+export function getMarketParticipation(symbol: string): Promise<MarketParticipation> {
+  return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/market-participation`);
 }
 
 export function getStockProfileChart(
@@ -356,6 +361,7 @@ export function getSeasonalityWorkspace(params: {
   minYears: number;
   minWinRate: number;
   minAverageReturn: number;
+  limit?: number;
 }): Promise<SeasonalityWorkspaceResponse> {
   const query = new URLSearchParams({
     month: String(params.month),
@@ -363,7 +369,7 @@ export function getSeasonalityWorkspace(params: {
     min_years: String(params.minYears),
     min_win_rate: String(params.minWinRate),
     min_average_return: String(params.minAverageReturn),
-    limit: "100",
+    limit: String(params.limit ?? 100),
   });
   return apiFetch(`/api/research/seasonality/workspace?${query.toString()}`);
 }

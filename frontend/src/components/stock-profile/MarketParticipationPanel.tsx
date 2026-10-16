@@ -1,0 +1,178 @@
+"use client";
+
+import { GlassCard } from "@/components/ui/GlassCard";
+import { Badge } from "@/components/ui/Badge";
+import type { MarketParticipation, MarketParticipationObservation } from "@/types/stock-profile";
+
+const OBSERVATION_COPY: Record<MarketParticipationObservation, { label: string; tone: "up" | "warning" | "down" | "dim"; description: string }> = {
+  POTENTIAL_ACCUMULATION: {
+    label: "Potential accumulation",
+    tone: "warning",
+    description: "Delivery and OBV are supportive while price is quiet. Volume still needs confirmation.",
+  },
+  ACCUMULATION_CONFIRMED: {
+    label: "Accumulation confirmed",
+    tone: "up",
+    description: "Price, delivery, volume and OBV are participating together.",
+  },
+  DISTRIBUTION_WARNING: {
+    label: "Distribution warning",
+    tone: "down",
+    description: "Price weakness, delivery participation and falling OBV need careful review.",
+  },
+  RALLY_WITHOUT_PARTICIPATION: {
+    label: "Rally without participation",
+    tone: "warning",
+    description: "Price has advanced but delivery participation and OBV are not supporting the move.",
+  },
+  SPECULATIVE_CHURN: {
+    label: "Speculative churn",
+    tone: "warning",
+    description: "Volume expanded while delivery participation remained below this stock’s own normal level.",
+  },
+  NEUTRAL: {
+    label: "No strong participation signal",
+    tone: "dim",
+    description: "The available price, delivery, volume and OBV inputs do not form a strong shared observation.",
+  },
+  UNAVAILABLE: {
+    label: "Participation data unavailable",
+    tone: "dim",
+    description: "A current delivery observation cannot be calculated from the stored data.",
+  },
+};
+
+function formatPercent(value: number | null, digits = 1) {
+  if (value === null) return "—";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(digits)}%`;
+}
+
+function formatRatio(value: number | null) {
+  return value === null ? "—" : `${value.toFixed(2)}×`;
+}
+
+function formatCrore(value: number | null) {
+  if (value === null) return "—";
+  return `₹${(value / 10_000_000).toFixed(value >= 100_000_000 ? 0 : 1)}Cr`;
+}
+
+function dateLabel(value: string | null) {
+  if (!value) return "—";
+  const [year, month, day] = value.split("-");
+  return year && month && day ? `${day}-${month}-${year.slice(-2)}` : value;
+}
+
+function toneForTrend(trend: string) {
+  if (trend === "RISING") return "var(--accent-up-text)";
+  if (trend === "FALLING") return "var(--down-text)";
+  if (trend === "FLAT" || trend === "STABLE" || trend === "NORMAL") return "var(--warning-text)";
+  return "var(--text-secondary)";
+}
+
+function SignalMetric({ label, value, note, trend }: { label: string; value: string; note: string; trend: string }) {
+  return (
+    <div className="min-h-28 rounded-xl border p-3" style={{ borderColor: "var(--border-default)", backgroundColor: "var(--surface-raised)" }}>
+      <p className="text-[11px] font-semibold uppercase tracking-[0.12em]" style={{ color: "var(--text-secondary)" }}>{label}</p>
+      <p className="mt-2 text-base font-bold" style={{ color: toneForTrend(trend) }}>{value}</p>
+      <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{note}</p>
+    </div>
+  );
+}
+
+function LoadingPanel() {
+  return (
+    <GlassCard>
+      <div className="animate-pulse space-y-4">
+        <div className="h-4 w-44 rounded" style={{ backgroundColor: "var(--surface-raised)" }} />
+        <div className="h-8 w-72 rounded" style={{ backgroundColor: "var(--surface-raised)" }} />
+        <div className="grid gap-3 sm:grid-cols-4">{[0, 1, 2, 3].map((index) => <div key={index} className="h-28 rounded-xl" style={{ backgroundColor: "var(--surface-raised)" }} />)}</div>
+      </div>
+    </GlassCard>
+  );
+}
+
+export function MarketParticipationPanel({
+  data,
+  loading,
+  error,
+  detailed = false,
+  onOpenDetails,
+}: {
+  data: MarketParticipation | null;
+  loading: boolean;
+  error: string | null;
+  detailed?: boolean;
+  onOpenDetails?: () => void;
+}) {
+  if (loading) return <LoadingPanel />;
+
+  if (error || !data) {
+    return (
+      <GlassCard>
+        <p className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Market Participation</p>
+        <p className="mt-2 text-sm leading-6" style={{ color: "var(--down-text)" }}>{error ?? "Participation data could not be loaded."}</p>
+      </GlassCard>
+    );
+  }
+
+  const observation = OBSERVATION_COPY[data.signal.observation];
+  const unavailable = data.status !== "READY";
+  const lastFive = data.sparkline.slice(-5);
+  const priceNote = data.price.change_20d_pct === null ? "20D price context unavailable" : `20D move ${formatPercent(data.price.change_20d_pct)}`;
+  const deliveryNote = data.delivery.five_vs_20d === null ? "Own 20D baseline unavailable" : `5D vs own 20D ${formatRatio(data.delivery.five_vs_20d)}`;
+  const volumeNote = data.volume.vs_own_20d === null ? "Own 20D volume unavailable" : `${formatRatio(data.volume.vs_own_20d)} own 20D`;
+  const obvNote = data.obv.divergence === "NONE" ? "No price / OBV divergence" : `${data.obv.divergence.toLowerCase()} divergence`;
+
+  return (
+    <GlassCard>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.15em]" style={{ color: "var(--accent-up-text)" }}>Market Participation</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <h2 className="font-[family-name:var(--font-heading)] text-xl font-bold" style={{ color: "var(--text-primary)" }}>{observation.label}</h2>
+            <Badge tone={unavailable ? "dim" : observation.tone}>{unavailable ? data.status : "RESEARCH OBSERVATION"}</Badge>
+          </div>
+          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>{unavailable ? (data.reason ?? observation.description) : observation.description}</p>
+        </div>
+        <div className="rounded-xl border px-4 py-3 text-right" style={{ borderColor: "var(--border-default)", backgroundColor: "var(--surface-raised)" }}>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.1em]" style={{ color: "var(--text-secondary)" }}>Evidence strength</p>
+          <p className="mt-1 text-xl font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>
+            {data.confidence.level === "INSUFFICIENT" ? "—" : data.confidence.level}
+          </p>
+          <p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>
+            {data.agreement.aligned > 0 ? `${data.agreement.aligned} / ${data.agreement.total} inputs align` : "watch the evidence"}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <SignalMetric label="Price trend" value={data.price.trend.replaceAll("_", " ")} note={priceNote} trend={data.price.trend} />
+        <SignalMetric label="Delivery" value={data.delivery.trend.replaceAll("_", " ")} note={deliveryNote} trend={data.delivery.trend} />
+        <SignalMetric label="Volume" value={data.volume.label.replaceAll("_", " ")} note={volumeNote} trend={data.volume.label === "SPIKE" ? "RISING" : data.volume.label} />
+        <SignalMetric label="OBV" value={data.obv.trend.replaceAll("_", " ")} note={obvNote} trend={data.obv.trend} />
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4" style={{ borderColor: "var(--border-default)" }}>
+        <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{data.signal.note} Data through {dateLabel(data.data_as_of)}.</p>
+        {!detailed && onOpenDetails ? <button type="button" onClick={onOpenDetails} className="min-h-11 rounded-lg border px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)", outlineColor: "var(--accent-up)" }}>Open Delivery &amp; Flow details</button> : null}
+      </div>
+
+      {detailed && (
+        <div className="mt-5 border-t pt-5" style={{ borderColor: "var(--border-default)" }}>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div><h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold">Evidence behind this observation</h3><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>The last five delivery readings are shown against the same stock-specific 20D baseline.</p></div>
+            <p className="text-sm font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>Liquidity · {formatCrore(data.liquidity.avg_turnover_20d)} / day</p>
+          </div>
+          <div className="mt-4 grid gap-2 sm:grid-cols-5">
+            {lastFive.length ? lastFive.map((point) => <div key={point.date} className="rounded-lg border p-3" style={{ borderColor: "var(--border-default)", backgroundColor: "var(--surface-raised)" }}><p className="text-xs" style={{ color: "var(--text-secondary)" }}>{dateLabel(point.date)}</p><p className="mt-1 font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>{point.deliv_pct.toFixed(1)}%</p><p className="mt-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>Delivery</p></div>) : <p className="text-sm" style={{ color: "var(--text-secondary)" }}>No delivery history is available.</p>}
+          </div>
+          <div className="mt-4 grid gap-3 md:grid-cols-3">
+            <SignalMetric label="Delivery staircase" value={data.staircase.active ? `${data.staircase.days} days` : "Not active"} note={data.staircase.active ? (data.staircase.read ?? "Sustained delivery pattern") : "No sustained stepped delivery rise"} trend={data.staircase.active ? "RISING" : "STABLE"} />
+            <SignalMetric label="Volume dry-up" value={data.dry_up.is_active ? `${data.dry_up.consecutive_days} days` : "Not active"} note={data.dry_up.is_active ? `Below ${Math.round(data.dry_up.threshold_ratio * 100)}% of its prior 20D baseline` : "No current contraction sequence"} trend={data.dry_up.is_active ? "FALLING" : "STABLE"} />
+            <SignalMetric label="OBV pattern" value={data.obv.divergence === "NONE" ? "No divergence" : `${data.obv.divergence} divergence`} note={data.obv.description} trend={data.obv.divergence === "BULLISH" ? "RISING" : data.obv.divergence === "BEARISH" ? "FALLING" : data.obv.trend} />
+          </div>
+        </div>
+      )}
+    </GlassCard>
+  );
+}

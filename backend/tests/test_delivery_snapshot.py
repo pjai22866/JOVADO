@@ -51,3 +51,27 @@ def test_snapshot_flags_delivery_that_lags_the_price_history() -> None:
 
     assert snapshot["status"] == "STALE"
     assert snapshot["data_as_of"] != snapshot["price_data_as_of"]
+
+
+def test_snapshot_marks_bullish_delivery_divergence_as_research_context() -> None:
+    history = _history([40.0] * 15 + [48.0] * 5)
+    history.loc[:, "close"] = [120.0, 100.0, *range(101, 119)]
+    history.loc[:, "open"] = history["close"] + 1
+    history.loc[:, "volume"] = [100_000, 100_000, *([1_000_000] * 18)]
+
+    snapshot = build_delivery_snapshot(history)
+
+    assert snapshot["delivery_signal"]["divergence"] == "BULLISH"
+    assert snapshot["delivery_signal"]["observation"] == "POTENTIAL_ACCUMULATION"
+
+
+def test_snapshot_uses_the_same_prior_session_baseline_for_dry_up_and_participation() -> None:
+    history = _history([45.0] * 31)
+    history.loc[:, "volume"] = [100_000] * 28 + [50_000, 50_000, 50_000]
+
+    snapshot = build_delivery_snapshot(history)
+
+    assert snapshot["volume"]["dry_up"]["is_active"] is True
+    assert snapshot["volume"]["dry_up"]["consecutive_days"] == 3
+    assert snapshot["participation"]["volume"]["dry_up"] == snapshot["volume"]["dry_up"]
+    assert snapshot["participation"]["confidence"]["total"] == 4

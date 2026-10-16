@@ -118,6 +118,44 @@ export interface DeliveryInfo {
   verdict?: ContextVerdictInfo;
 }
 
+export type MarketParticipationObservation =
+  | "POTENTIAL_ACCUMULATION"
+  | "ACCUMULATION_CONFIRMED"
+  | "DISTRIBUTION_WARNING"
+  | "RALLY_WITHOUT_PARTICIPATION"
+  | "SPECULATIVE_CHURN"
+  | "NEUTRAL"
+  | "UNAVAILABLE";
+
+export interface MarketParticipation {
+  symbol: string;
+  status: string;
+  reason: string | null;
+  data_as_of: string | null;
+  price_data_as_of: string | null;
+  price: { change_20d_pct: number | null; trend: string };
+  delivery: {
+    today_pct: number | null;
+    avg_5d_pct: number | null;
+    avg_20d_pct: number | null;
+    five_vs_20d: number | null;
+    trend: string;
+  };
+  volume: {
+    today: number | null; avg_20d: number | null; vs_own_20d: number | null; label: string; day_change_pct: number | null;
+    dry_up: { consecutive_days: number; is_active: boolean; threshold_ratio: number };
+  };
+  liquidity: { today_turnover: number | null; avg_turnover_20d: number | null };
+  obv: { status: string; trend: string; divergence: string; description: string; trend_divergence: string; price_change_20d_pct: number | null };
+  signal: { divergence: string; observation: MarketParticipationObservation; note: string };
+  agreement: { aligned: number; total: number };
+  confidence: { level: "STRONG" | "MODERATE" | "WATCH" | "INSUFFICIENT"; aligned: number; total: number };
+  staircase: DeliveryStaircase;
+  dry_up: { consecutive_days: number; is_active: boolean; threshold_ratio: number };
+  participation_note: string;
+  sparkline: DeliverySparklinePoint[];
+}
+
 export interface SeasonalityMonth {
   month: number;
   avg_return: number;

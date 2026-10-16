@@ -20,7 +20,7 @@ from app.engines.research.fo_data import (
 )
 from app.engines.research.quicklook_chart import get_stock_quicklook_chart
 from app.engines.research.seasonality_detail import get_seasonality_detail
-from app.engines.research.stock_profile import get_chart_series, get_overview, load_price_history
+from app.engines.research.stock_profile import get_chart_series, get_market_participation, get_overview, load_price_history
 from app.engines.research.trend_analyzer import analyze_trend
 from app.engines.smart_engine.cache import get_latest_verdict
 
@@ -69,6 +69,15 @@ def stock_profile_delivery_volume(symbol: str):
     if len(df) == 0:
         raise HTTPException(status_code=404, detail=f"No price data for {symbol}")
     return get_delivery_volume(symbol.upper(), df)
+
+
+@router.get("/{symbol}/market-participation")
+def stock_profile_market_participation(symbol: str):
+    """Shared price, delivery, volume and OBV observation for Stock Profile."""
+    result = get_market_participation(symbol.upper())
+    if "error" in result:
+        raise HTTPException(status_code=404, detail=result["error"])
+    return result
 
 
 @router.get("/{symbol}/obv")

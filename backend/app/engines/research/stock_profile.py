@@ -99,6 +99,64 @@ def delivery_metrics(df: pd.DataFrame) -> dict:
     }
 
 
+def _price_participation_trend(change_pct: float | None) -> str:
+    """Keep the price label intentionally descriptive, not predictive."""
+    if change_pct is None:
+        return "UNAVAILABLE"
+    if change_pct > 1:
+        return "RISING"
+    if change_pct < -1:
+        return "FALLING"
+    return "FLAT"
+
+
+def get_market_participation(symbol: str) -> dict:
+    """Shared delivery/volume/OBV observation for Stock Profile.
+
+    Seasonality and GCD already use ``build_delivery_snapshot``.  This thin
+    adapter deliberately returns that exact dated snapshot rather than
+    rebuilding similar calculations inside the Stock Profile UI.
+    """
+    df = load_price_history(symbol)
+    if len(df) == 0:
+        return {"error": f"No price data for {symbol}"}
+
+    snapshot = build_delivery_snapshot(df)
+    price_change = snapshot["obv"]["price_change_20d_pct"]
+    volume = snapshot["volume"]
+    signal = snapshot["delivery_signal"]
+    participation = snapshot["participation"]
+
+    return {
+        "symbol": symbol,
+        "status": snapshot["status"],
+        "reason": snapshot["reason"],
+        "data_as_of": snapshot["data_as_of"],
+        "price_data_as_of": snapshot["price_data_as_of"],
+        "price": {
+            "change_20d_pct": price_change,
+            "trend": _price_participation_trend(price_change),
+        },
+        "delivery": {
+            "today_pct": snapshot["today_pct"],
+            "avg_5d_pct": snapshot["avg_5d_pct"],
+            "avg_20d_pct": snapshot["avg_20d_pct"],
+            "five_vs_20d": snapshot["five_vs_20d"],
+            "trend": snapshot["baseline_trend"],
+        },
+        "volume": volume,
+        "liquidity": snapshot["liquidity"],
+        "obv": snapshot["obv"],
+        "signal": signal,
+        "confidence": participation["confidence"],
+        "agreement": participation["confidence"],
+        "staircase": participation["delivery"]["staircase"],
+        "dry_up": participation["volume"]["dry_up"],
+        "participation_note": participation["note"],
+        "sparkline": snapshot["sparkline"],
+    }
+
+
 def _sector_info(symbol: str) -> dict:
     with engine.connect() as con:
         row = con.execute(

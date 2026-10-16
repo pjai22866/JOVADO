@@ -62,19 +62,8 @@ def weekly_delivery_pct(df: pd.DataFrame) -> dict:
 
 
 def dry_up_detection(df: pd.DataFrame) -> dict:
-    """Consecutive most-recent days with volume < 70% of the 20d average,
-    scanning back up to 30 days."""
-    if len(df) < 21:
-        return {"consecutive_days": 0, "is_active": False}
-    avg_20d = df["volume"].tail(20).mean()
-    threshold = avg_20d * 0.7
-    count = 0
-    for i in range(len(df) - 1, max(len(df) - 31, -1), -1):
-        if df["volume"].iloc[i] < threshold:
-            count += 1
-        else:
-            break
-    return {"consecutive_days": count, "is_active": count >= 2}
+    """Canonical dry-up read from the shared participation snapshot."""
+    return build_delivery_snapshot(df)["volume"]["dry_up"]
 
 
 def delivery_trend_5v15(df: pd.DataFrame) -> dict:
@@ -110,52 +99,8 @@ _STAIRCASE_MIN_NET_RISE = 5.0
 
 
 def delivery_staircase(df: pd.DataFrame) -> dict:
-    ddf = df.dropna(subset=["deliv_pct"]).reset_index(drop=True)
-    inactive = {"active": False, "days": 0, "net_rise": None, "price_change_pct": None, "read": None}
-    if len(ddf) < _STAIRCASE_MIN_DAYS + 3:
-        return inactive
-
-    smoothed = ddf["deliv_pct"].rolling(3).mean()
-    n = len(ddf)
-    count = 1
-    i = n - 1
-    while i > 0 and count < _STAIRCASE_MAX_DAYS:
-        if pd.isna(smoothed.iloc[i]) or pd.isna(smoothed.iloc[i - 1]):
-            break
-        if smoothed.iloc[i] >= smoothed.iloc[i - 1] - _STAIRCASE_TOLERANCE:
-            count += 1
-            i -= 1
-        else:
-            break
-
-    if count < _STAIRCASE_MIN_DAYS:
-        return inactive
-
-    start_idx = n - count
-    net_rise = float(smoothed.iloc[n - 1] - smoothed.iloc[start_idx])
-    if net_rise < _STAIRCASE_MIN_NET_RISE:
-        return inactive
-
-    price_change_pct = float((ddf["close"].iloc[n - 1] - ddf["close"].iloc[start_idx]) / ddf["close"].iloc[start_idx] * 100)
-
-    avg_20d_vol = float(ddf["volume"].tail(20).mean())
-    run_avg_vol = float(ddf["volume"].iloc[start_idx:].mean())
-    volume_ratio = run_avg_vol / avg_20d_vol if avg_20d_vol > 0 else None
-
-    if price_change_pct > 0:
-        read = "Accumulation"
-    elif volume_ratio is not None and volume_ratio <= 1.0:
-        read = "Fewer traders, but conviction"
-    else:
-        read = "Delivery staircase"
-
-    return {
-        "active": True,
-        "days": count,
-        "net_rise": round(net_rise, 2),
-        "price_change_pct": round(price_change_pct, 2),
-        "read": read,
-    }
+    """Canonical delivery staircase from the shared participation snapshot."""
+    return build_delivery_snapshot(df)["participation"]["delivery"]["staircase"]
 
 
 def volume_vs_21d_avg(df: pd.DataFrame) -> dict:
@@ -513,28 +458,39 @@ def _build_headline(bullish: int, bearish: int, total: int) -> str:
 
 
 def delivery_summary(df: pd.DataFrame, kpi_row: dict) -> dict:
-    obv = obv_interpretation(df)
+    """One delivery headline from the shared participation engine.
+
+    Breakout remains useful context, but it must not outvote or contradict the
+    single delivery/volume/OBV observation shown by Stock Profile, Seasonality
+    and GCD.  Keeping the old response keys preserves existing consumers.
+    """
+    snapshot = build_delivery_snapshot(df)
+    participation = snapshot["participation"]
+    observation = participation["observation"]
+    headline_by_observation = {
+        "POTENTIAL_ACCUMULATION": "Potential accumulation",
+        "ACCUMULATION_CONFIRMED": "Accumulation confirmed",
+        "DISTRIBUTION_WARNING": "Distribution warning",
+        "RALLY_WITHOUT_PARTICIPATION": "Rally without participation",
+        "SPECULATIVE_CHURN": "Speculative churn",
+        "NEUTRAL": "No strong participation signal",
+        "UNAVAILABLE": "Limited data for a combined read",
+    }
+    headline = headline_by_observation.get(observation, "No strong participation signal")
     breakout_raw = detect_breakout_retracement(df, "daily")
     breakout = breakout_raw if "error" not in breakout_raw else None
-
-    results = [_delivery_vote(kpi_row), _obv_vote(obv)]
-    breakout_result = _breakout_vote(breakout)
-    if breakout_result is not None:
-        results.append(breakout_result)
-
-    votes = [v for v, _ in results]
-    clauses = [c for _, c in results if c]
-    bullish, bearish = votes.count("bullish"), votes.count("bearish")
-    headline = _build_headline(bullish, bearish, len(votes))
-    sentence = f"{headline} — {', '.join(clauses)}." if clauses else f"{headline}."
-    unanimous_bullish = bullish == len(votes) and bearish == 0 and len(votes) >= 2
+    structure_context = breakout["verdict"]["label"] if breakout else None
+    data_state = snapshot["reason"] or "Shared delivery, volume and pivot-OBV evidence are aligned here."
+    sentence = f"{headline} — {data_state}"
+    if structure_context:
+        sentence += f" Structure context: {structure_context}."
 
     return {
         "headline": headline,
         "sentence": sentence,
-        "obv_divergence": obv["divergence"],
-        "breakout_verdict": breakout["verdict"]["label"] if breakout else None,
-        "unanimous_bullish": unanimous_bullish,
+        "obv_divergence": snapshot["obv"]["divergence"],
+        "breakout_verdict": structure_context,
+        "unanimous_bullish": participation["confidence"]["level"] == "STRONG" and observation == "ACCUMULATION_CONFIRMED",
     }
 
 

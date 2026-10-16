@@ -40,6 +40,8 @@ def _load_candidate_price_context(symbols: list[str]) -> dict[str, dict]:
     """
     if not symbols:
         return {}
+    fno_as_of = None
+    fno_symbols: set[str] = set()
     with engine.connect() as con:
         rows = con.execute(
             text(
@@ -60,6 +62,20 @@ def _load_candidate_price_context(symbols: list[str]) -> dict[str, dict]:
             ),
             {"symbols": symbols},
         ).mappings().all()
+        try:
+            fno_as_of = con.execute(text("SELECT MAX(date) FROM india.fo_oi")).scalar()
+            if fno_as_of is not None:
+                fno_symbols = {
+                    str(row["symbol"])
+                    for row in con.execute(
+                        text("SELECT DISTINCT symbol FROM india.fo_oi WHERE date = :as_of AND symbol = ANY(:symbols)"),
+                        {"as_of": fno_as_of, "symbols": symbols},
+                    ).mappings().all()
+                }
+        except Exception:
+            # A seasonality response remains valid when the separate F&O
+            # import is temporarily unavailable. Never guess classification.
+            fno_as_of = None
 
     grouped: dict[str, list[dict]] = {}
     identity: dict[str, dict] = {}
@@ -90,6 +106,11 @@ def _load_candidate_price_context(symbols: list[str]) -> dict[str, dict]:
                 "data_as_of": pd.Timestamp(latest["DATE"]).date().isoformat(),
             },
             "delivery": build_delivery_snapshot(frame),
+            "fno": {
+                "status": "READY" if fno_as_of is not None else "UNAVAILABLE",
+                "eligible": symbol in fno_symbols if fno_as_of is not None else None,
+                "data_as_of": pd.Timestamp(fno_as_of).date().isoformat() if fno_as_of is not None else None,
+            },
         }
     return result
 
@@ -328,6 +349,7 @@ def get_seasonality_workspace(
         row["sector"] = context.get("sector")
         row["price"] = context.get("price")
         row["delivery"] = context.get("delivery")
+        row["fno"] = context.get("fno", {"status": "UNAVAILABLE", "eligible": None, "data_as_of": None})
         row["gcd"] = gcd_context.get(symbol, {"status": "NO_CYCLE", "data_as_of": None})
         row["seasonal_window"] = seasonal_windows.get(symbol, [])
     return {

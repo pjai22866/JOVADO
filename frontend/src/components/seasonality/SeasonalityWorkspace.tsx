@@ -3,173 +3,60 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, getSeasonalityWorkspace } from "@/lib/api";
-import type { SeasonalityDirection, SeasonalityWorkspaceResponse, SeasonalityWorkspaceRow } from "@/types/seasonality-workspace";
+import type { SeasonalityWorkspaceResponse, SeasonalityWorkspaceRow } from "@/types/seasonality-workspace";
 import { GlassCard } from "@/components/ui/GlassCard";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const LIQUIDITY = [[0, "All liquidity"], [10_000_000, "₹1Cr+ / day"], [50_000_000, "₹5Cr+ / day"], [100_000_000, "₹10Cr+ / day"]] as const;
+type DeliveryFilter = "all" | "rising" | "stable" | "falling";
+type ObvFilter = "all" | "rising" | "stable" | "falling" | "bullish" | "bearish";
+type ObservationFilter = "all" | "accumulation_confirmed" | "potential_accumulation" | "distribution_warning" | "rally_without_participation" | "speculative_churn";
+type FnoFilter = "all" | "fno" | "cash";
 
-function pct(value: number | null, digits = 1) {
-  if (value === null || Number.isNaN(value)) return "—";
-  return `${value >= 0 ? "+" : ""}${value.toFixed(digits)}%`;
+const pct = (value: number | null | undefined) => value === null || value === undefined ? "—" : `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`;
+const dateLabel = (value: string | null | undefined) => value ? `${value.slice(8, 10)}-${value.slice(5, 7)}-${value.slice(2, 4)}` : "—";
+const readable = (value: string | null | undefined) => (value ?? "unavailable").toLowerCase().replaceAll("_", " ");
+const crore = (value: number | null | undefined) => value === null || value === undefined ? "—" : `₹${(value / 10_000_000).toFixed(value >= 100_000_000 ? 0 : 1)}Cr`;
+const tone = (value: number | null | undefined) => (value ?? 0) > 0 ? "var(--accent-up-text)" : (value ?? 0) < 0 ? "var(--down-text)" : "var(--text-secondary)";
+
+function Select({ label, value, onChange, options }: { label: string; value: string; onChange: (value: string) => void; options: readonly (readonly [string, string])[] }) {
+  return <label className="block"><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>{label}</span><select value={value} onChange={(event) => onChange(event.target.value)} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", background: "var(--input-bg)", color: "var(--text-primary)" }}>{options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>;
 }
 
-function tone(value: number) {
-  return value > 0 ? "var(--accent-up-text)" : value < 0 ? "var(--down-text)" : "var(--text-secondary)";
+function NumberInput({ label, value, onChange, min, max, step = 1 }: { label: string; value: number; onChange: (value: number) => void; min: number; max?: number; step?: number }) {
+  return <label className="block"><span className="mb-1 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>{label}</span><input value={value} min={min} max={max} step={step} type="number" onChange={(event) => onChange(Math.max(min, Math.min(max ?? Infinity, Number(event.target.value) || min)))} className="min-h-11 w-full rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", background: "var(--input-bg)", color: "var(--text-primary)" }} /></label>;
 }
 
-function Metric({ label, value, detail }: { label: string; value: string; detail?: string }) {
+function Metric({ label, value, detail, valueTone = "var(--text-primary)" }: { label: string; value: string; detail?: string; valueTone?: string }) {
   return (
-    <div className="rounded-xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}>
-      <p className="text-[11px] font-semibold uppercase tracking-[0.12em]" style={{ color: "var(--text-secondary)" }}>{label}</p>
-      <p className="mt-2 text-2xl font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>{value}</p>
+    <div className="rounded-xl border p-4" style={{ borderColor: "var(--border)", background: "var(--surface-raised)" }}>
+      <p className="text-[11px] font-semibold uppercase tracking-[.12em]" style={{ color: "var(--text-secondary)" }}>{label}</p>
+      <p className="mt-2 text-2xl font-bold tabular-nums" style={{ color: valueTone }}>{value}</p>
       {detail ? <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{detail}</p> : null}
     </div>
   );
 }
 
-function SignalPill({ row, direction }: { row: SeasonalityWorkspaceRow; direction: SeasonalityDirection }) {
-  const reliable = direction === "positive" ? row.win_rate >= 60 : row.win_rate <= 40;
-  return (
-    <span className="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold" style={{ backgroundColor: reliable ? "var(--accent-dim)" : "var(--surface-raised)", color: reliable ? "var(--accent-up-text)" : "var(--text-secondary)" }}>
-      {reliable ? "Higher consistency" : "Review context"}
-    </span>
-  );
+function StockCard({ row, monthName, onOpen }: { row: SeasonalityWorkspaceRow; monthName: string; onOpen: (symbol: string) => void }) {
+  const delivery = row.delivery;
+  const observation = delivery?.delivery_signal.observation;
+  const risk = ["DISTRIBUTION_WARNING", "RALLY_WITHOUT_PARTICIPATION", "SPECULATIVE_CHURN"].includes(observation ?? "");
+  return <article className="border-b p-4 last:border-b-0" style={{ borderColor: "var(--border)" }}><div className="flex items-start justify-between gap-3"><div><div className="flex flex-wrap gap-2"><strong style={{ color: "var(--text-primary)" }}>{row.symbol}</strong>{observation && observation !== "NEUTRAL" ? <span className="rounded-full px-2 py-1 text-[11px] font-semibold" style={{ color: risk ? "var(--down-text)" : "var(--accent-up-text)", background: risk ? "color-mix(in srgb, var(--down-text) 10%, var(--surface))" : "var(--accent-dim)" }}>{readable(observation)}</span> : null}</div><p className="mt-1 max-w-64 truncate text-xs" style={{ color: "var(--text-secondary)" }}>{row.company_name ?? row.sector ?? "—"}</p></div><div className="text-right tabular-nums"><strong style={{ color: "var(--text-primary)" }}>{row.price ? `₹${row.price.close.toFixed(2)}` : "—"}</strong><p className="text-xs" style={{ color: tone(row.price?.change_pct) }}>{pct(row.price?.change_pct)}</p></div></div><div className="mt-3 grid gap-2 sm:grid-cols-2"><div><p className="text-sm font-semibold" style={{ color: tone(row.avg_return) }}>{monthName} {pct(row.avg_return)}</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{row.win_rate.toFixed(0)}% win · {row.years} years · {pct(row.worst_return)} to {pct(row.best_return)}</p><div className="mt-2 grid grid-cols-3 gap-1 text-[10px]">{row.seasonal_window.map((item, index) => <div key={item.month} className="rounded px-1.5 py-1" style={{ background: index === 0 ? "var(--accent-dim)" : "var(--surface-raised)", color: tone(item.avg_return) }}><b>{item.month_name}</b> {pct(item.avg_return)}</div>)}</div></div><div className="rounded-lg p-3 text-xs" style={{ background: "var(--surface-raised)", color: "var(--text-secondary)" }}><p style={{ color: delivery?.baseline_trend === "RISING" ? "var(--accent-up-text)" : delivery?.baseline_trend === "FALLING" ? "var(--down-text)" : "var(--text-secondary)" }}>Delivery {readable(delivery?.baseline_trend)} · {delivery?.avg_5d_pct?.toFixed(1) ?? "—"}% / {delivery?.avg_20d_pct?.toFixed(1) ?? "—"}%</p><p className="mt-1">OBV {readable(delivery?.obv.trend)}{delivery?.obv.divergence !== "NONE" ? ` · ${readable(delivery?.obv.divergence)} divergence` : ""}</p><p className="mt-1">Liquidity {crore(delivery?.liquidity.avg_turnover_20d)}/day · {row.fno.status === "READY" ? (row.fno.eligible ? "F&O" : "Cash") : "F&O unavailable"}</p><p className="mt-1">Data {dateLabel(delivery?.data_as_of)}</p></div></div><div className="mt-3 flex items-center justify-between gap-2"><p className="text-xs" style={{ color: "var(--text-secondary)" }}>{row.gcd.status === "READY" ? `GCD: ${readable(row.gcd.state)} · ${dateLabel(row.gcd.start_date)}` : "No current GCD cycle"}</p><button type="button" onClick={() => onOpen(row.symbol)} className="min-h-10 rounded-lg border px-3 text-xs font-semibold" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Open research</button></div></article>;
 }
 
-function EvidencePill({ tier }: { tier: SeasonalityWorkspaceRow["evidence_tier"] }) {
-  const established = tier === "ESTABLISHED";
-  const emerging = tier === "EMERGING";
-  return <span className="inline-flex rounded-full px-2 py-1 text-[11px] font-semibold" style={{ backgroundColor: established ? "var(--accent-dim)" : "var(--surface-raised)", color: established ? "var(--accent-up-text)" : emerging ? "var(--warning-text)" : "var(--text-secondary)" }}>{tier === "ESTABLISHED" ? "Established" : tier === "USABLE" ? "Usable" : tier === "EMERGING" ? "Emerging" : "Insufficient"}</span>;
-}
-
-function dateLabel(value: string | null | undefined) {
-  if (!value) return "—";
-  const [year, month, day] = value.split("-");
-  return year && month && day ? `${day}-${month}-${year.slice(-2)}` : value;
+function Lane({ title, rows, monthName, onOpen, risk }: { title: string; rows: SeasonalityWorkspaceRow[]; monthName: string; onOpen: (symbol: string) => void; risk?: boolean }) {
+  return <section className="overflow-hidden rounded-2xl border" style={{ borderColor: "var(--border)", background: "var(--surface)" }}><header className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: "var(--border)", background: "var(--surface-raised)" }}><div><h2 className="font-bold" style={{ color: "var(--text-primary)" }}>{title}</h2><p className="text-xs" style={{ color: "var(--text-secondary)" }}>{risk ? "Historical weak-month risk review" : "Historical positive-month candidates"}</p></div><b style={{ color: risk ? "var(--down-text)" : "var(--accent-up-text)" }}>{rows.length}</b></header>{rows.length ? rows.map((row) => <StockCard key={row.symbol} row={row} monthName={monthName} onOpen={onOpen} />) : <p className="p-5 text-sm" style={{ color: "var(--text-secondary)" }}>No symbols match these filters.</p>}</section>;
 }
 
 export function SeasonalityWorkspace() {
-  const currentMonth = new Date().getMonth() + 1;
-  const [month, setMonth] = useState(currentMonth);
-  const [direction, setDirection] = useState<SeasonalityDirection>("positive");
-  const [minYears, setMinYears] = useState(5);
-  const [minWinRate, setMinWinRate] = useState(50);
-  const [minAverageReturn, setMinAverageReturn] = useState(0);
-  const [runRequest, setRunRequest] = useState({ month: currentMonth, direction: "positive" as SeasonalityDirection, minYears: 5, minWinRate: 50, minAverageReturn: 0 });
-  const [data, setData] = useState<SeasonalityWorkspaceResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    getSeasonalityWorkspace(runRequest)
-      .then((result) => {
-        if (!active) return;
-        setData(result);
-        setError(null);
-      })
-      .catch((cause) => {
-        if (!active) return;
-        setData(null);
-        setError(cause instanceof ApiError ? cause.message : "Seasonality data could not be loaded.");
-      })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [runRequest]);
-
-  const visibleRows = useMemo(() => {
-    const needle = search.trim().toUpperCase();
-    return data?.matches.filter((row) => !needle || row.symbol.includes(needle)) ?? [];
-  }, [data, search]);
-
-  function run() {
-    setLoading(true);
-    setError(null);
-    setRunRequest({ month, direction, minYears, minWinRate, minAverageReturn });
-  }
-
-  const title = direction === "positive" ? "Seasonal strength" : "Seasonal caution";
-  const help = direction === "positive"
-    ? "Stocks with a historically positive return for the selected calendar month. This is research evidence, not a buy call."
-    : "Stocks with a historically weak return for the selected calendar month. Use this as a risk flag before taking a long trade.";
-
-  return (
-    <main className="mx-auto max-w-[1800px] space-y-6 px-4 py-6 md:px-6 md:py-8">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Research workspace</p>
-          <h1 className="mt-1 font-[family-name:var(--font-heading)] text-3xl font-bold" style={{ color: "var(--text-primary)" }}>Seasonality</h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>
-            Historical calendar-month behaviour from JOVADO&apos;s master database. Choose a month, set your evidence filters, then open any stock for its complete profile.
-          </p>
-        </div>
-        <Link href="/research/stock-profile" className="inline-flex min-h-11 items-center rounded-lg border px-4 py-2.5 text-sm font-semibold focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)", outlineColor: "var(--accent-up)" }}>
-          Open stock research
-        </Link>
-      </header>
-
-      <GlassCard>
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Month scanner</p>
-            <h2 className="mt-1 text-xl font-bold" style={{ color: "var(--text-primary)" }}>{title}</h2>
-            <p className="mt-1 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>{help}</p>
-          </div>
-          <div className="flex rounded-xl border p-1" role="tablist" aria-label="Seasonality direction" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}>
-            {(["positive", "negative"] as const).map((option) => (
-              <button key={option} type="button" role="tab" aria-selected={direction === option} onClick={() => setDirection(option)} className="min-h-10 rounded-lg px-3 text-sm font-semibold focus-visible:outline focus-visible:outline-2" style={{ backgroundColor: direction === option ? "var(--accent-dim)" : "transparent", color: direction === option ? "var(--accent-up-text)" : "var(--text-secondary)", outlineColor: "var(--accent-up)" }}>
-                {option === "positive" ? "Positive history" : "Caution history"}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <label className="block"><span className="mb-1.5 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Calendar month</span><select value={month} onChange={(event) => setMonth(Number(event.target.value))} className="min-h-11 w-full rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)", outlineColor: "var(--accent-up)" }}>{MONTHS.map((label, index) => <option key={label} value={index + 1}>{label}</option>)}</select></label>
-          <label className="block"><span className="mb-1.5 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Minimum years</span><input value={minYears} min={1} max={50} onChange={(event) => setMinYears(Math.max(1, Number(event.target.value) || 1))} type="number" className="min-h-11 w-full rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)", outlineColor: "var(--accent-up)" }} /></label>
-          <label className="block"><span className="mb-1.5 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Minimum win rate</span><input value={minWinRate} min={0} max={100} onChange={(event) => setMinWinRate(Math.max(0, Math.min(100, Number(event.target.value) || 0)))} type="number" className="min-h-11 w-full rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)", outlineColor: "var(--accent-up)" }} /></label>
-          <label className="block"><span className="mb-1.5 block text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Minimum average move</span><input value={minAverageReturn} min={0} max={100} step="0.5" onChange={(event) => setMinAverageReturn(Math.max(0, Number(event.target.value) || 0))} type="number" className="min-h-11 w-full rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)", outlineColor: "var(--accent-up)" }} /></label>
-          <button type="button" onClick={run} disabled={loading} className="min-h-11 self-end rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ backgroundColor: "var(--accent-up)", color: "var(--button-primary-text)" }}>{loading ? "Scanning…" : "Run seasonality scan"}</button>
-        </div>
-      </GlassCard>
-
-      <section aria-live="polite">
-        {loading ? <LoadingState /> : null}
-        {error ? <ErrorState message={error} onRetry={run} /> : null}
-        {data && !loading ? <Results data={data} rows={visibleRows} search={search} onSearch={setSearch} direction={data.direction} /> : null}
-      </section>
-    </main>
-  );
-}
-
-function LoadingState() {
-  return <div className="grid gap-3 md:grid-cols-3">{[1, 2, 3].map((item) => <div key={item} className="h-28 animate-pulse rounded-2xl" style={{ backgroundColor: "var(--surface)" }} />)}</div>;
-}
-
-function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return <GlassCard><div className="flex flex-wrap items-center justify-between gap-3"><div><p className="font-semibold" style={{ color: "var(--down-text)" }}>Seasonality data is unavailable</p><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>{message}</p></div><button type="button" onClick={onRetry} className="min-h-11 rounded-lg border px-4 text-sm font-semibold" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Try again</button></div></GlassCard>;
-}
-
-function Results({ data, rows, search, onSearch, direction }: { data: SeasonalityWorkspaceResponse; rows: SeasonalityWorkspaceRow[]; search: string; onSearch: (value: string) => void; direction: SeasonalityDirection }) {
-  const coverage = data.coverage;
-  return <div className="space-y-5">
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <Metric label="Master history" value={`${coverage.first_year ?? "—"}–${coverage.last_year ?? "—"}`} detail={`${coverage.observations.toLocaleString()} completed records · through ${dateLabel(coverage.history_through)}`} />
-      <Metric label="Covered symbols" value={coverage.symbols.toLocaleString()} detail="Unique symbols with stored history" />
-      <Metric label="Qualified matches" value={data.match_count.toLocaleString()} detail={`${data.month_name} · ${direction === "positive" ? "positive" : "caution"} history`} />
-      <Metric label="Visible results" value={rows.length.toLocaleString()} detail={search ? "After your symbol filter" : "Top 100 ranked results"} />
-    </div>
-    <GlassCard>
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em]" style={{ color: "var(--accent-up-text)" }}>Research-ready queue</p>
-          <h2 className="mt-1 text-xl font-bold" style={{ color: "var(--text-primary)" }}>{data.month_name} — seasonal evidence with current context</h2>
-          <p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>Seasonality stays historical. Delivery, GCD and price each show their own dated context and never become a buy call.</p>
-        </div>
-        <label className="w-full sm:w-64"><span className="sr-only">Find a symbol in the results</span><input value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Filter a symbol, e.g. RELIANCE" className="min-h-11 w-full rounded-lg border px-3 text-sm focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--input-bg)", color: "var(--text-primary)", outlineColor: "var(--accent-up)" }} /></label>
-      </div>
-      {rows.length === 0 ? <p className="mt-6 rounded-xl border p-5 text-sm" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}>No symbol matches these filters. Reduce the evidence thresholds or clear the symbol filter.</p> : <div className="mt-5 overflow-x-auto"><table className="min-w-[1380px] w-full border-collapse text-left text-sm"><thead><tr className="border-y" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}><th className="px-3 py-3 font-semibold">Stock</th><th className="px-3 py-3 font-semibold">Price</th><th className="px-3 py-3 font-semibold">Seasonal evidence</th><th className="px-3 py-3 font-semibold">3-month continuity</th><th className="px-3 py-3 font-semibold">Participation</th><th className="px-3 py-3 font-semibold">GCD context</th><th className="px-3 py-3 font-semibold">Research</th></tr></thead><tbody>{rows.map((row) => <tr key={row.symbol} className="border-b align-top" style={{ borderColor: "var(--border)" }}><td className="px-3 py-3"><p className="font-bold" style={{ color: "var(--text-primary)" }}>{row.symbol}</p><p className="mt-0.5 max-w-40 truncate text-xs" title={row.company_name ?? undefined} style={{ color: "var(--text-secondary)" }}>{row.company_name ?? row.sector ?? "—"}</p></td><td className="px-3 py-3 tabular-nums"><p className="font-semibold" style={{ color: "var(--text-primary)" }}>{row.price ? `₹${row.price.close.toFixed(2)}` : "—"}</p><p className="mt-0.5 text-xs" style={{ color: row.price?.change_pct === null || row.price?.change_pct === undefined ? "var(--text-secondary)" : tone(row.price.change_pct) }}>{row.price?.change_pct === null || row.price?.change_pct === undefined ? "No daily change" : pct(row.price.change_pct)} · {dateLabel(row.price?.data_as_of)}</p></td><td className="px-3 py-3"><div className="flex items-center gap-2"><span className="font-semibold tabular-nums" style={{ color: tone(row.avg_return) }}>{pct(row.avg_return)}</span><EvidencePill tier={row.evidence_tier} /></div><p className="mt-1 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>{row.win_rate.toFixed(0)}% win · {row.years} years · median {pct(row.median_return)}</p><p className="mt-1 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>{pct(row.worst_return)} to {pct(row.best_return)}</p></td><td className="px-3 py-3"><div className="space-y-1 text-xs tabular-nums">{row.seasonal_window.map((item) => <p key={item.month} style={{ color: tone(item.avg_return ?? 0) }}>{item.month_name}: {pct(item.avg_return)} · {item.win_rate?.toFixed(0) ?? "—"}%</p>)}</div></td><td className="px-3 py-3"><p className="font-semibold text-xs" style={{ color: row.delivery?.status === "READY" ? "var(--text-primary)" : "var(--warning-text)" }}>{row.delivery ? `${row.delivery.baseline_trend.toLowerCase()} 5D/20D` : "Unavailable"}</p><p className="mt-1 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>{row.delivery?.avg_5d_pct?.toFixed(1) ?? "—"}% / {row.delivery?.avg_20d_pct?.toFixed(1) ?? "—"}% · vol {row.delivery?.volume.vs_own_20d?.toFixed(2) ?? "—"}×</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{row.delivery ? `${row.delivery.short_trend.toLowerCase()} short trend · ${dateLabel(row.delivery.data_as_of)}` : ""}</p></td><td className="px-3 py-3"><p className="font-semibold text-xs" style={{ color: row.gcd.status === "READY" ? "var(--text-primary)" : "var(--text-secondary)" }}>{row.gcd.status === "READY" ? `${row.gcd.state?.toLowerCase() ?? "cycle"} · ${dateLabel(row.gcd.start_date)}` : "No current cycle"}</p><p className="mt-1 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>{row.gcd.status === "READY" ? `${row.gcd.win_rate_pct?.toFixed(0) ?? "—"}% win · ${row.gcd.sample_years ?? "—"} years` : "GCD remains separate evidence"}</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>{row.gcd.status === "READY" ? `${row.gcd.daily_alignment?.toLowerCase() ?? "—"} daily · ${row.gcd.weekly_alignment?.toLowerCase() ?? "—"} weekly` : ""}</p></td><td className="px-3 py-3"><div className="space-y-2"><SignalPill row={row} direction={direction} /><Link href={`/research/stock-profile/${encodeURIComponent(row.symbol)}?tab=Seasonality`} className="flex min-h-10 items-center justify-center rounded-lg border px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)", outlineColor: "var(--accent-up)" }}>Open profile</Link></div></td></tr>)}</tbody></table></div>}
-    </GlassCard>
-  </div>;
+  const now = new Date().getMonth() + 1;
+  const [month, setMonth] = useState(now); const [minYears, setMinYears] = useState(5); const [minWinRate, setMinWinRate] = useState(60); const [minMove, setMinMove] = useState(1);
+  const [minPrice, setMinPrice] = useState(20); const [maxPrice, setMaxPrice] = useState(3000); const [search, setSearch] = useState("");
+  const [delivery, setDelivery] = useState<DeliveryFilter>("all"); const [obv, setObv] = useState<ObvFilter>("all"); const [observation, setObservation] = useState<ObservationFilter>("all"); const [fno, setFno] = useState<FnoFilter>("all"); const [liquidity, setLiquidity] = useState(0);
+  const [request, setRequest] = useState({ month: now, minYears: 5, minWinRate: 60, minAverageReturn: 1 }); const [data, setData] = useState<{ gainers: SeasonalityWorkspaceResponse; losers: SeasonalityWorkspaceResponse } | null>(null); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(true);
+  useEffect(() => { let active = true; const args = { ...request, limit: 250 }; Promise.all([getSeasonalityWorkspace({ ...args, direction: "positive" }), getSeasonalityWorkspace({ ...args, direction: "negative" })]).then(([gainers, losers]) => { if (active) { setData({ gainers, losers }); setError(null); } }).catch((cause) => { if (active) setError(cause instanceof ApiError ? cause.message : "Seasonality data could not be loaded."); }).finally(() => { if (active) setLoading(false); }); return () => { active = false; }; }, [request]);
+  const matches = (row: SeasonalityWorkspaceRow) => { const d = row.delivery; const q = search.trim().toUpperCase(); if (q && !row.symbol.includes(q) && !(row.company_name ?? "").toUpperCase().includes(q)) return false; if (!row.price || row.price.close < minPrice || row.price.close > maxPrice) return false; if (delivery !== "all" && d?.baseline_trend.toLowerCase() !== delivery) return false; if (obv === "bullish" && d?.obv.divergence !== "BULLISH") return false; if (obv === "bearish" && d?.obv.divergence !== "BEARISH") return false; if (["rising", "stable", "falling"].includes(obv) && d?.obv.trend.toLowerCase() !== obv) return false; if (observation !== "all" && d?.delivery_signal.observation.toLowerCase() !== observation) return false; if (liquidity && (d?.liquidity.avg_turnover_20d ?? 0) < liquidity) return false; if (fno === "fno" && !(row.fno.status === "READY" && row.fno.eligible)) return false; return !(fno === "cash" && !(row.fno.status === "READY" && !row.fno.eligible)); };
+  const rows = useMemo(() => ({ gainers: (data?.gainers.matches ?? []).filter(matches), losers: (data?.losers.matches ?? []).filter(matches) }), [data, search, minPrice, maxPrice, delivery, obv, observation, fno, liquidity]);
+  const monthName = data?.gainers.month_name ?? MONTHS[request.month - 1]; const coverage = data?.gainers.coverage; const run = () => { setLoading(true); setError(null); setRequest({ month, minYears, minWinRate, minAverageReturn: minMove }); };
+  return <main className="mx-auto max-w-[1800px] space-y-6 px-4 py-6 md:px-6 md:py-8"><header className="flex flex-wrap justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[.16em]" style={{ color: "var(--accent-up-text)" }}>Research workspace / seasonality</p><h1 className="mt-1 text-3xl font-bold" style={{ color: "var(--text-primary)" }}>{monthName} seasonal map</h1><p className="mt-2 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>Current month first; the next two months are hold reference only. Participation values use one shared completed-market record.</p></div><Link href="/research/stock-profile" className="min-h-11 rounded-lg border px-4 py-2 text-sm font-semibold" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Open stock research</Link></header><GlassCard><div className="flex flex-wrap items-end justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[.14em]" style={{ color: "var(--accent-up-text)" }}>Current-month scan</p><h2 className="mt-1 text-xl font-bold" style={{ color: "var(--text-primary)" }}>Compare seasonal gainers and losers</h2></div><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a stock" className="min-h-11 rounded-lg border px-3 text-sm" style={{ borderColor: "var(--border)", background: "var(--input-bg)", color: "var(--text-primary)" }} /></div><div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7"><Select label="Calendar month" value={String(month)} onChange={(value) => setMonth(Number(value))} options={MONTHS.map((name, index) => [String(index + 1), name])} /><NumberInput label="Price from" value={minPrice} onChange={setMinPrice} min={0} /><NumberInput label="Price to" value={maxPrice} onChange={setMaxPrice} min={0} /><NumberInput label="Minimum years" value={minYears} onChange={setMinYears} min={1} max={50} /><NumberInput label="Positive win rate" value={minWinRate} onChange={setMinWinRate} min={0} max={100} /><NumberInput label="Average move" value={minMove} onChange={setMinMove} min={0} max={100} step={0.5} /><button onClick={run} disabled={loading} className="min-h-11 self-end rounded-lg px-4 text-sm font-bold disabled:opacity-50" style={{ background: "var(--accent-up)", color: "var(--button-primary-text)" }}>{loading ? "Scanning…" : "Run scan"}</button></div><details className="mt-4 rounded-xl border p-4" style={{ borderColor: "var(--border)", background: "var(--surface-raised)" }}><summary className="cursor-pointer text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Advanced participation filters — delivery, OBV, liquidity and F&O</summary><p className="mt-2 text-xs" style={{ color: "var(--text-secondary)" }}>Observations compare a stock against its own baseline; they are not buy or sell calls.</p><div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"><Select label="Delivery trend" value={delivery} onChange={(value) => setDelivery(value as DeliveryFilter)} options={[["all", "All delivery"], ["rising", "Rising"], ["stable", "Stable"], ["falling", "Falling"]]} /><Select label="OBV" value={obv} onChange={(value) => setObv(value as ObvFilter)} options={[["all", "All OBV"], ["rising", "Rising"], ["stable", "Stable"], ["falling", "Falling"], ["bullish", "Bullish divergence"], ["bearish", "Bearish divergence"]]} /><Select label="Delivery observation" value={observation} onChange={(value) => setObservation(value as ObservationFilter)} options={[["all", "All observations"], ["accumulation_confirmed", "Accumulation confirmed"], ["potential_accumulation", "Potential accumulation"], ["distribution_warning", "Distribution warning"], ["rally_without_participation", "Rally without participation"], ["speculative_churn", "Speculative churn"]]} /><Select label="Liquidity (20D average)" value={String(liquidity)} onChange={(value) => setLiquidity(Number(value))} options={LIQUIDITY.map(([value, name]) => [String(value), name])} /><Select label="F&O eligibility" value={fno} onChange={(value) => setFno(value as FnoFilter)} options={[["all", "All stocks"], ["fno", "F&O stocks only"], ["cash", "Cash-only stocks"]]} /></div></details></GlassCard>{loading ? <div className="h-36 animate-pulse rounded-2xl" style={{ background: "var(--surface)" }} /> : null}{error ? <GlassCard><p style={{ color: "var(--down-text)" }}>{error}</p></GlassCard> : null}{data && !loading ? <><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Master history" value={`${coverage?.first_year ?? "—"}–${coverage?.last_year ?? "—"}`} detail={coverage ? `${coverage.observations.toLocaleString()} records · through ${dateLabel(coverage.history_through)}` : undefined} /><Metric label={`${monthName} gainers`} value={String(rows.gainers.length)} valueTone="var(--accent-up-text)" /><Metric label={`${monthName} losers`} value={String(rows.losers.length)} valueTone="var(--down-text)" /><Metric label="Price filter" value={`₹${minPrice}–₹${maxPrice}`} detail={`${minWinRate}% win · ${minYears}+ years`} /></div><div className="mt-5 grid gap-5 xl:grid-cols-2"><Lane title="Seasonal gainers" rows={rows.gainers} monthName={monthName} onOpen={(symbol) => window.location.assign(`/research/stock-profile/${encodeURIComponent(symbol)}?tab=Seasonality`)} /><Lane title="Seasonal losers" rows={rows.losers} monthName={monthName} risk onOpen={(symbol) => window.location.assign(`/research/stock-profile/${encodeURIComponent(symbol)}?tab=Seasonality`)} /></div></> : null}</main>;
 }
