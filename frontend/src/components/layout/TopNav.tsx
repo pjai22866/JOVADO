@@ -7,6 +7,7 @@ import { UpstoxStatusBadge } from "./UpstoxStatusBadge";
 
 const TABS = [
   { label: "Research", href: "/research/stock-profile", active: true },
+  { label: "Seasonality", href: "/research/seasonality", active: true },
   { label: "Heatmaps", href: "/heatmaps", active: true },
   { label: "Scan", href: "/scan", active: true },
   { label: "Indices", href: "/indices", active: true },

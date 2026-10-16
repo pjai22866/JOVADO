@@ -774,7 +774,8 @@ def get_index_constituents(index_name: str) -> dict:
             sector, industry = sector_map.get(sym, (None, None))
 
             sea_rows = con.execute(
-                text("SELECT ret_pct FROM india.monthly_returns WHERE symbol=:s AND month=:m"),
+                text("SELECT ret_pct FROM india.monthly_returns WHERE symbol=:s AND month=:m "
+                     "AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)"),
                 {"s": sym, "m": cur_month}).fetchall()
             sea_vals = [float(r[0]) for r in sea_rows if r[0] is not None]
             seas_ret = round(sum(sea_vals) / len(sea_vals), 2) if sea_vals else None

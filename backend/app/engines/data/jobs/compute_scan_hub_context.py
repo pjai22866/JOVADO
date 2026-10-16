@@ -116,6 +116,7 @@ def _bulk_load_seasonality(symbols: list[str]) -> dict[str, dict]:
                 """
                 SELECT symbol, ret_pct FROM india.monthly_returns
                 WHERE symbol = ANY(:symbols) AND month = :m AND ret_pct IS NOT NULL
+                  AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
                 """
             ),
             {"symbols": symbols, "m": cur_month},

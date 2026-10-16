@@ -76,6 +76,7 @@ import type {
 import type { SymbolMonitorResponse, SymbolResearchResponse } from "@/types/research-v2";
 import type { MarketMapMode, MarketMapResponse } from "@/types/market-maps";
 import type { GcdCycleRadar, GcdCycleReport } from "@/types/gcd";
+import type { SeasonalityDirection, SeasonalityWorkspaceResponse } from "@/types/seasonality-workspace";
 
 // Client calls stay same-origin through the Next bridge. This prevents an
 // old browser tab from keeping a previous backend port after JOVADO restarts.
@@ -347,6 +348,24 @@ export function getCandleSnapshots(symbol: string): Promise<CandleSnapshotsRespo
 
 export function getSeasonalityDetail(symbol: string): Promise<SeasonalityDetail> {
   return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/seasonality-detail`);
+}
+
+export function getSeasonalityWorkspace(params: {
+  month: number;
+  direction: SeasonalityDirection;
+  minYears: number;
+  minWinRate: number;
+  minAverageReturn: number;
+}): Promise<SeasonalityWorkspaceResponse> {
+  const query = new URLSearchParams({
+    month: String(params.month),
+    direction: params.direction,
+    min_years: String(params.minYears),
+    min_win_rate: String(params.minWinRate),
+    min_average_return: String(params.minAverageReturn),
+    limit: "100",
+  });
+  return apiFetch(`/api/research/seasonality/workspace?${query.toString()}`);
 }
 
 export function getGcdCycleReport(symbol: string, cycleId?: string, reviewYear?: number): Promise<GcdCycleReport> {

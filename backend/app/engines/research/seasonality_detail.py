@@ -84,7 +84,15 @@ _VERDICT_MATRIX = {
 def _raw_monthly_returns(symbol: str) -> pd.DataFrame:
     with engine.connect() as con:
         return pd.read_sql(
-            text("SELECT year, month, ret_pct FROM india.monthly_returns WHERE symbol=:symbol ORDER BY year, month"),
+            text(
+                """
+                SELECT year, month, ret_pct
+                FROM india.monthly_returns
+                WHERE symbol = :symbol
+                  AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
+                ORDER BY year, month
+                """
+            ),
             con, params={"symbol": symbol})
 
 
@@ -179,7 +187,15 @@ def _month_progress(df: pd.DataFrame, expected_return: float | None) -> dict:
 def _nifty_relative(symbol_raw: pd.DataFrame) -> dict:
     with engine.connect() as con:
         nifty_raw = pd.read_sql(
-            text("SELECT year, month, ret_pct FROM india.monthly_returns WHERE symbol='NIFTY 50' ORDER BY year, month"),
+            text(
+                """
+                SELECT year, month, ret_pct
+                FROM india.monthly_returns
+                WHERE symbol = 'NIFTY 50'
+                  AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
+                ORDER BY year, month
+                """
+            ),
             con)
 
     if len(nifty_raw) == 0:
