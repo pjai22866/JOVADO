@@ -18,6 +18,7 @@ from app.engines.indicators.vwap import rolling_vwap
 from app.engines.research.fo_data import get_oi_summary
 from app.engines.research.fundamentals import get_fundamentals
 from app.engines.research.legacy_verdict import get_legacy_verdict
+from app.engines.research.delivery_snapshot import build_delivery_snapshot
 from app.engines.research.seasonality import get_stock_seasonality
 from app.engines.smart_engine.analyzers import InstitutionalScore
 from app.engines.smart_engine.cache import get_or_compute_verdict
@@ -82,23 +83,20 @@ def detect_trend(df: pd.DataFrame) -> dict:
 
 
 def delivery_metrics(df: pd.DataFrame) -> dict:
-    """Today's delivery %, 5d/20d averages, and a delivery 'shock' flag
-    (today vs 20d avg), mirroring tabs/stock_profile.py's delivery panel."""
-    ddf = df.dropna(subset=["deliv_pct"]) if "deliv_pct" in df.columns else pd.DataFrame()
-    if len(ddf) == 0:
-        return {"today_pct": None, "avg_5d": None, "avg_20d": None, "shock": False}
-    today = float(ddf["deliv_pct"].iloc[-1])
-    avg_20d = float(ddf["deliv_pct"].tail(20).mean()) if len(ddf) >= 20 else float(ddf["deliv_pct"].mean())
-    avg_5d = float(ddf["deliv_pct"].tail(5).mean())
-    shock = avg_20d > 0 and today >= avg_20d * 1.3
-    tail = ddf.tail(20)
-    sparkline = [
-        {"date": fmt_date(row["DATE"]), "deliv_pct": round(float(row["deliv_pct"]), 2)}
-        for _, row in tail.iterrows()
-    ]
-    return {"today_pct": round(today, 2), "avg_5d": round(avg_5d, 2),
-            "avg_20d": round(avg_20d, 2), "shock": bool(shock),
-            "sparkline": sparkline}
+    """Stock Profile adapter for the shared dated Delivery Snapshot."""
+    snapshot = build_delivery_snapshot(df)
+    today = snapshot["today_pct"]
+    baseline = snapshot["avg_20d_pct"]
+    return {
+        "today_pct": today,
+        "avg_5d": snapshot["avg_5d_pct"],
+        "avg_20d": baseline,
+        "shock": bool(today is not None and baseline and today >= baseline * 1.3),
+        "sparkline": snapshot["sparkline"],
+        "status": snapshot["status"],
+        "data_as_of": snapshot["data_as_of"],
+        "price_data_as_of": snapshot["price_data_as_of"],
+    }
 
 
 def _sector_info(symbol: str) -> dict:

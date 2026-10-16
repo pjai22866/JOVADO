@@ -14,6 +14,7 @@ import pandas as pd
 
 from app.engines.indicators.obv import obv as compute_obv
 from app.engines.research.breakout_retracement import detect_breakout_retracement
+from app.engines.research.delivery_snapshot import build_delivery_snapshot
 from app.engines.research.stock_profile import fmt_date, resample_ohlcv
 from app.engines.smart_engine.analyzers import OBVDivergenceDetector
 
@@ -24,12 +25,12 @@ from app.engines.smart_engine.analyzers import OBVDivergenceDetector
 
 def delivery_shock(df: pd.DataFrame) -> dict:
     """Today's delivery% vs its own 20d average, as a ratio."""
-    ddf = df.dropna(subset=["deliv_pct"])
-    if len(ddf) == 0:
+    snapshot = build_delivery_snapshot(df)
+    if snapshot["status"] == "UNAVAILABLE":
         return {"ratio": None, "label": "unavailable"}
-    today = float(ddf["deliv_pct"].iloc[-1])
-    avg_20d = float(ddf["deliv_pct"].tail(20).mean()) if len(ddf) >= 20 else float(ddf["deliv_pct"].mean())
-    ratio = today / avg_20d if avg_20d > 0 else 0
+    ratio = snapshot["vs_own_20d"]
+    if ratio is None:
+        return {"ratio": None, "label": "unavailable"}
     if ratio >= 1.8:
         label = "Shock spike"
     elif ratio >= 1.3:
@@ -38,7 +39,7 @@ def delivery_shock(df: pd.DataFrame) -> dict:
         label = "Well below"
     else:
         label = "Normal"
-    return {"ratio": round(ratio, 2), "label": label}
+    return {"ratio": ratio, "label": label}
 
 
 def weekly_delivery_pct(df: pd.DataFrame) -> dict:
@@ -78,14 +79,13 @@ def dry_up_detection(df: pd.DataFrame) -> dict:
 
 def delivery_trend_5v15(df: pd.DataFrame) -> dict:
     """Recent 5d avg delivery% vs the prior 15d average."""
-    ddf = df.dropna(subset=["deliv_pct"])
-    if len(ddf) < 20:
+    snapshot = build_delivery_snapshot(df)
+    trend = snapshot["short_trend"]
+    if trend in {"UNAVAILABLE", "INSUFFICIENT_HISTORY"}:
         return {"trend": "UNKNOWN", "label": "unavailable"}
-    rec_5 = float(ddf["deliv_pct"].tail(5).mean())
-    prior_15 = float(ddf["deliv_pct"].iloc[-20:-5].mean())
-    if rec_5 > prior_15 * 1.05:
+    if trend == "RISING":
         return {"trend": "RISING", "label": "Rising"}
-    if rec_5 < prior_15 * 0.95:
+    if trend == "FALLING":
         return {"trend": "FALLING", "label": "Falling"}
     return {"trend": "STABLE", "label": "Stable"}
 
@@ -159,28 +159,25 @@ def delivery_staircase(df: pd.DataFrame) -> dict:
 
 
 def volume_vs_21d_avg(df: pd.DataFrame) -> dict:
-    vol21 = df.tail(21)
-    if len(vol21) < 2:
+    snapshot = build_delivery_snapshot(df)
+    volume = snapshot["volume"]
+    ratio = volume["vs_own_20d"]
+    if ratio is None:
         return {"ratio": None, "label": "unavailable"}
-    today_vol = float(vol21["volume"].iloc[-1])
-    avg21 = float(vol21["volume"].iloc[:-1].mean()) if len(vol21) > 1 else float(vol21["volume"].mean())
-    ratio = today_vol / avg21 if avg21 > 0 else 0
-    if ratio >= 1.5:
+    if volume["label"] == "SPIKE":
         label = "Spike"
-    elif ratio <= 0.7:
+    elif volume["label"] == "DRY":
         label = "Dry"
     else:
         label = "Normal"
-    return {"ratio": round(ratio, 2), "label": label}
+    return {"ratio": ratio, "label": label}
 
 
 def _kpi_row(df: pd.DataFrame) -> dict:
-    ddf = df.dropna(subset=["deliv_pct"])
-    today_deliv = float(ddf["deliv_pct"].iloc[-1]) if len(ddf) else None
-    avg_21d_deliv = float(ddf["deliv_pct"].tail(21).mean()) if len(ddf) >= 2 else None
+    snapshot = build_delivery_snapshot(df)
     return {
-        "today_deliv": round(today_deliv, 2) if today_deliv is not None else None,
-        "avg_21d_deliv": round(avg_21d_deliv, 2) if avg_21d_deliv is not None else None,
+        "today_deliv": snapshot["today_pct"],
+        "avg_21d_deliv": snapshot["avg_21d_pct"],
         "delivery_shock": delivery_shock(df),
         "weekly_deliv_pct": weekly_delivery_pct(df),
         "dry_up": dry_up_detection(df),

@@ -16,6 +16,7 @@ from sqlalchemy import text
 from app.db.base import engine
 from app.engines.indicators.obv import obv as compute_obv
 from app.engines.indicators.rsi import rsi as wilder_rsi
+from app.engines.research.delivery_snapshot import build_delivery_snapshot
 from app.engines.research.fo_data import get_futures_oi_buildup
 from app.engines.research.stock_profile import load_price_history, resample_ohlcv
 
@@ -315,7 +316,7 @@ def _technical_context(history: pd.DataFrame, direction: str) -> dict:
     }
 
 
-def _pre_cycle_delivery_context(history: pd.DataFrame, cycle: dict | None, delivery_rows: pd.DataFrame) -> dict:
+def _pre_cycle_delivery_context(cycle: dict | None, snapshot: dict) -> dict:
     """Measure whether delivery was building *before* the relevant cycle.
 
     This is deliberately a separate confirmation.  It never changes the
@@ -337,19 +338,18 @@ def _pre_cycle_delivery_context(history: pd.DataFrame, cycle: dict | None, deliv
             "avg_5d_pct": None, "avg_15d_pct": None, "avg_20d_pct": None,
             "five_vs_20d": None, "fifteen_vs_20d": None, "above_baseline_days_15": None,
         }
-    if len(delivery_rows) < 20:
+    if snapshot["observations"] < 20:
         return {
             "status": "UNAVAILABLE", "signal": "UNAVAILABLE", "reason": "At least 20 delivery observations are needed for a pre-cycle baseline.",
             "avg_5d_pct": None, "avg_15d_pct": None, "avg_20d_pct": None,
             "five_vs_20d": None, "fifteen_vs_20d": None, "above_baseline_days_15": None,
         }
-    trailing = delivery_rows.tail(20).copy()
-    avg_5d = float(trailing["deliv_pct"].tail(5).mean())
-    avg_15d = float(trailing["deliv_pct"].tail(15).mean())
-    avg_20d = float(trailing["deliv_pct"].mean())
-    five_ratio = avg_5d / avg_20d if avg_20d > 0 else None
-    fifteen_ratio = avg_15d / avg_20d if avg_20d > 0 else None
-    above_days = int((trailing["deliv_pct"].tail(15) >= avg_20d).sum())
+    avg_5d = snapshot["avg_5d_pct"]
+    avg_15d = snapshot["avg_15d_pct"]
+    avg_20d = snapshot["avg_20d_pct"]
+    five_ratio = snapshot["five_vs_20d"]
+    fifteen_ratio = snapshot["fifteen_vs_20d"]
+    above_days = snapshot["above_baseline_days_15"]
     if (five_ratio or 0) >= 1.05 and (fifteen_ratio or 0) >= 1.02 and above_days >= 8:
         signal = "BUILDING"
     elif (five_ratio or 0) <= 0.95 and (fifteen_ratio or 0) <= 0.98:
@@ -376,18 +376,16 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
     than a cross-stock threshold.  Liquidity is reported as turnover, not a
     subjective liquid/illiquid rating.
     """
+    snapshot = build_delivery_snapshot(history)
     recent = history.tail(DECISION_LOOKBACK_SESSIONS + 1).copy()
     last = recent.iloc[-1]
-    baseline = recent.iloc[:-1]
-    current_volume = _number(last.get("volume"), 0)
-    avg_volume = _number(baseline["volume"].mean(), 0) if len(baseline) else None
-    volume_ratio = _number(float(current_volume) / float(avg_volume), 2) if current_volume is not None and avg_volume else None
-    last_volume = float(last["volume"]) if pd.notna(last.get("volume")) else 0.0
-    current_turnover = _number(float(last["close"]) * last_volume, 0)
-    avg_turnover = _number((baseline["close"] * baseline["volume"]).mean(), 0) if len(baseline) else None
+    current_volume = snapshot["volume"]["today"]
+    avg_volume = snapshot["volume"]["avg_20d"]
+    volume_ratio = snapshot["volume"]["vs_own_20d"]
+    current_turnover = snapshot["liquidity"]["today_turnover"]
+    avg_turnover = snapshot["liquidity"]["avg_turnover_20d"]
 
-    delivery_rows = history.dropna(subset=["deliv_pct"]) if "deliv_pct" in history.columns else pd.DataFrame()
-    if len(delivery_rows) == 0:
+    if snapshot["status"] == "UNAVAILABLE":
         delivery = {
             "status": "UNAVAILABLE",
             "data_as_of": None,
@@ -400,28 +398,16 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
             "reason": "No imported NSE delivery percentage is stored for this symbol.",
         }
     else:
-        current = float(delivery_rows["deliv_pct"].iloc[-1])
-        avg_5d = float(delivery_rows["deliv_pct"].tail(5).mean())
-        avg_15d = float(delivery_rows["deliv_pct"].tail(15).mean())
-        avg_20d = float(delivery_rows["deliv_pct"].tail(20).mean())
-        if len(delivery_rows) < 20:
-            trend = "INSUFFICIENT_HISTORY"
-        elif avg_5d > avg_20d * 1.05:
-            trend = "RISING"
-        elif avg_5d < avg_20d * 0.95:
-            trend = "FALLING"
-        else:
-            trend = "STABLE"
         delivery = {
-            "status": "READY",
-            "data_as_of": delivery_rows["DATE"].iloc[-1].date().isoformat(),
-            "today_pct": _number(current, 1),
-            "avg_5d_pct": _number(avg_5d, 1),
-            "avg_15d_pct": _number(avg_15d, 1),
-            "avg_20d_pct": _number(avg_20d, 1),
-            "vs_own_20d": _number(current / avg_20d, 2) if avg_20d > 0 else None,
-            "trend": trend,
-            "reason": None,
+            "status": snapshot["status"],
+            "data_as_of": snapshot["data_as_of"],
+            "today_pct": _number(snapshot["today_pct"], 1),
+            "avg_5d_pct": _number(snapshot["avg_5d_pct"], 1),
+            "avg_15d_pct": _number(snapshot["avg_15d_pct"], 1),
+            "avg_20d_pct": _number(snapshot["avg_20d_pct"], 1),
+            "vs_own_20d": snapshot["vs_own_20d"],
+            "trend": snapshot["baseline_trend"],
+            "reason": snapshot["reason"],
         }
 
     change_pct = None
@@ -463,7 +449,7 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
 
     return {
         "delivery": delivery,
-        "pre_cycle_delivery": _pre_cycle_delivery_context(history, cycle, delivery_rows),
+        "pre_cycle_delivery": _pre_cycle_delivery_context(cycle, snapshot),
         "volume": {
             "status": "READY" if current_volume is not None and avg_volume is not None else "UNAVAILABLE",
             "today": current_volume,
