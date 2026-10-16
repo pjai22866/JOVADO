@@ -14,7 +14,6 @@ import pandas as pd
 from sqlalchemy import text
 
 from app.db.base import engine
-from app.engines.indicators.obv import obv as compute_obv
 from app.engines.indicators.rsi import rsi as wilder_rsi
 from app.engines.research.delivery_snapshot import build_delivery_snapshot
 from app.engines.research.fo_data import get_futures_oi_buildup
@@ -377,8 +376,6 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
     subjective liquid/illiquid rating.
     """
     snapshot = build_delivery_snapshot(history)
-    recent = history.tail(DECISION_LOOKBACK_SESSIONS + 1).copy()
-    last = recent.iloc[-1]
     current_volume = snapshot["volume"]["today"]
     avg_volume = snapshot["volume"]["avg_20d"]
     volume_ratio = snapshot["volume"]["vs_own_20d"]
@@ -410,43 +407,6 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
             "reason": snapshot["reason"],
         }
 
-    change_pct = None
-    if len(history) >= 2 and float(history["close"].iloc[-2]):
-        change_pct = _number((float(history["close"].iloc[-1]) / float(history["close"].iloc[-2]) - 1) * 100)
-    obv_rows = history.tail(DECISION_LOOKBACK_SESSIONS + 1).copy()
-    obv_rows["volume"] = pd.to_numeric(obv_rows["volume"], errors="coerce").fillna(0)
-    obv_series = compute_obv(obv_rows[["close", "volume"]]) if len(obv_rows) >= 2 else pd.Series(dtype=float)
-    price_change_20d = None
-    obv_change = None
-    if len(obv_rows) >= 2 and float(obv_rows["close"].iloc[0]):
-        price_change_20d = _number((float(obv_rows["close"].iloc[-1]) / float(obv_rows["close"].iloc[0]) - 1) * 100)
-    if len(obv_series) >= 2:
-        obv_change = float(obv_series.iloc[-1] - obv_series.iloc[0])
-    if obv_change is None:
-        obv_trend = "UNAVAILABLE"
-    elif obv_change > 0:
-        obv_trend = "RISING"
-    elif obv_change < 0:
-        obv_trend = "FALLING"
-    else:
-        obv_trend = "FLAT"
-    divergence = "NONE"
-    if price_change_20d is not None and obv_change is not None:
-        if price_change_20d <= 0 and obv_change > 0:
-            divergence = "BULLISH"
-        elif price_change_20d > 0 and obv_change < 0:
-            divergence = "BEARISH"
-
-    delivery_supportive = delivery["trend"] == "RISING" or (delivery["vs_own_20d"] or 0) >= 1.10
-    volume_supportive = (volume_ratio or 0) >= 0.80
-    price_up = float(last["close"]) >= float(last["open"])
-    if price_up and delivery_supportive and volume_supportive:
-        reaction = "ACCUMULATION"
-    elif not price_up and delivery_supportive and volume_supportive:
-        reaction = "DISTRIBUTION"
-    else:
-        reaction = "NEUTRAL"
-
     return {
         "delivery": delivery,
         "pre_cycle_delivery": _pre_cycle_delivery_context(cycle, snapshot),
@@ -455,7 +415,7 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
             "today": current_volume,
             "avg_20d": avg_volume,
             "vs_own_20d": volume_ratio,
-            "day_change_pct": change_pct,
+            "day_change_pct": snapshot["volume"]["day_change_pct"],
         },
         "liquidity": {
             "status": "READY" if current_turnover is not None and avg_turnover is not None else "UNAVAILABLE",
@@ -463,17 +423,8 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
             "avg_turnover_20d": avg_turnover,
             "note": "Turnover is shown as a liquidity reference; no universal liquidity threshold is assumed.",
         },
-        "obv": {
-            "status": "READY" if len(obv_series) >= 2 else "UNAVAILABLE",
-            "trend": obv_trend,
-            "divergence": divergence,
-            "price_change_20d_pct": price_change_20d,
-        },
-        "reaction": {
-            "status": "READY" if current_volume is not None else "UNAVAILABLE",
-            "label": reaction,
-            "note": "Accumulation/distribution is a daily participation read, not a trade instruction.",
-        },
+        "obv": snapshot["obv"],
+        "reaction": snapshot["reaction"],
     }
 
 

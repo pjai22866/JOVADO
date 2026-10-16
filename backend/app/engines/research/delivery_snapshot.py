@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pandas as pd
 
+from app.engines.indicators.obv import obv as compute_obv
+
 
 _RISING_RATIO = 1.05
 _FALLING_RATIO = 0.95
@@ -115,6 +117,37 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
     turnover_series = pd.to_numeric(volume_baseline["close"], errors="coerce") * pd.to_numeric(volume_baseline["volume"], errors="coerce")
     avg_turnover_20d = _number(turnover_series.mean(), 0) if not volume_baseline.empty else None
 
+    change_pct = None
+    if len(prices) >= 2 and float(prices["close"].iloc[-2]):
+        change_pct = _number((float(prices["close"].iloc[-1]) / float(prices["close"].iloc[-2]) - 1) * 100)
+    obv_rows = prices.tail(21).copy()
+    obv_rows["volume"] = pd.to_numeric(obv_rows["volume"], errors="coerce").fillna(0)
+    obv_series = compute_obv(obv_rows[["close", "volume"]]) if len(obv_rows) >= 2 else pd.Series(dtype=float)
+    price_change_20d = None
+    obv_change = None
+    if len(obv_rows) >= 2 and float(obv_rows["close"].iloc[0]):
+        price_change_20d = _number((float(obv_rows["close"].iloc[-1]) / float(obv_rows["close"].iloc[0]) - 1) * 100)
+    if len(obv_series) >= 2:
+        obv_change = float(obv_series.iloc[-1] - obv_series.iloc[0])
+    if obv_change is None:
+        obv_trend = "UNAVAILABLE"
+    elif obv_change > 0:
+        obv_trend = "RISING"
+    elif obv_change < 0:
+        obv_trend = "FALLING"
+    else:
+        obv_trend = "FLAT"
+    divergence = "NONE"
+    if price_change_20d is not None and obv_change is not None:
+        if price_change_20d <= 0 and obv_change > 0:
+            divergence = "BULLISH"
+        elif price_change_20d > 0 and obv_change < 0:
+            divergence = "BEARISH"
+    delivery_supportive = _trend(five_vs_20d, minimum_observations=len(deliveries)) == "RISING" or (today / avg_20d if avg_20d > 0 else 0) >= 1.10
+    volume_supportive = (volume_ratio or 0) >= 0.80
+    price_up = float(latest["close"]) >= float(latest["open"])
+    reaction = "ACCUMULATION" if price_up and delivery_supportive and volume_supportive else "DISTRIBUTION" if not price_up and delivery_supportive and volume_supportive else "NEUTRAL"
+
     return {
         "status": "READY" if is_fresh else "STALE",
         "reason": None if is_fresh else "Latest delivery date does not match the latest completed local price date.",
@@ -138,10 +171,22 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
             "avg_20d": avg_volume_20d,
             "vs_own_20d": _number(volume_ratio),
             "label": _volume_label(volume_ratio),
+            "day_change_pct": change_pct,
         },
         "liquidity": {
             "today_turnover": current_turnover,
             "avg_turnover_20d": avg_turnover_20d,
+        },
+        "obv": {
+            "status": "READY" if len(obv_series) >= 2 else "UNAVAILABLE",
+            "trend": obv_trend,
+            "divergence": divergence,
+            "price_change_20d_pct": price_change_20d,
+        },
+        "reaction": {
+            "status": "READY" if current_volume is not None else "UNAVAILABLE",
+            "label": reaction,
+            "note": "Accumulation/distribution is a daily participation read, not a trade instruction.",
         },
         "sparkline": [
             {"date": _date_label(row.DATE), "deliv_pct": _number(row.deliv_pct)}
@@ -169,7 +214,9 @@ def _unavailable_snapshot(reason: str, *, price_data_as_of: str | None = None) -
         "baseline_trend": "UNAVAILABLE",
         "short_trend": "UNAVAILABLE",
         "above_baseline_days_15": None,
-        "volume": {"today": None, "avg_20d": None, "vs_own_20d": None, "label": "UNAVAILABLE"},
+        "volume": {"today": None, "avg_20d": None, "vs_own_20d": None, "label": "UNAVAILABLE", "day_change_pct": None},
         "liquidity": {"today_turnover": None, "avg_turnover_20d": None},
+        "obv": {"status": "UNAVAILABLE", "trend": "UNAVAILABLE", "divergence": "NONE", "price_change_20d_pct": None},
+        "reaction": {"status": "UNAVAILABLE", "label": "NEUTRAL", "note": "Accumulation/distribution is a daily participation read, not a trade instruction."},
         "sparkline": [],
     }
