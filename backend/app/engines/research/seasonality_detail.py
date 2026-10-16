@@ -29,6 +29,7 @@ from sqlalchemy import text
 
 from app.db.base import engine
 from app.engines.research.legacy_verdict import get_legacy_verdict
+from app.engines.research.seasonality import get_master_history_through
 from app.engines.research.stock_profile import load_price_history
 
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -398,9 +399,11 @@ def get_seasonality_detail(symbol: str) -> dict:
         year_by_year = None
 
     nifty_relative = _nifty_relative(raw)
+    history_through = get_master_history_through()
 
     return {
         "symbol": symbol,
+        "history_through": history_through.isoformat() if history_through else None,
         "months": summary.to_dict("records"),
         "summary": _build_summary(cur_block, verdict_block, nifty_relative, cur_month),
         "current_month": cur_block,

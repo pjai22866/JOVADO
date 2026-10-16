@@ -459,6 +459,8 @@ export interface SeasonalitySummary {
 
 export interface SeasonalityDetail {
   symbol: string;
+  /** Last completed calendar day included in every historical statistic. */
+  history_through: string | null;
   months: SeasonalityMonth[];
   summary: SeasonalitySummary;
   current_month: SeasonalityCurrentMonth;

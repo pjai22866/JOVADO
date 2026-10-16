@@ -1,4 +1,5 @@
 import { GlassCard } from "@/components/ui/GlassCard";
+import { MasterSeasonalityPill } from "./MasterSeasonalityPill";
 import type { CanonicalResearchReport, ResearchTimeframe } from "@/types/research-v2";
 
 function humanize(value: string | null | undefined) {
@@ -34,7 +35,6 @@ export function DecisionRibbon({ report }: { report: CanonicalResearchReport }) 
   const entryLane = report.strategy_registry?.lanes.find((lane) => lane.timeframe === "15m");
   const entryCandidate = entryLane?.candidates.find((candidate) => candidate.candidate_id === (entryLane.preferred_candidate_id ?? entryLane.focus_candidate_id));
   const delivery = report.reports.delivery_volume.delivery;
-  const seasonality = report.reports.seasonality?.profiles.find((item) => item.month === new Date(report.as_of).getMonth() + 1);
   const fno = report.reports.fno_context;
   const price = (zone: typeof monthlySupport) => zone ? `₹${Number(zone.lower).toLocaleString("en-IN", { maximumFractionDigits: 2 })}–₹${Number(zone.upper).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "Not found";
   return (
@@ -53,7 +53,7 @@ export function DecisionRibbon({ report }: { report: CanonicalResearchReport }) 
         <Pill label="1H formation" value={hourlyFormation?.primary_pattern ? humanize(hourlyFormation.primary_pattern.pattern) : "Waiting"} detail={hourlyFormation?.primary_pattern?.evidence.join(" · ") ?? hourlyFormation?.reason ?? "No confirmed 1H formation."} tone={hourlyFormation?.primary_pattern ? "warning" : "neutral"} />
         <Pill label="15m setup" value={entryCandidate ? humanize(entryCandidate.state) : "Unavailable"} detail={entryCandidate ? `${humanize(entryCandidate.family)} · ${entryCandidate.pending_confirmations[0] ?? entryCandidate.reason}` : "No 15m strategy candidate."} tone={entryCandidate?.entry_ready ? "up" : "warning"} />
         <Pill label="Delivery" value={delivery.participation ? humanize(delivery.participation) : "Unavailable"} detail={delivery.reason ?? `Current ${delivery.current_delivery_pct ?? "—"} vs baseline ${delivery.baseline_delivery_pct ?? "—"}.`} tone={delivery.participation?.includes("STRONG") ? "up" : "neutral"} />
-        <Pill label="Seasonality" value={seasonality?.mean_return_pct == null ? "Unavailable" : `${Number(seasonality.mean_return_pct).toFixed(2)}% avg`} detail={seasonality ? `${seasonality.month_name} · ${humanize(seasonality.sample_tier)} · positive ${seasonality.positive_frequency_pct ?? "—"}%` : report.reports.seasonality?.reason ?? "No seasonality profile."} tone={seasonality?.mean_return_pct != null && Number(seasonality.mean_return_pct) > 0 ? "up" : "neutral"} />
+        <MasterSeasonalityPill symbol={report.symbol} />
         <Pill label="F&O" value={fno ? humanize(fno.eligibility) : "Unavailable"} detail={fno?.reason ?? "F&O context not available for this instrument."} tone={fno?.eligibility === "ELIGIBLE" ? "up" : "neutral"} />
       </div>
     </GlassCard>

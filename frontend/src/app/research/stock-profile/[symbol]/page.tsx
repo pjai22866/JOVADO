@@ -58,7 +58,6 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
           hasIntraday={overview.has_intraday}
           delivery={overview.delivery}
           dailyCandleContext={overview.daily_candle_context}
-          seasonality={overview.seasonality}
           oiSummary={overview.oi_summary}
           initialChartSeries={initialChartSeries}
           initialReport={initialReport}

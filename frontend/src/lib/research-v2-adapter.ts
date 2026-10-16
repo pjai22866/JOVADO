@@ -3,7 +3,7 @@ import type { NumericValue, ResearchTimeframe, SymbolResearchResponse } from "@/
 
 export type ResearchPageOverview = Pick<
   StockProfileOverview,
-  "symbol" | "name" | "price" | "sector" | "fundamentals" | "has_intraday" | "delivery" | "seasonality" | "oi_summary"
+  "symbol" | "name" | "price" | "sector" | "fundamentals" | "has_intraday" | "delivery" | "oi_summary"
 > & { daily_candle_context: DailyCandleContextInfo | null };
 
 export type CanonicalChartSeries = Partial<Record<ChartTimeframe, ChartBar[]>>;
@@ -143,7 +143,6 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
   const company = response.supplemental.company;
   const delivery = response.report.reports.delivery_volume.delivery;
   const deliverySource = response.supplemental.sources.find((source) => source.name === "DELIVERY");
-  const seasonality = response.report.reports.seasonality;
   const fno = response.report.reports.fno_context;
   const fnoSource = response.supplemental.sources.find((source) => source.name === "FNO");
   const contextVerdicts = response.report.reports.context_verdicts;
@@ -195,23 +194,6 @@ export function buildResearchPageOverview(response: SymbolResearchResponse): Res
       },
       verdict: contextVerdicts.delivery,
     },
-    seasonality: (seasonality?.profiles ?? []).flatMap((profile) => {
-      if (
-        profile.mean_return_pct === null ||
-        profile.median_return_pct === null ||
-        profile.positive_frequency_pct === null
-      ) return [];
-      return [{
-        month: profile.month,
-        avg_return: numeric(profile.mean_return_pct),
-        median_return: numeric(profile.median_return_pct),
-        win_rate: numeric(profile.positive_frequency_pct),
-        years: profile.sample_size,
-        month_name: profile.month_name,
-        status: profile.status,
-        sample_tier: profile.sample_tier,
-      }];
-    }),
     oi_summary: {
       available: expiryOpenInterest !== null,
       status: fno?.status ?? "UNAVAILABLE",

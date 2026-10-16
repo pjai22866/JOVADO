@@ -25,6 +25,7 @@ export interface SeasonalityWorkspaceResponse {
     symbols: number;
     first_year: number | null;
     last_year: number | null;
+    history_through: string | null;
   };
   match_count: number;
   matches: SeasonalityWorkspaceRow[];

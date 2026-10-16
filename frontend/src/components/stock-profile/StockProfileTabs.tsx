@@ -18,7 +18,6 @@ import type {
   DailyCandleContextInfo,
   DeliveryInfo,
   OiSummary,
-  SeasonalityMonth,
 } from "@/types/stock-profile";
 import type { CanonicalChartSeries } from "@/lib/research-v2-adapter";
 import type { CanonicalResearchReport } from "@/types/research-v2";
@@ -28,7 +27,6 @@ export function StockProfileTabs({
   hasIntraday,
   delivery,
   dailyCandleContext,
-  seasonality,
   oiSummary,
   initialChartSeries,
   initialReport,
@@ -37,7 +35,6 @@ export function StockProfileTabs({
   hasIntraday: boolean;
   delivery: DeliveryInfo;
   dailyCandleContext: DailyCandleContextInfo | null;
-  seasonality: SeasonalityMonth[];
   oiSummary: OiSummary;
   initialChartSeries?: CanonicalChartSeries;
   initialReport?: CanonicalResearchReport;
@@ -84,7 +81,7 @@ export function StockProfileTabs({
               />
             }
           />
-          <MiniCardRow delivery={delivery} seasonality={seasonality} oiSummary={oiSummary} />
+          <MiniCardRow symbol={symbol} delivery={delivery} oiSummary={oiSummary} />
         </div>
       )}
 
@@ -101,7 +98,7 @@ export function StockProfileTabs({
 
       {activeTab === "Seasonality" && (
         <div className="mt-6">
-          <SeasonalityTab symbol={symbol} canonicalMonths={seasonality} />
+          <SeasonalityTab symbol={symbol} />
         </div>
       )}
 

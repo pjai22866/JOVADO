@@ -6,6 +6,9 @@ request time exactly like the original did.
 """
 from __future__ import annotations
 
+from calendar import monthrange
+from datetime import date
+
 import pandas as pd
 from sqlalchemy import text
 
@@ -14,6 +17,33 @@ from app.db.base import engine
 
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def get_master_history_through() -> date | None:
+    """Return the final calendar day included in master seasonal history.
+
+    All Seasonality surfaces use this value alongside the same completed-month
+    predicate.  Keeping it here makes the cutoff visible and prevents a
+    Profile card, the Seasonality workspace, and a research ribbon from
+    silently describing different historical windows.
+    """
+    with engine.connect() as con:
+        record = con.execute(
+            text(
+                """
+                SELECT MAX(MAKE_DATE(year, month, 1)) AS latest_month
+                FROM india.monthly_returns
+                WHERE (year, month) < (
+                    EXTRACT(YEAR FROM CURRENT_DATE)::integer,
+                    EXTRACT(MONTH FROM CURRENT_DATE)::integer
+                )
+                """
+            )
+        ).mappings().one()
+    latest_month = record["latest_month"]
+    if latest_month is None:
+        return None
+    return date(latest_month.year, latest_month.month, monthrange(latest_month.year, latest_month.month)[1])
 
 
 def get_stock_seasonality(symbol: str) -> list[dict]:
@@ -119,6 +149,7 @@ def get_seasonality_workspace(
             candidates.append((sort_key, row))
 
     candidates.sort(key=lambda item: item[0])
+    history_through = get_master_history_through()
     return {
         "month": month,
         "month_name": MONTH_NAMES[month - 1],
@@ -133,6 +164,7 @@ def get_seasonality_workspace(
             "symbols": int(coverage["symbols"] or 0),
             "first_year": int(coverage["first_year"]) if coverage["first_year"] is not None else None,
             "last_year": int(coverage["last_year"]) if coverage["last_year"] is not None else None,
+            "history_through": history_through.isoformat() if history_through else None,
         },
         "matches": [row for _, row in candidates[:limit]],
         "match_count": len(candidates),
