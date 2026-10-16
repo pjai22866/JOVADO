@@ -13,10 +13,175 @@ import pandas as pd
 from sqlalchemy import text
 
 from app.db.base import engine
+from app.engines.research.delivery_snapshot import build_delivery_snapshot
 
 
 MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _evidence_tier(years: int) -> str:
+    """Confidence label only; a newer listing is never silently excluded."""
+    if years >= 10:
+        return "ESTABLISHED"
+    if years >= 6:
+        return "USABLE"
+    if years >= 3:
+        return "EMERGING"
+    return "INSUFFICIENT"
+
+
+def _load_candidate_price_context(symbols: list[str]) -> dict[str, dict]:
+    """Load the recent common price/delivery rows for a bounded result set.
+
+    The workspace has already ranked and limited its seasonal candidates before
+    this runs.  It therefore remains a single bulk query instead of a slow
+    Stock Profile request per table row.
+    """
+    if not symbols:
+        return {}
+    with engine.connect() as con:
+        rows = con.execute(
+            text(
+                """
+                SELECT symbol, date, open, high, low, close, volume, deliv_pct, name, sector
+                FROM (
+                    SELECT p.symbol, p.date, p.open, p.high, p.low, p.close, p.volume, p.deliv_pct,
+                           n.name, s.sector,
+                           ROW_NUMBER() OVER (PARTITION BY p.symbol ORDER BY p.date DESC) AS rank_desc
+                    FROM india.prices p
+                    LEFT JOIN india.nse_symbols n ON n.symbol = p.symbol
+                    LEFT JOIN india.sectors s ON s.symbol = p.symbol
+                    WHERE p.symbol = ANY(:symbols)
+                ) recent
+                WHERE rank_desc <= 40
+                ORDER BY symbol, date
+                """
+            ),
+            {"symbols": symbols},
+        ).mappings().all()
+
+    grouped: dict[str, list[dict]] = {}
+    identity: dict[str, dict] = {}
+    for row in rows:
+        symbol = str(row["symbol"])
+        grouped.setdefault(symbol, []).append(dict(row))
+        identity[symbol] = {"name": row["name"], "sector": row["sector"]}
+
+    result: dict[str, dict] = {}
+    for symbol, values in grouped.items():
+        frame = pd.DataFrame(values).rename(columns={"date": "DATE"})
+        for column in ("open", "high", "low", "close", "volume", "deliv_pct"):
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        frame["DATE"] = pd.to_datetime(frame["DATE"], errors="coerce")
+        frame = frame.dropna(subset=["DATE", "open", "high", "low", "close"]).sort_values("DATE").reset_index(drop=True)
+        if frame.empty:
+            continue
+        latest = frame.iloc[-1]
+        previous = frame.iloc[-2] if len(frame) > 1 else None
+        change = None
+        if previous is not None and float(previous["close"]):
+            change = round((float(latest["close"]) / float(previous["close"]) - 1) * 100, 2)
+        result[symbol] = {
+            **identity.get(symbol, {}),
+            "price": {
+                "close": round(float(latest["close"]), 2),
+                "change_pct": change,
+                "data_as_of": pd.Timestamp(latest["DATE"]).date().isoformat(),
+            },
+            "delivery": build_delivery_snapshot(frame),
+        }
+    return result
+
+
+def _load_gcd_context(symbols: list[str]) -> dict[str, dict]:
+    """Read the existing completed GCD Radar batch; never recompute on scan."""
+    if not symbols:
+        return {}
+    try:
+        with engine.connect() as con:
+            as_of = con.execute(text("SELECT MAX(as_of_date) FROM india.gcd_cycle_radar_runs")).scalar()
+            if as_of is None:
+                return {}
+            rows = con.execute(
+                text(
+                    """
+                    SELECT symbol, payload
+                    FROM india.gcd_cycle_radar_candidates
+                    WHERE as_of_date = :as_of AND symbol = ANY(:symbols)
+                    """
+                ),
+                {"as_of": as_of, "symbols": symbols},
+            ).mappings().all()
+    except Exception:
+        return {}
+
+    contexts: dict[str, dict] = {}
+    for row in rows:
+        payload = row["payload"] if isinstance(row["payload"], dict) else {}
+        candidates = payload.get("candidates") if isinstance(payload.get("candidates"), list) else [payload]
+        candidates = [candidate for candidate in candidates if isinstance(candidate, dict) and candidate.get("cycle")]
+        if not candidates:
+            continue
+        candidates.sort(key=lambda candidate: (
+            0 if candidate.get("cycle", {}).get("state") == "ACTIVE" else 1,
+            int(candidate.get("cycle", {}).get("days_to_window", 9999)),
+            -float(candidate.get("priority", 0)),
+        ))
+        candidate = candidates[0]
+        cycle = candidate.get("cycle") or {}
+        participation = candidate.get("participation") or {}
+        contexts[str(row["symbol"])] = {
+            "status": "READY",
+            "data_as_of": as_of.isoformat(),
+            "state": cycle.get("state"),
+            "start_date": cycle.get("anchor_date"),
+            "days_to_window": cycle.get("days_to_window"),
+            "review_sessions": cycle.get("window_sessions"),
+            "sample_years": cycle.get("sample_years"),
+            "win_rate_pct": cycle.get("win_rate_pct"),
+            "average_return_pct": cycle.get("average_return_pct"),
+            "pre_cycle_delivery": participation.get("pre_cycle_delivery"),
+            "daily_alignment": (candidate.get("technical") or {}).get("daily", {}).get("cycle_alignment"),
+            "weekly_alignment": (candidate.get("technical") or {}).get("weekly", {}).get("cycle_alignment"),
+        }
+    return contexts
+
+
+def _load_seasonal_window(symbols: list[str], month: int) -> dict[str, list[dict]]:
+    """Return the selected month plus the next two months as evidence, not a forecast."""
+    if not symbols:
+        return {}
+    months = [((month - 1 + offset) % 12) + 1 for offset in range(3)]
+    with engine.connect() as con:
+        rows = con.execute(
+            text(
+                """
+                SELECT symbol, month, COUNT(ret_pct)::integer AS years,
+                       ROUND(AVG(ret_pct), 2) AS avg_return,
+                       ROUND(100.0 * AVG(CASE WHEN ret_pct > 0 THEN 1 ELSE 0 END), 1) AS win_rate
+                FROM india.monthly_returns
+                WHERE symbol = ANY(:symbols)
+                  AND month = ANY(:months)
+                  AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
+                GROUP BY symbol, month
+                """
+            ),
+            {"symbols": symbols, "months": months},
+        ).mappings().all()
+    result: dict[str, list[dict]] = {symbol: [] for symbol in symbols}
+    by_key = {(str(row["symbol"]), int(row["month"])): row for row in rows}
+    for symbol in symbols:
+        for item_month in months:
+            row = by_key.get((symbol, item_month))
+            result[symbol].append({
+                "month": item_month,
+                "month_name": MONTH_NAMES[item_month - 1],
+                "years": int(row["years"]) if row else 0,
+                "avg_return": float(row["avg_return"]) if row and row["avg_return"] is not None else None,
+                "win_rate": float(row["win_rate"]) if row and row["win_rate"] is not None else None,
+            })
+    return result
 
 
 def get_master_history_through() -> date | None:
@@ -150,6 +315,21 @@ def get_seasonality_workspace(
 
     candidates.sort(key=lambda item: item[0])
     history_through = get_master_history_through()
+    selected = [row for _, row in candidates[:limit]]
+    symbols = [str(row["symbol"]) for row in selected]
+    price_context = _load_candidate_price_context(symbols)
+    gcd_context = _load_gcd_context(symbols)
+    seasonal_windows = _load_seasonal_window(symbols, month)
+    for row in selected:
+        symbol = str(row["symbol"])
+        context = price_context.get(symbol, {})
+        row["evidence_tier"] = _evidence_tier(int(row["years"]))
+        row["company_name"] = context.get("name")
+        row["sector"] = context.get("sector")
+        row["price"] = context.get("price")
+        row["delivery"] = context.get("delivery")
+        row["gcd"] = gcd_context.get(symbol, {"status": "NO_CYCLE", "data_as_of": None})
+        row["seasonal_window"] = seasonal_windows.get(symbol, [])
     return {
         "month": month,
         "month_name": MONTH_NAMES[month - 1],
@@ -166,6 +346,6 @@ def get_seasonality_workspace(
             "last_year": int(coverage["last_year"]) if coverage["last_year"] is not None else None,
             "history_through": history_through.isoformat() if history_through else None,
         },
-        "matches": [row for _, row in candidates[:limit]],
+        "matches": selected,
         "match_count": len(candidates),
     }
