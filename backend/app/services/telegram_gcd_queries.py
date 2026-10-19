@@ -225,6 +225,8 @@ def _quick_reply(candidate: dict, data_as_of: str) -> str:
     delivery = participation.get("delivery") or {}
     volume = participation.get("volume") or {}
     obv = participation.get("obv") or {}
+    validation = candidate.get("validation") or cycle.get("validation") or {}
+    regime = candidate.get("market_regime") or {}
     cycle_state = "Active now" if cycle.get("state") == "ACTIVE" else "Upcoming"
     return "\n".join([
         "JOVADO • GCD",
@@ -237,6 +239,8 @@ def _quick_reply(candidate: dict, data_as_of: str) -> str:
         f"Start date: {_date(cycle.get('anchor_date'))}",
         f"Review window: {cycle.get('window_sessions') or 15} trading sessions",
         f"Cycle evidence: {cycle.get('sample_years') or 0} years · {float(cycle.get('win_rate_pct') or 0):.0f}% win",
+        f"Held-out validation: {_readable(validation.get('status'))}",
+        f"Market regime: {_readable(regime.get('overall'))}",
         f"Seasonality: {_readable((candidate.get('seasonality') or {}).get('status'))}",
         f"Daily / Weekly: {_readable(daily.get('cycle_alignment'))} / {_readable(weekly.get('cycle_alignment'))}",
         "",
@@ -260,6 +264,9 @@ def _full_reply(candidate: dict, data_as_of: str) -> str:
     volume = participation.get("volume") or {}
     obv = participation.get("obv") or {}
     reaction = participation.get("reaction") or {}
+    validation = candidate.get("validation") or cycle.get("validation") or {}
+    risk = candidate.get("risk_profile") or cycle.get("risk_profile") or {}
+    regime = candidate.get("market_regime") or {}
     cycle_state = "Active now" if cycle.get("state") == "ACTIVE" else "Upcoming"
     return "\n".join([
         "JOVADO • GCD Research",
@@ -273,11 +280,14 @@ def _full_reply(candidate: dict, data_as_of: str) -> str:
         f"• Start date: {_date(cycle.get('anchor_date'))}",
         f"• Review window: {cycle.get('window_sessions') or 15} trading sessions",
         _returns_summary(cycle),
+        f"• Held-out validation: {_readable(validation.get('status'))} · {validation.get('test_years') if validation.get('test_years') is not None else '—'} year(s) · {validation.get('test_win_rate_pct') if validation.get('test_win_rate_pct') is not None else '—'}% win",
+        f"• Historical range: {_readable(risk.get('status'))} · median / worst adverse {risk.get('median_adverse_pct') if risk.get('median_adverse_pct') is not None else '—'}% / {risk.get('worst_adverse_pct') if risk.get('worst_adverse_pct') is not None else '—'}%",
         "",
         "Confirmation",
         f"• Seasonality: {_readable((candidate.get('seasonality') or {}).get('status'))}",
         f"• Daily / Weekly: {_readable(daily.get('cycle_alignment'))} / {_readable(weekly.get('cycle_alignment'))}",
         f"• Daily RSI / Weekly RSI: {daily.get('rsi14') if daily.get('rsi14') is not None else '—'} / {weekly.get('rsi14') if weekly.get('rsi14') is not None else '—'}",
+        f"• Market / Sector regime: {_readable((regime.get('market') or {}).get('status'))} / {_readable((regime.get('sector') or {}).get('status'))}",
         "",
         "Participation before cycle",
         f"• Pre-cycle delivery: {_pre_cycle_delivery_text(pre_cycle)}",

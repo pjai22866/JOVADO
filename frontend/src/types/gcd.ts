@@ -18,6 +18,49 @@ export interface GcdCycleCandidate {
   clean_years: number;
   failed_years: number;
   score: number;
+  validation?: GcdValidation;
+  risk_profile?: GcdRiskProfile;
+}
+
+export interface GcdValidation {
+  status: "VALIDATED" | "WEAK" | "UNPROVEN";
+  training_years: number;
+  test_years: number;
+  test_win_rate_pct: number | null;
+  test_median_return_pct: number | null;
+  test_average_return_pct: number | null;
+  test_worst_return_pct: number | null;
+  reason: string;
+}
+
+export interface GcdRiskProfile {
+  status: "CONTAINED" | "VARIABLE" | "HIGH_VARIATION" | "UNAVAILABLE";
+  median_adverse_pct: number | null;
+  worst_adverse_pct: number | null;
+  worst_directional_return_pct: number | null;
+  median_sessions_to_peak: number | null;
+  note: string;
+}
+
+export interface GcdBenchmarkRegime {
+  status: "SUPPORTIVE" | "NEUTRAL" | "AGAINST" | "UNAVAILABLE";
+  index_name: string | null;
+  close: number | null;
+  ma20: number | null;
+  ma50: number | null;
+  /** Completed local closes currently available for this benchmark. */
+  history_observations?: number;
+  /** Regime needs this many closes before the MA50 read is shown. */
+  required_observations?: number;
+  data_as_of?: string | null;
+  reason: string;
+}
+
+export interface GcdMarketRegime {
+  overall: "SUPPORTIVE" | "NEUTRAL" | "AGAINST";
+  market: GcdBenchmarkRegime;
+  sector: GcdBenchmarkRegime;
+  note: string;
 }
 
 export interface GcdAnnualResult {
@@ -27,6 +70,7 @@ export interface GcdAnnualResult {
   return_pct: number;
   intended_return_pct: number;
   maximum_adverse_pct: number;
+  sessions_to_peak?: number;
   cycle_stress: boolean;
   outcome: GcdOutcome;
 }
@@ -87,6 +131,8 @@ export interface GcdTechnicalTimeframe {
 }
 
 export interface GcdDecisionContext {
+  /** One compact, data-derived orientation line. It is research context, not a trade call. */
+  summary: string;
   plan: {
     posture: "ACTIVE_REVIEW" | "PREPARE";
     summary: string;
@@ -107,8 +153,13 @@ export interface GcdDecisionContext {
     industry: string | null;
     nifty_relative: GcdRelativeStrength;
     sector_relative: GcdRelativeStrength;
+    market_participation: GcdIndexParticipationSnapshot;
+    sector_participation: GcdIndexParticipationSnapshot;
     note: string;
   };
+  validation: GcdValidation;
+  risk_profile: GcdRiskProfile;
+  market_regime: GcdMarketRegime;
   participation: {
     delivery: GcdDeliveryContext;
     pre_cycle_delivery: GcdPreCycleDeliveryContext;
@@ -116,6 +167,17 @@ export interface GcdDecisionContext {
     liquidity: GcdLiquidityContext;
   };
   fno: GcdFnoContext;
+}
+
+export interface GcdIndexParticipationSnapshot {
+  index_name: string;
+  status: "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
+  data_as_of: string | null;
+  source_price_date: string | null;
+  constituent_count: number;
+  coverage: Record<"price" | "delivery" | "obv" | "volume" | "seasonality", { covered: number; total: number }>;
+  breadth: Record<"delivery_rising" | "obv_rising" | "volume_expansion" | "seasonality_positive", { count: number; covered: number; pct: number | null }>;
+  reason: string | null;
 }
 
 export interface GcdRelativeStrength {
@@ -201,6 +263,9 @@ export interface GcdRadarCandidate {
     daily: GcdTechnicalTimeframe;
     weekly: GcdTechnicalTimeframe;
   };
+  validation?: GcdValidation;
+  risk_profile?: GcdRiskProfile;
+  market_regime?: GcdMarketRegime;
   participation: {
     delivery: GcdDeliveryContext;
     pre_cycle_delivery: GcdPreCycleDeliveryContext;

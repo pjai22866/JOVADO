@@ -1,8 +1,8 @@
 #!/bin/zsh
-# Refresh the local ten-year monthly-return history once each month, then
-# copy its corrected trailing months into JOVADO PostgreSQL. This is separate
-# from daily prices because yfinance history is slow and only a closed month
-# needs correction; it must never make normal app launches heavy.
+# Refresh completed monthly seasonality directly from JOVADO's canonical
+# daily-price master.  This must not re-import the old dashboard/yfinance
+# monthly table: when official NSE EOD won the daily source, legacy monthly
+# values could otherwise overwrite the same seasonality record later.
 set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin"
@@ -20,8 +20,6 @@ start_docker_desktop() {
 runtime_scripts_dir="${0:A:h}"
 runtime_root="${runtime_scripts_dir:h}"
 runtime_backend="${runtime_root}/backend"
-sync_runner="${runtime_scripts_dir}/sync_sqlite_daily.py"
-legacy_root="${JOVADO_LEGACY_SOURCE_ROOT:-/Users/jaimin/Downloads/JAIMIN PYTHON/scanner and delivery data}"
 python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/python"
 postgres_container="jovado_postgres"
 refresh_log="/tmp/jovado-monthly-seasonality-refresh.log"
@@ -33,16 +31,8 @@ if ! mkdir "$lock_dir" 2>/dev/null; then
 fi
 trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
 
-if [[ ! -x "$python_bin" || ! -f "$legacy_root/seasonality.py" || ! -f "$sync_runner" ]]; then
+if [[ ! -x "$python_bin" || ! -f "$runtime_backend/app/engines/data/jobs/refresh_monthly_returns.py" ]]; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') monthly seasonality skipped: JOVADO source/runtime is not ready" >> "$refresh_log"
-  exit 1
-fi
-
-# Keep the legacy script in its own folder: its relative SQLite path is the
-# proven source cache that JOVADO synchronizes, not a second database.
-print -r -- "$(date '+%Y-%m-%d %H:%M:%S') monthly seasonality source refresh started" >> "$refresh_log"
-if ! (cd "$legacy_root" && "$python_bin" seasonality.py) >> "$refresh_log" 2>&1; then
-  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') monthly seasonality source refresh failed; retaining the prior confirmed history" >> "$refresh_log"
   exit 1
 fi
 
@@ -74,7 +64,7 @@ if [[ "${status:-}" != "healthy" ]]; then
   exit 1
 fi
 
-print -r -- "$(date '+%Y-%m-%d %H:%M:%S') monthly seasonality PostgreSQL sync started" >> "$refresh_log"
+print -r -- "$(date '+%Y-%m-%d %H:%M:%S') canonical monthly seasonality refresh started" >> "$refresh_log"
 cd /tmp
-PYTHONPATH="$runtime_backend" "$python_bin" "$sync_runner" --verify >> "$refresh_log" 2>&1
-print -r -- "$(date '+%Y-%m-%d %H:%M:%S') monthly seasonality refresh finished" >> "$refresh_log"
+PYTHONPATH="$runtime_backend" "$python_bin" -m app.engines.data.jobs.refresh_monthly_returns >> "$refresh_log" 2>&1
+print -r -- "$(date '+%Y-%m-%d %H:%M:%S') canonical monthly seasonality refresh finished" >> "$refresh_log"

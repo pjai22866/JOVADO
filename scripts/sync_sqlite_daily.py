@@ -266,13 +266,20 @@ def sync_monthly_returns(sconn: sqlite3.Connection, pconn: psycopg.Connection) -
     }
 
 
-def sync_all(sconn: sqlite3.Connection, pconn: psycopg.Connection) -> list[dict]:
-    results = [sync_table(name, SPECS[name], sconn, pconn) for name in SYNC_ORDER]
-    results.append(sync_monthly_returns(sconn, pconn))
+def sync_all(
+    sconn: sqlite3.Connection,
+    pconn: psycopg.Connection,
+    *,
+    skip_prices: bool = False,
+    skip_monthly_returns: bool = False,
+) -> list[dict]:
+    results = [sync_table(name, SPECS[name], sconn, pconn) for name in SYNC_ORDER if not (skip_prices and name == "prices")]
+    if not skip_monthly_returns:
+        results.append(sync_monthly_returns(sconn, pconn))
     return results
 
 
-def verify(sconn: sqlite3.Connection, pconn: psycopg.Connection) -> bool:
+def verify(sconn: sqlite3.Connection, pconn: psycopg.Connection, *, skip_prices: bool = False, skip_monthly_returns: bool = False) -> bool:
     """Source-vs-destination sanity check: latest value + row count per
     table, side by side. Row counts aren't required to match exactly
     (Postgres may have had corporate-action-driven differences since
@@ -281,6 +288,8 @@ def verify(sconn: sqlite3.Connection, pconn: psycopg.Connection) -> bool:
     print("\n=== Verification: source (SQLite) vs destination (Postgres) ===")
     all_dates_match = True
     for name in SYNC_ORDER:
+        if skip_prices and name == "prices":
+            continue
         spec = SPECS[name]
         s_latest = sconn.execute(f"SELECT MAX({spec.watermark_sqlite_col}) FROM {spec.sqlite_table}").fetchone()[0]
         s_count = sconn.execute(f"SELECT COUNT(*) FROM {spec.sqlite_table}").fetchone()[0]
@@ -309,6 +318,8 @@ def verify(sconn: sqlite3.Connection, pconn: psycopg.Connection) -> bool:
     # monthly_returns needs a VALUE check, not a presence/date check —
     # "same latest month present" doesn't prove the value is right, since
     # that's exactly the bug sync_monthly_returns() exists to close.
+    if skip_monthly_returns:
+        return all_dates_match
     cur_ym = date.today().year * 12 + date.today().month
     cutoff_ym = cur_ym - MONTHLY_RETURNS_TRAILING_MONTHS
     s_rows = {
@@ -355,6 +366,14 @@ def main() -> None:
         help="Run the same source-versus-destination verification after a normal incremental sync. "
              "Exits non-zero when a source table is still ahead, so an automated refresh cannot be marked fresh.",
     )
+    parser.add_argument(
+        "--skip-prices", action="store_true",
+        help="Do not import or compare legacy cash prices. Use when a validated official NSE EOD batch already populated them.",
+    )
+    parser.add_argument(
+        "--skip-monthly-returns", action="store_true",
+        help="Do not copy legacy monthly returns. Use when JOVADO recomputes seasonality from canonical prices.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -363,14 +382,22 @@ def main() -> None:
     pconn = psycopg.connect(_normalize_database_url(args.database_url))
 
     try:
-        results = sync_all(sconn, pconn)
+        results = sync_all(
+            sconn, pconn,
+            skip_prices=args.skip_prices,
+            skip_monthly_returns=args.skip_monthly_returns,
+        )
 
         if args.catch_up or args.verify:
             print("=== Catch-up sync results ===" if args.catch_up else "=== Daily sync verification ===")
             for r in results:
                 print(f"  {r['table']:12s} {r['rows_synced']:>8,} rows synced "
                       f"(watermark {r['watermark_before']} -> {r['new_watermark']})")
-            ok = verify(sconn, pconn)
+            ok = verify(
+                sconn, pconn,
+                skip_prices=args.skip_prices,
+                skip_monthly_returns=args.skip_monthly_returns,
+            )
             print("\n" + ("ALL WATERMARKS CAUGHT UP" if ok else "GAP REMAINS — investigate before relying on this data"))
             if not ok:
                 raise SystemExit(2)

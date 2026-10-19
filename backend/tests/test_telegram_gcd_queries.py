@@ -35,6 +35,9 @@ def _candidate():
         "seasonality": {"status": "ALIGNED", "months": [{"month_name": "Oct"}], "all_months": [
             {"month_name": "Jul", "years": 6, "positive_years": 5, "negative_years": 1, "win_rate_pct": 83.3, "average_return_pct": 4.2, "median_return_pct": 3.8, "best_return_pct": 11.0, "worst_return_pct": -1.0},
         ]},
+        "validation": {"status": "VALIDATED", "test_years": 2, "test_win_rate_pct": 100.0},
+        "risk_profile": {"status": "CONTAINED", "median_adverse_pct": 3.2, "worst_adverse_pct": 7.4},
+        "market_regime": {"overall": "SUPPORTIVE", "market": {"status": "SUPPORTIVE"}, "sector": {"status": "NEUTRAL"}},
         "technical": {
             "daily": {"close": 1420.5, "cycle_alignment": "ALIGNED", "rsi14": 58.2},
             "weekly": {"cycle_alignment": "ALIGNED", "rsi14": 61.1},
@@ -70,8 +73,12 @@ def test_quick_and_full_replies_use_one_compact_date_format():
     assert "Data through: 13-10-26" in quick
     assert "Last confirmed close: ₹1,420.50" in quick
     assert "Pre-cycle delivery: Building" in quick
+    assert "Held-out validation: Validated" in quick
+    assert "Market regime: Supportive" in quick
     assert "Start date: 19-10-26" in full
     assert "5D / 15D / 20D delivery: 54.2% / 51.1% / 48.4%" in full
+    assert "Held-out validation: Validated" in full
+    assert "Market / Sector regime: Supportive / Neutral" in full
     assert "Research only" in full
 
 

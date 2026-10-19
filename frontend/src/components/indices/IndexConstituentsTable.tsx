@@ -6,7 +6,7 @@ import { createColumnHelper, flexRender, tableFeatures, useTable, columnSizingFe
 import { GlassCard } from "@/components/ui/GlassCard";
 import { Badge } from "@/components/ui/Badge";
 import { ApiError, getIndexConstituents } from "@/lib/api";
-import type { IndexConstituentRow, IndexConstituentsResponse } from "@/types/all-index";
+import type { IndexConstituentRow, IndexConstituentsResponse, IndexParticipationSnapshot } from "@/types/all-index";
 import {
   dot,
   divergenceBadge,
@@ -122,6 +122,45 @@ const HEADER_ALIGN: Record<string, "left" | "right" | "center"> = {
   obv: "center",
   season: "left",
 };
+
+function snapshotDate(value: string | null) {
+  if (!value) return "—";
+  const [year, month, day] = value.split("-");
+  return year && month && day ? `${day}-${month}-${year.slice(-2)}` : value;
+}
+
+function breadthLabel(item: { count: number; covered: number; pct: number | null }, label: string) {
+  return item.covered ? `${item.count}/${item.covered} ${label}` : "Not covered";
+}
+
+function IndexParticipationSummary({ snapshot }: { snapshot: IndexParticipationSnapshot }) {
+  const tone = snapshot.status === "COMPLETE" ? "up" : snapshot.status === "PARTIAL" ? "warning" : "dim";
+  const unavailable = snapshot.status === "UNAVAILABLE";
+  return (
+    <section className="mb-5 rounded-xl border p-4" aria-label="Stored index constituent participation" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-[10px] font-bold tracking-[.14em]" style={{ color: "var(--text-secondary)" }}>STORED CONSTITUENT EVIDENCE</p>
+          <div className="mt-1 flex flex-wrap items-center gap-2"><h4 className="text-sm font-bold" style={{ color: "var(--text-primary)" }}>Index participation snapshot</h4><Badge tone={tone}>{snapshot.status}</Badge></div>
+        </div>
+        <p className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>Data through {snapshotDate(snapshot.data_as_of)}</p>
+      </div>
+      {unavailable ? <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{snapshot.reason}</p> : <>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+          <SnapshotMetric label="Delivery rising" value={breadthLabel(snapshot.breadth.delivery_rising, "rising")} coverage={snapshot.coverage.delivery} />
+          <SnapshotMetric label="OBV rising" value={breadthLabel(snapshot.breadth.obv_rising, "rising")} coverage={snapshot.coverage.obv} />
+          <SnapshotMetric label="Volume expanded" value={breadthLabel(snapshot.breadth.volume_expansion, "expanded")} coverage={snapshot.coverage.volume} />
+          <SnapshotMetric label="Seasonality positive" value={breadthLabel(snapshot.breadth.seasonality_positive, "positive")} coverage={snapshot.coverage.seasonality} />
+        </div>
+        {snapshot.reason ? <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{snapshot.reason}</p> : null}
+      </>}
+    </section>
+  );
+}
+
+function SnapshotMetric({ label, value, coverage }: { label: string; value: string; coverage: { covered: number; total: number } }) {
+  return <div className="rounded-lg border px-3 py-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}><p className="text-[10px] font-semibold uppercase tracking-[.1em]" style={{ color: "var(--text-secondary)" }}>{label}</p><p className="mt-1 text-sm font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>{value}</p><p className="mt-1 text-[11px]" style={{ color: "var(--text-secondary)" }}>{coverage.covered}/{coverage.total} covered</p></div>;
+}
 
 const columns = [
   columnHelper.accessor("symbol", {
@@ -319,6 +358,8 @@ export function IndexConstituentsTable({
           Showing {filtered.length} of {resolvedData.constituent_count} stocks
         </span>
       </div>
+
+      {resolvedData.participation ? <IndexParticipationSummary snapshot={resolvedData.participation} /> : null}
 
       <IndexConstituentFilters state={filters} onChange={setFilters} availableSectors={availableSectors} />
 

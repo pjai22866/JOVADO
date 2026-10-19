@@ -6,7 +6,7 @@ import { CandlestickSeries, createChart, createSeriesMarkers, HistogramSeries, L
 import { ApiError, getGcdCycleReport, searchSymbols } from "@/lib/api";
 import { formatDisplayDate } from "@/lib/date-format";
 import { GcdCycleRadar } from "@/components/scan/GcdCycleRadar";
-import type { GcdAnnualResult, GcdCandle, GcdCycleCandidate, GcdCycleReport, GcdDecisionContext, GcdOutcome, GcdReview, GcdTechnicalAlignment, GcdTechnicalTimeframe, GcdUnavailableYear } from "@/types/gcd";
+import type { GcdAnnualResult, GcdBenchmarkRegime, GcdCandle, GcdCycleCandidate, GcdCycleReport, GcdDecisionContext, GcdOutcome, GcdReview, GcdTechnicalAlignment, GcdTechnicalTimeframe, GcdUnavailableYear } from "@/types/gcd";
 import type { SymbolSearchResult } from "@/types/stock-profile";
 
 function toneForOutcome(value: GcdOutcome) {
@@ -98,6 +98,8 @@ function CycleQualityCheck({ cycle, cycles, annualResults }: { cycle: GcdCycleCa
       ? { label: "Review with caution", tone: "warning" as const, note: "The historical pattern is usable, but stress or lower consistency needs closer current-chart confirmation." }
       : { label: "Low reliability / avoid as a standalone cycle", tone: "down" as const, note: "Do not treat this date-window as sufficient evidence on its own. Keep it only as context." };
   const color = quality.tone === "up" ? "var(--accent-up-text)" : quality.tone === "down" ? "var(--down-text)" : "var(--warning-text)";
+  const validation = cycle.validation;
+  const risk = cycle.risk_profile;
 
   return <article className="rounded-2xl border p-4 sm:p-5" aria-labelledby="gcd-quality-check" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -107,13 +109,15 @@ function CycleQualityCheck({ cycle, cycles, annualResults }: { cycle: GcdCycleCa
       </div>
       <span className="rounded-full border px-3 py-1 text-xs font-bold" style={{ borderColor: "var(--border)", color, backgroundColor: "var(--surface-raised)" }}>{cycle.score.toFixed(1)} historical score</span>
     </div>
-    <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       <EvidenceLine label="Evidence" value={`${cycle.sample_years} years · ${cycle.win_rate_pct.toFixed(0)}% win`} tone={cycle.win_rate_pct >= 70 ? "up" : cycle.win_rate_pct >= 60 ? "warning" : "down"} />
       <EvidenceLine label="Directed median / average" value={`${pct(cycle.median_return_pct)} / ${pct(cycle.average_return_pct)}`} tone={cycle.median_return_pct > 0 ? "up" : "down"} />
       <EvidenceLine label="Recovered / failed years" value={`${cycle.recovered_years} / ${cycle.failed_years}`} tone={cycle.failed_years === 0 ? "up" : cycle.failed_years <= 1 ? "warning" : "down"} />
       <EvidenceLine label="Average adverse move" value={averageAdverse === null ? "Unavailable" : `−${averageAdverse.toFixed(2)}% · ${stressRate?.toFixed(0) ?? "—"}% stressed`} tone={stressRate !== null && stressRate > 50 ? "warning" : undefined} />
+      <EvidenceLine label="Held-out validation" value={validation ? `${readable(validation.status)} · ${validation.test_years}Y` : "Refresh pending"} tone={validation?.status === "VALIDATED" ? "up" : validation?.status === "WEAK" ? "warning" : "down"} />
+      <EvidenceLine label="Historical range" value={risk?.worst_adverse_pct === null || !risk ? "Unavailable" : `${readable(risk.status)} · worst −${risk.worst_adverse_pct.toFixed(2)}%`} tone={risk?.status === "CONTAINED" ? "up" : risk?.status === "HIGH_VARIATION" ? "down" : "warning"} />
     </div>
-    <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{quality.note} This quality label is transparent and does not change the existing GCD score, cycle order, or create an automatic trade call.</p>
+    <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{validation?.reason ?? quality.note} This quality label is transparent and does not change the existing GCD score, cycle order, or create an automatic trade call.</p>
   </article>;
 }
 
@@ -276,9 +280,11 @@ function GcdCandlestickChart({ review }: { review: GcdReview }) {
 
 function CycleChip({ cycle, selected, rank, onClick }: { cycle: GcdCycleCandidate; selected: boolean; rank: number; onClick: () => void }) {
   const longSide = cycle.direction === "bullish";
+  const validationTone = cycle.validation?.status === "VALIDATED" ? "var(--accent-up-text)" : cycle.validation?.status === "WEAK" ? "var(--warning-text)" : "var(--text-secondary)";
   return <button type="button" onClick={onClick} className="w-full rounded-xl border p-3 text-left focus-visible:ring-2" style={{ borderColor: selected ? "var(--accent-up)" : "var(--border)", backgroundColor: selected ? "var(--accent-dim)" : "var(--surface)", color: "var(--text-primary)" }}>
     <div className="flex items-center justify-between gap-2"><b className="text-sm capitalize">#{rank} · {cycle.direction} · {dateLabel(cycle.anchor_date)}</b><span className="rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ color: longSide ? "var(--accent-up-text)" : "var(--down-text)", backgroundColor: longSide ? "var(--status-ready-bg)" : "var(--down-tint-bg)" }}>{cycle.state === "ACTIVE" ? "ACTIVE" : `${cycle.days_to_window}D`}</span></div>
     <div className="mt-2 flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs" style={{ color: "var(--text-secondary)" }}><span>{cycle.sample_years} years · {cycle.win_rate_pct.toFixed(0)}% win · score {cycle.score.toFixed(1)}</span><b style={{ color: longSide ? "var(--accent-up-text)" : "var(--down-text)" }}>{pct(cycle.median_return_pct)}</b></div>
+    <p className="mt-1 text-[10px] font-bold tracking-wide" style={{ color: validationTone }}>Validation: {cycle.validation ? readable(cycle.validation.status) : "Refresh pending"}</p>
   </button>;
 }
 
@@ -308,6 +314,58 @@ function TechnicalEvidence({ label, data }: { label: string; data: GcdTechnicalT
   </EvidenceCard>;
 }
 
+function IndexParticipationEvidence({ snapshot }: { snapshot: GcdDecisionContext["sector"]["sector_participation"] }) {
+  const unavailable = snapshot.status === "UNAVAILABLE";
+  const tone = unavailable ? "warning" : snapshot.status === "COMPLETE" ? "up" : "warning";
+  const count = (item: { count: number; covered: number }, label: string) => item.covered ? `${item.count}/${item.covered} ${label}` : "Not covered";
+  return <EvidenceCard eyebrow="SECTOR PARTICIPATION" title={unavailable ? "Snapshot pending" : `${snapshot.index_name} breadth`} tone={tone}>
+    {unavailable ? <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{snapshot.reason}</p> : <>
+      <EvidenceLine label="Delivery rising" value={count(snapshot.breadth.delivery_rising, "rising")} />
+      <EvidenceLine label="OBV rising" value={count(snapshot.breadth.obv_rising, "rising")} />
+      <EvidenceLine label="Volume expanded" value={count(snapshot.breadth.volume_expansion, "expanded")} />
+      <EvidenceLine label="Seasonality positive" value={count(snapshot.breadth.seasonality_positive, "positive")} />
+      <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>Data through {snapshot.data_as_of ?? "—"}. Coverage is shown in each ratio.</p>
+      {snapshot.reason ? <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{snapshot.reason}</p> : null}
+    </>}
+  </EvidenceCard>;
+}
+
+function benchmarkReadiness(benchmark: GcdBenchmarkRegime) {
+  if (benchmark.status === "UNAVAILABLE" && benchmark.index_name && benchmark.history_observations !== undefined && benchmark.required_observations !== undefined) {
+    return `Building · ${benchmark.history_observations}/${benchmark.required_observations} closes`;
+  }
+  return readable(benchmark.status);
+}
+
+function GcdReviewFlag({ context }: { context: GcdDecisionContext }) {
+  const { validation, technical, market_regime: regime, participation, plan } = context;
+  const benchmarks = [regime.market, regime.sector];
+  const building = benchmarks.filter((benchmark) => benchmark.status === "UNAVAILABLE" && benchmark.index_name && benchmark.history_observations !== undefined && benchmark.required_observations !== undefined && benchmark.history_observations < benchmark.required_observations);
+  const blockers: string[] = [];
+  if (validation.status !== "VALIDATED") blockers.push(validation.status === "WEAK" ? "held-out validation is weak" : "held-out validation needs more history");
+  if (building.length) blockers.push(`benchmark history is building (${building.map((benchmark) => `${benchmark.index_name} ${benchmark.history_observations}/${benchmark.required_observations}`).join(", ")})`);
+  if (technical.daily.cycle_alignment !== "ALIGNED" || technical.weekly.cycle_alignment !== "ALIGNED") blockers.push(`Daily / Weekly: ${readable(technical.daily.cycle_alignment)} / ${readable(technical.weekly.cycle_alignment)}`);
+  if (participation.pre_cycle_delivery?.signal === "FADING") blockers.push("pre-cycle delivery is fading");
+  const clear = blockers.length === 0 && regime.overall !== "AGAINST";
+  const accent = clear ? "var(--accent-up)" : regime.overall === "AGAINST" ? "var(--down)" : "var(--warning-text)";
+  const tint = clear ? "var(--accent-dim)" : regime.overall === "AGAINST" ? "var(--down-tint-bg)" : "var(--warning-tint-bg)";
+  const heading = clear ? "Confirmations are aligned" : regime.overall === "AGAINST" ? "Current context conflicts with the cycle" : "Current context needs confirmation";
+  const posture = clear ? "Focused review" : plan.posture === "ACTIVE_REVIEW" ? "Active review" : "Watchlist review";
+  return <section className="overflow-hidden rounded-2xl border" aria-label="GCD review flag" style={{ borderColor: accent, backgroundColor: tint }}>
+    <div className="border-l-4 px-4 py-3 sm:px-5" style={{ borderColor: accent }}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div><p className="text-[10px] font-bold tracking-[.16em]" style={{ color: accent }}>REVIEW FLAG</p><h3 className="mt-1 text-base font-bold" style={{ color: "var(--text-primary)" }}>{heading}</h3></div>
+        <span className="rounded-full border px-2.5 py-1 text-xs font-bold" style={{ borderColor: accent, color: accent, backgroundColor: "var(--surface)" }}>{posture}</span>
+      </div>
+      <p className="mt-2 text-sm leading-6" style={{ color: "var(--text-primary)" }}>{clear ? "The current technical, validation and benchmark checks do not show a notable conflict. Continue with the normal research checklist." : blockers.join(" · ")}</p>
+    </div>
+    <div className="grid border-t sm:grid-cols-[150px_minmax(0,1fr)]" style={{ borderColor: accent }}>
+      <div className="px-4 py-3 text-xs font-bold tracking-[.12em] sm:px-5" style={{ color: accent }}>RESEARCH SUMMARY</div>
+      <p className="border-t px-4 py-3 text-sm leading-6 sm:border-l sm:border-t-0 sm:px-5" style={{ borderColor: accent, color: "var(--text-secondary)" }}>{context.summary}</p>
+    </div>
+  </section>;
+}
+
 function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisionContext }) {
   if (!context) {
     return <article className="rounded-2xl border p-4 sm:p-5" aria-labelledby="gcd-decision-desk" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
@@ -316,7 +374,7 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
       <p className="mt-2 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>The cycle research remains available. Daily/Weekly technical context, sector comparison, delivery, liquidity and F&O evidence will appear here when the updated local server is running.</p>
     </article>;
   }
-  const { plan, technical, sector, participation, fno } = context;
+  const { plan, technical, sector, participation, fno, validation, risk_profile: risk, market_regime: regime } = context;
   const preCycleDelivery = participation.pre_cycle_delivery ?? {
     signal: "UNAVAILABLE",
     reason: "Pre-cycle delivery will appear after the next completed Radar refresh.",
@@ -327,6 +385,13 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
   const deliveryTone = participation.delivery.trend === "RISING" ? "up" : participation.delivery.trend === "FALLING" ? "down" : "warning" as const;
   const fnoTone = fno.signal === "LONG_BUILDUP" || fno.signal === "SHORT_COVERING" ? "up" : fno.signal === "SHORT_BUILDUP" || fno.signal === "LONG_UNWINDING" ? "down" : "warning" as const;
   const sectorTone = sector.nifty_relative.outperformance_pct === null ? "warning" : sector.nifty_relative.outperformance_pct >= 0 ? "up" : "down";
+  const validationTone = validation.status === "VALIDATED" ? "up" : validation.status === "WEAK" ? "warning" : "down";
+  const regimeTone = regime.overall === "SUPPORTIVE" ? "up" : regime.overall === "AGAINST" ? "down" : "warning";
+  const riskTone = risk.status === "CONTAINED" ? "up" : risk.status === "HIGH_VARIATION" ? "down" : "warning";
+  const benchmarkNote = [regime.market, regime.sector]
+    .filter((benchmark) => benchmark.status === "UNAVAILABLE" && benchmark.reason)
+    .map((benchmark) => benchmark.reason)
+    .join(" ");
   return <article className="rounded-2xl border p-4 sm:p-5" aria-labelledby="gcd-decision-desk" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
     <div className="flex flex-wrap items-start justify-between gap-4">
       <div>
@@ -337,7 +402,25 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
       <Link href={`/research/stock-profile/${encodeURIComponent(symbol)}`} className="inline-flex min-h-11 items-center rounded-xl border px-4 py-2 text-sm font-bold outline-none focus-visible:ring-2" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)" }}>Open full stock research</Link>
     </div>
 
-    <div className="mt-4 grid gap-3 xl:grid-cols-3">
+    <div className="mt-4 grid gap-3 lg:grid-cols-3">
+      <EvidenceCard eyebrow="OUT-OF-SAMPLE CHECK" title={readable(validation.status)} tone={validationTone}>
+        <EvidenceLine label="Discovery / held-out" value={`${validation.training_years}Y / ${validation.test_years}Y`} />
+        <EvidenceLine label="Held-out win / median" value={validation.test_win_rate_pct === null ? "Needs more history" : `${validation.test_win_rate_pct.toFixed(0)}% / ${maybePct(validation.test_median_return_pct)}`} tone={validationTone} />
+        <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{validation.reason}</p>
+      </EvidenceCard>
+      <EvidenceCard eyebrow="MARKET & SECTOR REGIME" title={readable(regime.overall)} tone={regimeTone}>
+        <EvidenceLine label={regime.market.index_name ?? "Market"} value={benchmarkReadiness(regime.market)} tone={regime.market.status === "SUPPORTIVE" ? "up" : regime.market.status === "AGAINST" ? "down" : "warning"} />
+        <EvidenceLine label={regime.sector.index_name ?? "Sector benchmark"} value={benchmarkReadiness(regime.sector)} tone={regime.sector.status === "SUPPORTIVE" ? "up" : regime.sector.status === "AGAINST" ? "down" : "warning"} />
+        <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{benchmarkNote || regime.note}</p>
+      </EvidenceCard>
+      <EvidenceCard eyebrow="HISTORICAL RISK RANGE" title={readable(risk.status)} tone={riskTone}>
+        <EvidenceLine label="Median / worst adverse" value={risk.median_adverse_pct === null ? "Unavailable" : `−${risk.median_adverse_pct.toFixed(2)}% / −${risk.worst_adverse_pct?.toFixed(2) ?? "—"}%`} tone={riskTone} />
+        <EvidenceLine label="Median time to peak" value={risk.median_sessions_to_peak === null ? "—" : `${risk.median_sessions_to_peak.toFixed(1)} sessions`} />
+        <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{risk.note}</p>
+      </EvidenceCard>
+    </div>
+
+    <div className="mt-3 grid gap-3 xl:grid-cols-3">
       <EvidenceCard eyebrow="CYCLE REVIEW PLAN" title={readable(plan.posture)} tone={toneForAlignment(plan.technical_alignment)}>
         <EvidenceLine label="Technical alignment" value={readable(plan.technical_alignment)} tone={toneForAlignment(plan.technical_alignment)} />
         <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}><b style={{ color: "var(--text-primary)" }}>Entry review:</b> {plan.entry_review}</p>
@@ -348,7 +431,7 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
       <TechnicalEvidence label="Weekly" data={technical.weekly} />
     </div>
 
-    <div className="mt-3 grid gap-3 lg:grid-cols-2 xl:grid-cols-5">
+    <div className="mt-3 grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
       <EvidenceCard eyebrow="SECTOR & RELATIVE" title={sector.sector ?? "Sector unavailable"} tone={sectorTone}>
         <EvidenceLine label="Industry" value={sector.industry ?? "—"} />
         <EvidenceLine label="vs Nifty 50" value={sector.nifty_relative.outperformance_pct === null ? "Unavailable" : `${maybePct(sector.nifty_relative.outperformance_pct)} over ${sector.nifty_relative.sessions}D`} tone={sectorTone} />
@@ -373,6 +456,7 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
         <EvidenceLine label="Price / OI change" value={fno.price_change_pct === null || fno.oi_change_pct === null ? "—" : `${maybePct(fno.price_change_pct)} / ${maybePct(fno.oi_change_pct)}`} tone={fnoTone} />
         <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{fno.interpretation}</p>
       </EvidenceCard>
+      <IndexParticipationEvidence snapshot={sector.sector_participation} />
     </div>
     <p className="mt-4 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{plan.note} {technical.note} {sector.note}</p>
   </article>;
@@ -485,6 +569,8 @@ function GcdCycleExplorer({ requested }: { requested: { symbol: string; cycleId:
         <Metric label="Cycle + seasonality" value={seasonalityLabel(data.seasonality_confirmation.status)} tone={data.seasonality_confirmation.status === "ALIGNED" ? "up" : data.seasonality_confirmation.status === "CONFLICTING" ? "down" : "warning"} />
         <Metric label="Stress → recovered" value={`${data.selected_cycle.recovered_years} years`} tone="warning" />
       </div>
+
+      {data.decision_context && <GcdReviewFlag context={data.decision_context} />}
 
       <CycleQualityCheck cycle={data.selected_cycle} cycles={data.cycles} annualResults={data.annual_results} />
 

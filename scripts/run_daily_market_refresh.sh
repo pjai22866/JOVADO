@@ -21,6 +21,7 @@ runtime_scripts_dir="${0:A:h}"
 runtime_root="${runtime_scripts_dir:h}"
 runtime_backend="${runtime_root}/backend"
 source_refresh_runner="${runtime_scripts_dir}/refresh_legacy_market_source.py"
+database_backup_runner="${runtime_scripts_dir}/run_daily_database_backup.sh"
 python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/python"
 postgres_container="jovado_postgres"
 refresh_log="/tmp/jovado-market-refresh.log"
@@ -125,3 +126,14 @@ if ! run_refresh_stage env PYTHONPATH="$runtime_backend" "$python_bin" -m app.en
   exit 1
 fi
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO import and analysis finished" >> "$refresh_log"
+
+# A backup is taken only after the pipeline has returned successfully. The
+# backup worker independently confirms that the latest run is COMPLETED, so
+# stale-source and failed refreshes can never replace the last known-good dump.
+if [[ -x "$database_backup_runner" ]]; then
+  if run_refresh_stage "$database_backup_runner"; then
+    print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO verified backup finished" >> "$refresh_log"
+  else
+    print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO backup did not complete; confirmed market data was retained" >> "$refresh_log"
+  fi
+fi

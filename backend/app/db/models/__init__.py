@@ -13,6 +13,7 @@ from app.db.models.footprint_level import FootprintLevel
 from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate, GcdCycleRadarRun
 from app.db.models.index_constituents import IndexConstituent, IndexMeta
 from app.db.models.index_value_history import IndexValueHistory
+from app.db.models.index_participation_snapshot import IndexParticipationSnapshot
 from app.db.models.ind_strong_alert import IndStrongAlert
 from app.db.models.inside_bar_alert import InsideBarAlert
 from app.db.models.intraday_candle import IntradayCandle
@@ -86,6 +87,7 @@ __all__ = [
     "IndexConstituent",
     "IndexMeta",
     "IndexValueHistory",
+    "IndexParticipationSnapshot",
     "InsideBarAlert",
     "DailyBreakoutAlert",
     "Ema20Alert",

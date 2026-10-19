@@ -22,12 +22,25 @@ export interface IndexConstituentRow {
   seasonality_years: number;
 }
 
+/** One stored daily breadth record, shared by Index, Stock Research and GCD. */
+export interface IndexParticipationSnapshot {
+  index_name: string;
+  status: "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
+  data_as_of: string | null;
+  source_price_date: string | null;
+  constituent_count: number;
+  coverage: Record<"price" | "delivery" | "obv" | "volume" | "seasonality", { covered: number; total: number }>;
+  breadth: Record<"delivery_rising" | "obv_rising" | "volume_expansion" | "seasonality_positive", { count: number; covered: number; pct: number | null }>;
+  reason: string | null;
+}
+
 export interface IndexConstituentsResponse {
   index_name: string;
   category: string | null;
   ticker: string | null;
   constituent_count: number;
   stocks: IndexConstituentRow[];
+  participation?: IndexParticipationSnapshot;
 }
 
 export type GfsBandStage =

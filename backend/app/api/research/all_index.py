@@ -17,6 +17,7 @@ from app.engines.research.trend_analyzer import analyze_trend
 from app.db.base import SessionLocal
 from app.db.models.market_refresh_run import MarketRefreshRun
 from app.services.market_reports import latest_market_report
+from app.services.data_health import get_data_health, get_latest_cash_data
 from app.engines.research.sector_stock_action_desk import get_sector_stock_action_desk
 from app.engines.research.market_maps import get_market_map
 
@@ -87,6 +88,18 @@ def market_refresh_status():
         "sync_ok": run.summary.get("sync_ok") if run.summary else None,
         "error": run.error,
     }
+
+
+@router.get("/data-health")
+def data_health():
+    """One source-of-truth health view for every data-driven workspace."""
+    return get_data_health()
+
+
+@router.get("/data-health/latest-cash")
+def latest_cash_data(q: str = "", limit: int = 100):
+    """Latest canonical cash + delivery rows shown in Data Health."""
+    return get_latest_cash_data(query=q, limit=limit)
 
 
 @router.get("/market-reports/{report_kind}")

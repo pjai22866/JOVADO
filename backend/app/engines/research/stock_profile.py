@@ -19,6 +19,7 @@ from app.engines.research.fo_data import get_oi_summary
 from app.engines.research.fundamentals import get_fundamentals
 from app.engines.research.legacy_verdict import get_legacy_verdict
 from app.engines.research.delivery_snapshot import build_delivery_snapshot
+from app.engines.research.index_participation import get_index_participation_snapshot
 from app.engines.research.seasonality import get_stock_seasonality
 from app.engines.smart_engine.analyzers import InstitutionalScore
 from app.engines.smart_engine.cache import get_or_compute_verdict
@@ -154,6 +155,7 @@ def get_market_participation(symbol: str) -> dict:
         "dry_up": participation["volume"]["dry_up"],
         "participation_note": participation["note"],
         "sparkline": snapshot["sparkline"],
+        "index_context": _index_participation_context(symbol, pd.Timestamp(df["DATE"].iloc[-1]).date()),
     }
 
 
@@ -166,6 +168,33 @@ def _sector_info(symbol: str) -> dict:
     if row is None:
         return {"sector": None, "industry": None}
     return {"sector": row.sector, "industry": row.industry}
+
+
+def _index_participation_context(symbol: str, as_of) -> dict:
+    """Read stored market and sector breadth beside this stock's own data.
+
+    It deliberately does not calculate breadth on demand: Index, GCD and
+    Stock Research all consume the same dated daily summary.
+    """
+    sector_index = None
+    try:
+        with engine.connect() as con:
+            sector_index = con.execute(
+                text(
+                    "SELECT ic.index_name FROM india.index_constituents AS ic "
+                    "JOIN india.indices AS i ON i.index_name = ic.index_name "
+                    "WHERE ic.symbol = :symbol AND i.category = 'Sector' "
+                    "ORDER BY ic.index_name LIMIT 1"
+                ),
+                {"symbol": symbol},
+            ).scalar()
+    except Exception:
+        sector_index = None
+    return {
+        "market": get_index_participation_snapshot("Nifty 50", as_of=as_of),
+        "sector": get_index_participation_snapshot(str(sector_index), as_of=as_of)
+        if sector_index else get_index_participation_snapshot(""),
+    }
 
 
 def _company_name(symbol: str) -> str | None:

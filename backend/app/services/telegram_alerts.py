@@ -54,8 +54,8 @@ def gcd_policy_payload(policy: TelegramAlertPolicy | None) -> dict[str, object]:
         },
         "gate": {
             "direction": "Bullish only",
-            "historical_evidence": "At least 5 years and 70% historical win rate",
-            "active_confirmation": "Seasonality + Daily + Weekly alignment, with at least 3 of 4 participation checks",
+            "historical_evidence": "At least 5 years, 70% historical win rate and a passed 2-year held-out validation",
+            "active_confirmation": "Seasonality + Daily + Weekly alignment, supportive market/sector regime, with at least 3 of 4 participation checks",
         },
     }
 
@@ -157,10 +157,12 @@ def _candidate_rows(db: Session, as_of: date) -> list[dict]:
 
 def _core_gcd(candidate: dict) -> bool:
     cycle = candidate.get("cycle") or {}
+    validation = candidate.get("validation") or cycle.get("validation") or {}
     return (
         cycle.get("direction") == "bullish"
         and int(cycle.get("sample_years") or 0) >= 5
         and float(cycle.get("win_rate_pct") or 0) >= 70.0
+        and validation.get("status") == "VALIDATED"
     )
 
 
@@ -191,19 +193,22 @@ def _participation(candidate: dict) -> tuple[int, bool]:
 
 def _fully_aligned(candidate: dict) -> bool:
     technical = candidate.get("technical") or {}
+    regime = candidate.get("market_regime") or {}
     return (
         candidate.get("stage") == "READY_FOR_REVIEW"
         and (candidate.get("seasonality") or {}).get("status") == "ALIGNED"
         and (technical.get("daily") or {}).get("cycle_alignment") == "ALIGNED"
         and (technical.get("weekly") or {}).get("cycle_alignment") == "ALIGNED"
+        and regime.get("overall") == "SUPPORTIVE"
     )
 
 
 def _cycle_line(candidate: dict) -> str:
     cycle = candidate.get("cycle") or {}
+    validation = candidate.get("validation") or cycle.get("validation") or {}
     return (
         f"• {candidate.get('symbol', 'SYMBOL')} · {cycle.get('anchor_date', 'date pending')} · "
-        f"{cycle.get('sample_years', 0)}Y / {cycle.get('win_rate_pct', 0)}% win"
+        f"{cycle.get('sample_years', 0)}Y / {cycle.get('win_rate_pct', 0)}% win · {str(validation.get('status') or 'UNPROVEN').title()}"
     )
 
 
@@ -226,14 +231,19 @@ def _compose_active_priority(candidate: dict, as_of: date) -> str:
     volume = participation.get("volume") or {}
     obv = participation.get("obv") or {}
     reaction = participation.get("reaction") or {}
+    validation = candidate.get("validation") or cycle.get("validation") or {}
+    risk = candidate.get("risk_profile") or cycle.get("risk_profile") or {}
+    regime = candidate.get("market_regime") or {}
     lines = [
         "JOVADO • High-Conviction GCD Research",
         f"{candidate.get('symbol', 'SYMBOL')} — Bullish cycle active",
         "",
         "Cycle evidence",
         f"• {cycle.get('sample_years', 0)} years · {cycle.get('win_rate_pct', 0)}% historical win rate",
+        f"• Held-out validation: {str(validation.get('status') or 'UNPROVEN').title()} · {validation.get('test_years', 0)} year(s) · {validation.get('test_win_rate_pct', '—')}% win",
         f"• Expected window: {cycle.get('anchor_date', 'date pending')} onwards · {cycle.get('window_sessions', 15)} trading sessions",
         "• Seasonality, Daily and Weekly alignment confirmed",
+        f"• Market regime: {str(regime.get('overall') or 'UNAVAILABLE').title()} · historical range: {str(risk.get('status') or 'UNAVAILABLE').title()}",
         "",
         "Market participation",
         f"• OBV: {obv.get('trend', 'Unavailable').title()} · divergence: {obv.get('divergence', 'NONE').title()}",

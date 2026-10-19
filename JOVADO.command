@@ -263,11 +263,12 @@ if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$proje
   exit 1
 fi
 mkdir -p "$runtime_scripts"
-if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$project_dir/scripts/poll_telegram_commands.py" "$project_dir/scripts/run_telegram_command_poll.sh" "$project_dir/scripts/run_telegram_command_listener.sh" "$runtime_scripts/"; then
+if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_daily_database_backup.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$project_dir/scripts/poll_telegram_commands.py" "$project_dir/scripts/run_telegram_command_poll.sh" "$project_dir/scripts/run_telegram_command_listener.sh" "$runtime_scripts/"; then
   echo "JOVADO could not prepare its after-market refresh job."
   exit 1
 fi
 chmod 700 "$market_refresh_runner"
+chmod 700 "$runtime_scripts/run_daily_database_backup.sh"
 chmod 700 "$weekly_market_report_runner"
 chmod 700 "$monthly_seasonality_runner"
 chmod 700 "$fno_candle_refresh_runner"

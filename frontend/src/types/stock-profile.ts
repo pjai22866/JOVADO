@@ -1,3 +1,5 @@
+import type { IndexParticipationSnapshot } from "./all-index";
+
 export interface PriceInfo {
   close: number;
   date: string;
@@ -154,6 +156,10 @@ export interface MarketParticipation {
   dry_up: { consecutive_days: number; is_active: boolean; threshold_ratio: number };
   participation_note: string;
   sparkline: DeliverySparklinePoint[];
+  index_context: {
+    market: IndexParticipationSnapshot;
+    sector: IndexParticipationSnapshot;
+  };
 }
 
 export interface SeasonalityMonth {

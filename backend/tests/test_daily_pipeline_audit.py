@@ -9,6 +9,9 @@ from app.engines.data.jobs import daily_pipeline
 
 
 _PIPELINE_STEPS = (
+    "refresh_monthly_returns",
+    "refresh_official_index_history",
+    "run_index_participation_snapshot_computation",
     "recompute_all_verdicts",
     "run_pattern_alert_detection",
     "run_staircase_alert_detection",
@@ -34,6 +37,7 @@ _PIPELINE_STEPS = (
     "run_ind_strong_scan",
     "run_sr_swave_scan",
     "run_scan_hub_context_computation",
+    "run_gcd_cycle_radar_computation",
     "run_user_formula_scanners",
 )
 
@@ -45,10 +49,24 @@ def _make_pipeline_fast(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="synced", stderr=""),
     )
     for name in _PIPELINE_STEPS:
-        monkeypatch.setattr(daily_pipeline, name, lambda: {"ok": True})
+        monkeypatch.setattr(daily_pipeline, name, lambda *_args, **_kwargs: {"ok": True})
     monkeypatch.setattr(daily_pipeline, "generate_market_report", lambda *_args, **_kwargs: {"status": "COMPLETED"})
-    monkeypatch.setattr(daily_pipeline, "_market_source_freshness", lambda: {"fresh": True, "reason": None})
+    monkeypatch.setattr(
+        daily_pipeline,
+        "_market_source_freshness",
+        lambda: {"fresh": True, "reason": None, "latest_price_date": "2026-09-30"},
+    )
     monkeypatch.setattr(daily_pipeline, "run_fno_candle_refresh", lambda: {"status": "ALREADY_FRESH"})
+    monkeypatch.setattr(
+        daily_pipeline,
+        "refresh_nse_eod_prices",
+        lambda *_args, **_kwargs: {"status": "FALLBACK_REQUIRED", "reason": "test legacy path"},
+    )
+    monkeypatch.setattr(
+        daily_pipeline,
+        "refresh_nse_symbols",
+        lambda *_args, **_kwargs: {"status": "COMPLETED", "accepted_rows": 2691},
+    )
 
 
 def test_daily_pipeline_records_a_completed_fresh_run(monkeypatch: pytest.MonkeyPatch):
@@ -62,6 +80,8 @@ def test_daily_pipeline_records_a_completed_fresh_run(monkeypatch: pytest.Monkey
     assert summary["sync_ok"] is True
     assert finished.call_args.kwargs["status"] == "COMPLETED"
     assert finished.call_args.kwargs["summary"]["user_formula_scanners"] == {"ok": True}
+    assert finished.call_args.kwargs["summary"]["monthly_returns"] == {"ok": True}
+    assert finished.call_args.kwargs["summary"]["nse_symbols"]["accepted_rows"] == 2691
     assert finished.call_args.kwargs["summary"]["daily_market_report"]["status"] == "COMPLETED"
 
 
@@ -80,6 +100,26 @@ def test_daily_pipeline_marks_stale_source_without_discarding_existing_data(monk
 
     assert summary["sync_ok"] is False
     assert finished.call_args.kwargs["status"] == "COMPLETED_WITH_STALE_SOURCE"
+
+
+def test_daily_pipeline_keeps_legacy_prices_out_after_validated_nse_batch(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    command = Mock(return_value=SimpleNamespace(returncode=0, stdout="legacy supplemental synced", stderr=""))
+    monkeypatch.setattr(daily_pipeline.subprocess, "run", command)
+    monkeypatch.setattr(
+        daily_pipeline,
+        "refresh_nse_eod_prices",
+        lambda *_args, **_kwargs: {"status": "COMPLETED", "market_date": "2026-09-30", "accepted_rows": 1800},
+    )
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-nse")
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", Mock())
+
+    summary = daily_pipeline.run_daily_pipeline()
+
+    assert "--skip-prices" in command.call_args.args[0]
+    assert "--skip-monthly-returns" in command.call_args.args[0]
+    assert summary["sync_ok"] is True
+    assert summary["cash_data_source"] == "NSE official EOD"
 
 
 def test_daily_pipeline_records_a_failure_before_reraising(monkeypatch: pytest.MonkeyPatch):

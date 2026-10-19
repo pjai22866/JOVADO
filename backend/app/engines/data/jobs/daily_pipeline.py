@@ -4,36 +4,44 @@ after the source fetch has finished. JOVADO's local 6:45 PM weekday
 launchd worker invokes this module from its isolated runtime.
 
 Chains, in order:
-  1. scripts/sync_sqlite_daily.py — run as a subprocess, not imported,
+  1. refresh_nse_symbols() — official security master for the cash universe;
+     it is one shared reference table, not a second copy in every feature.
+  2. refresh_nse_eod_prices() — the preferred, validated official EOD
+     source for cash OHLCV + delivery.  When it cannot prove a complete
+     batch, the legacy SQLite bridge is used as a fallback instead.
+  3. scripts/sync_sqlite_daily.py — run as a subprocess, not imported,
      since it's the old dashboard's SQLite data-source boundary and
      lives outside the `app` package on purpose (it's also meant to be
      runnable standalone by hand, e.g. for --catch-up).
-  2. recompute_all_verdicts()
-  3. run_pattern_alert_detection()
-  4. run_staircase_alert_detection()
-  5. run_symbol_heat_computation()
-  6. run_inside_bar_scan()
-  7. run_daily_breakout_scan()
-  8. run_ema20_scan()
-  9. run_ipo_scan()
-  10. run_shoot_demand_scan()
-  11. run_cup_pattern_scan()
-  12. run_big_movers_scan()
-  13. run_consolidation_21d_scan()
-  14. run_vcp_weekly_scan()
-  15. run_vcp_daily_scan()
-  16. run_tight_close_3w_scan()
-  17. run_ppc_scan()
-  18. run_bullish_swing_scan()
-  19. run_rvb_breakout_scan()
-  20. run_tight_base_3w_scan()
-  21. run_setup_scan()
-  22. run_shortlist_scan()
-  23. run_css_scan()
-  24. run_ind_strong_scan()
-  25. run_sr_swave_scan()
-  26. run_scan_hub_context_computation() — OBV/Deliv/Season snapshot for
-      Scan Hub's "All Matches" view, computed from steps 6-25's just-
+  4. refresh_monthly_returns() — completed calendar-month seasonality only
+  5. refresh_official_index_history() — completed official Nifty closes for
+     all locally seeded Nifty indices, before GCD reads market/sector regime
+  6. recompute_all_verdicts()
+  7. run_pattern_alert_detection()
+  8. run_staircase_alert_detection()
+  9. run_symbol_heat_computation()
+  10. run_inside_bar_scan()
+  11. run_daily_breakout_scan()
+  12. run_ema20_scan()
+  13. run_ipo_scan()
+  14. run_shoot_demand_scan()
+  15. run_cup_pattern_scan()
+  16. run_big_movers_scan()
+  17. run_consolidation_21d_scan()
+  18. run_vcp_weekly_scan()
+  19. run_vcp_daily_scan()
+  20. run_tight_close_3w_scan()
+  21. run_ppc_scan()
+  22. run_bullish_swing_scan()
+  23. run_rvb_breakout_scan()
+  24. run_tight_base_3w_scan()
+  25. run_setup_scan()
+  26. run_shortlist_scan()
+  27. run_css_scan()
+  28. run_ind_strong_scan()
+  29. run_sr_swave_scan()
+  30. run_scan_hub_context_computation() — OBV/Deliv/Season snapshot for
+      Scan Hub's "All Matches" view, computed from the scanners' just-
       written matched-symbol set (must run after all 20 scanners).
 
 This is exactly what recompute_verdicts.py / detect_pattern_alerts.py /
@@ -65,6 +73,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.engines.data.jobs.compute_scan_hub_context import run_scan_hub_context_computation
 from app.engines.data.jobs.compute_gcd_cycle_radar import run_gcd_cycle_radar_computation
+from app.engines.data.jobs.refresh_monthly_returns import refresh_monthly_returns
+from app.engines.data.jobs.refresh_official_index_history import refresh_official_index_history
+from app.engines.data.jobs.refresh_nse_eod_prices import refresh_nse_eod_prices
+from app.engines.data.jobs.refresh_nse_symbols import refresh_nse_symbols
+from app.engines.data.jobs.compute_index_participation_snapshots import run_index_participation_snapshot_computation
 from app.engines.data.jobs.recompute_verdicts import recompute_all_verdicts
 from app.engines.data.jobs.upstox_fno_candles import run_fno_candle_refresh
 from app.engines.research.all_index import run_symbol_heat_computation
@@ -178,21 +191,92 @@ def _market_source_freshness() -> dict:
 def run_daily_pipeline() -> dict:
     run_id = _record_refresh_start()
     try:
-        logger.info("daily pipeline: starting SQLite sync")
-        # Verification is part of every automatic run. A source table that
-        # remains ahead makes sync_ok false, so reports never quietly call
-        # mismatched data fresh.
-        result = subprocess.run([sys.executable, _SYNC_SCRIPT, "--verify"], capture_output=True, text=True)
-        sync_ok = result.returncode == 0
+        expected_market_date, _ = _latest_completed_market_date(datetime.now(_INDIA_TIME))
+        nse_symbols_summary = refresh_nse_symbols()
+        nse_eod_summary = refresh_nse_eod_prices(expected_market_date)
+        nse_primary_ok = nse_eod_summary.get("status") == "COMPLETED"
+        logger.info("daily pipeline: NSE EOD source outcome: %s", nse_eod_summary)
 
-        if sync_ok:
-            logger.info("daily pipeline: sync complete: %s", result.stdout.strip())
+        logger.info("daily pipeline: starting legacy sync")
+        # Once an official batch wins, the legacy bridge still brings in its
+        # separate F&O/FII history but cannot overwrite cash prices or the
+        # derived monthly seasonality master.  If NSE validation failed, it
+        # remains the cash fallback exactly as before.
+        sync_command = [sys.executable, _SYNC_SCRIPT, "--verify"]
+        if nse_primary_ok:
+            sync_command.extend(["--skip-prices", "--skip-monthly-returns"])
+        result = subprocess.run(sync_command, capture_output=True, text=True)
+        legacy_sync_ok = result.returncode == 0
+        # A healthy official cash batch must not be marked stale merely
+        # because the optional legacy bridge is temporarily unavailable.
+        sync_ok = nse_primary_ok or legacy_sync_ok
+
+        if legacy_sync_ok:
+            logger.info("daily pipeline: legacy sync complete: %s", result.stdout.strip())
         else:
             logger.error(
-                "daily pipeline: sync failed (continuing with existing data)\nstdout: %s\nstderr: %s",
-                result.stdout, result.stderr,
+                "daily pipeline: legacy sync failed (cash source=%s)\nstdout: %s\nstderr: %s",
+                "NSE" if nse_primary_ok else "unavailable", result.stdout, result.stderr,
             )
         source_freshness = _market_source_freshness()
+        # Seasonality is historical evidence.  Only after a verified fresh
+        # daily source do we write a newly completed calendar month; the
+        # refresh job itself excludes the forming month by construction.
+        latest_price_date = source_freshness.get("latest_price_date")
+        if sync_ok and source_freshness.get("fresh") and latest_price_date:
+            try:
+                monthly_returns_summary = refresh_monthly_returns(
+                    source_through=date.fromisoformat(latest_price_date)
+                )
+            except Exception as monthly_returns_error:
+                logger.exception("daily pipeline: monthly return refresh failed")
+                monthly_returns_summary = {
+                    "status": "FAILED",
+                    "reason": f"{type(monthly_returns_error).__name__}: {monthly_returns_error}",
+                }
+        else:
+            monthly_returns_summary = {
+                "status": "SKIPPED",
+                "reason": "Monthly history refresh requires a verified fresh daily price source.",
+            }
+        # GCD's Market & Sector regime uses completed official Nifty closes,
+        # never an intraday quote. Refresh all supported indices before the
+        # Radar so a newly seeded history is available to every symbol in the
+        # same after-market batch.
+        if sync_ok and source_freshness.get("fresh"):
+            try:
+                official_index_history_summary = refresh_official_index_history()
+            except Exception as index_history_error:
+                logger.exception("daily pipeline: official index history refresh failed")
+                official_index_history_summary = {
+                    "status": "FAILED",
+                    "reason": f"{type(index_history_error).__name__}: {index_history_error}",
+                }
+        else:
+            official_index_history_summary = {
+                "status": "SKIPPED",
+                "reason": "Official index history refresh requires a verified fresh daily price source.",
+            }
+        # Derived breadth is stored once per index/date from the same stock
+        # price, delivery and seasonality master sources. It lets Index,
+        # Research and GCD reuse factual coverage-aware evidence instead of
+        # each page rebuilding a slightly different aggregate.
+        if sync_ok and source_freshness.get("fresh") and latest_price_date:
+            try:
+                index_participation_summary = run_index_participation_snapshot_computation(
+                    source_through=date.fromisoformat(latest_price_date)
+                )
+            except Exception as index_participation_error:
+                logger.exception("daily pipeline: index participation snapshot failed")
+                index_participation_summary = {
+                    "status": "FAILED",
+                    "reason": f"{type(index_participation_error).__name__}: {index_participation_error}",
+                }
+        else:
+            index_participation_summary = {
+                "status": "SKIPPED",
+                "reason": "Index participation requires a verified fresh daily price source.",
+            }
         # A 4:10 PM dedicated worker normally completes first. If it was
         # skipped or only partial, this call retries it; a confirmed run is a
         # cheap ALREADY_FRESH check, so the daily path never duplicates bars.
@@ -259,7 +343,14 @@ def run_daily_pipeline() -> dict:
 
         summary = {
             "sync_ok": sync_ok,
+            "cash_data_source": "NSE official EOD" if nse_primary_ok else "Legacy dashboard fallback",
+            "nse_symbols": nse_symbols_summary,
+            "nse_eod": nse_eod_summary,
+            "legacy_sync_ok": legacy_sync_ok,
             "source_freshness": source_freshness,
+            "monthly_returns": monthly_returns_summary,
+            "official_index_history": official_index_history_summary,
+            "index_participation": index_participation_summary,
             "fno_candles": fno_candles_summary,
             "sync_output": result.stdout.strip() if sync_ok else result.stderr.strip(),
             "verdicts": verdicts_summary,

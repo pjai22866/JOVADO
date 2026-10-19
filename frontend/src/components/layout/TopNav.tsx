@@ -15,6 +15,7 @@ const TABS = [
   { label: "Watchlist", href: "/watchlist", active: true },
   { label: "Portfolio Overview", href: "/portfolio-overview", active: true },
   { label: "Alerts", href: "/alerts", active: true },
+  { label: "Data", href: "/data-health", active: true },
   { label: "F&O", href: "#", active: false },
 ] as const;
 

@@ -20,6 +20,7 @@ from app.engines.data.upstox.candles import NotConnectedError
 from app.engines.data.upstox.quotes import fetch_quotes
 from app.engines.indicators.obv import obv as _obv
 from app.engines.indicators.rsi import rsi as _wilder_rsi
+from app.engines.research.index_participation import get_index_participation_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -789,8 +790,16 @@ def get_index_constituents(index_name: str) -> dict:
             })
 
     rows.sort(key=lambda r: (r["chg_pct"] is None, -(r["chg_pct"] or 0)))
-    result = {"index_name": index_name, "category": meta["category"], "ticker": meta["ticker"],
-              "constituent_count": len(symbols), "stocks": rows}
+    result = {
+        "index_name": index_name,
+        "category": meta["category"],
+        "ticker": meta["ticker"],
+        "constituent_count": len(symbols),
+        "stocks": rows,
+        # The daily pipeline creates this once from canonical stock data.
+        # Read it here rather than deriving another index summary in the UI.
+        "participation": get_index_participation_snapshot(index_name),
+    }
 
     _STOCK_TABLE_CACHE[index_name] = {"data": result, "time": now}
     return result

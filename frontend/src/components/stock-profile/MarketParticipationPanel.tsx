@@ -79,6 +79,32 @@ function SignalMetric({ label, value, note, trend }: { label: string; value: str
   );
 }
 
+function breadthValue(item: { count: number; covered: number }) {
+  return item.covered ? `${item.count}/${item.covered}` : "—";
+}
+
+function IndexBreadthCard({ label, snapshot }: { label: string; snapshot: MarketParticipation["index_context"]["market"] }) {
+  const unavailable = snapshot.status === "UNAVAILABLE";
+  const headline = unavailable ? "Waiting for snapshot" : snapshot.status === "COMPLETE" ? "Complete coverage" : "Partial coverage";
+  return <div className="rounded-xl border p-3" style={{ borderColor: "var(--border-default)", backgroundColor: "var(--surface-raised)" }}>
+    <div className="flex items-baseline justify-between gap-2"><p className="text-[11px] font-semibold uppercase tracking-[.12em]" style={{ color: "var(--text-secondary)" }}>{label}</p><span className="text-[10px] font-bold" style={{ color: unavailable ? "var(--text-secondary)" : snapshot.status === "COMPLETE" ? "var(--accent-up-text)" : "var(--warning-text)" }}>{snapshot.status}</span></div>
+    <p className="mt-2 text-sm font-bold" style={{ color: "var(--text-primary)" }}>{headline}</p>
+    {unavailable ? <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{snapshot.reason}</p> : <>
+      <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+        <IndexBreadthLine label="Delivery rising" value={breadthValue(snapshot.breadth.delivery_rising)} />
+        <IndexBreadthLine label="OBV rising" value={breadthValue(snapshot.breadth.obv_rising)} />
+        <IndexBreadthLine label="Volume expanded" value={breadthValue(snapshot.breadth.volume_expansion)} />
+        <IndexBreadthLine label="Seasonal positive" value={breadthValue(snapshot.breadth.seasonality_positive)} />
+      </div>
+      <p className="mt-3 text-[11px]" style={{ color: "var(--text-secondary)" }}>Data through {dateLabel(snapshot.data_as_of)} · counts are covered constituents only.</p>
+    </>}
+  </div>;
+}
+
+function IndexBreadthLine({ label, value }: { label: string; value: string }) {
+  return <div><p style={{ color: "var(--text-secondary)" }}>{label}</p><p className="mt-0.5 font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>{value}</p></div>;
+}
+
 function LoadingPanel() {
   return (
     <GlassCard>
@@ -151,6 +177,11 @@ export function MarketParticipationPanel({
         <SignalMetric label="Volume" value={data.volume.label.replaceAll("_", " ")} note={volumeNote} trend={data.volume.label === "SPIKE" ? "RISING" : data.volume.label} />
         <SignalMetric label="OBV" value={data.obv.trend.replaceAll("_", " ")} note={obvNote} trend={data.obv.trend} />
       </div>
+
+      <section className="mt-4 border-t pt-4" aria-label="Index constituent context" style={{ borderColor: "var(--border-default)" }}>
+        <div className="flex flex-wrap items-baseline justify-between gap-2"><div><p className="text-[11px] font-semibold uppercase tracking-[.15em]" style={{ color: "var(--accent-up-text)" }}>Index constituent context</p><p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>A shared daily snapshot. It compares the stock with market and sector breadth without changing the stock observation.</p></div></div>
+        <div className="mt-3 grid gap-3 lg:grid-cols-2"><IndexBreadthCard label="Nifty 50" snapshot={data.index_context.market} /><IndexBreadthCard label="Mapped sector" snapshot={data.index_context.sector} /></div>
+      </section>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4" style={{ borderColor: "var(--border-default)" }}>
         <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{data.signal.note} Data through {dateLabel(data.data_as_of)}.</p>

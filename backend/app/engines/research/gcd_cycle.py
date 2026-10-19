@@ -17,12 +17,17 @@ from app.db.base import engine
 from app.engines.indicators.rsi import rsi as wilder_rsi
 from app.engines.research.delivery_snapshot import build_delivery_snapshot
 from app.engines.research.fo_data import get_futures_oi_buildup
+from app.engines.research.index_participation import get_index_participation_snapshot
 from app.engines.research.stock_profile import load_price_history, resample_ohlcv
 
 WINDOW_SESSIONS = 15
 STEP_SESSIONS = 5
 MIN_SAMPLE_YEARS = 4
 MIN_WIN_RATE = 60.0
+# Keep the newest completed years out of the discovery score whenever enough
+# history exists.  This makes a calendar window prove itself on data that was
+# not used to select it, instead of presenting a retrospective fit as a fact.
+OUT_OF_SAMPLE_YEARS = 2
 # The review chart needs enough preceding data to initialise a standard
 # weekly RSI(14), while its initial viewport remains focused on the cycle.
 # The frontend opens around 20 sessions either side of entry/exit and lets
@@ -91,6 +96,11 @@ def _window_for_year(group: pd.DataFrame, year: int, month: int, day: int) -> tu
 
     exit_row = group.iloc[pos + WINDOW_SESSIONS - 1]
     window = group.iloc[pos : pos + WINDOW_SESSIONS]
+    # Persist relative positions as factual timing evidence.  They are later
+    # summarised only as historical time-to-peak, never converted into a
+    # future price target.
+    peak_high_session = int(window["high"].reset_index(drop=True).idxmax()) + 1
+    trough_low_session = int(window["low"].reset_index(drop=True).idxmin()) + 1
     return {
         "year": year,
         "entry_date": entry_date.date(),
@@ -102,6 +112,8 @@ def _window_for_year(group: pd.DataFrame, year: int, month: int, day: int) -> tu
         "exit_close": float(exit_row["close"]),
         "min_low": float(window["low"].min()),
         "max_high": float(window["high"].max()),
+        "peak_high_session": peak_high_session,
+        "trough_low_session": trough_low_session,
         "window_start_index": int(pos),
         "window_end_index": int(pos + WINDOW_SESSIONS - 1),
     }, None
@@ -150,7 +162,80 @@ def _outcome(window: dict, direction: str) -> dict:
         "intended_return_pct": round(intended_return, 2),
         "maximum_adverse_pct": round(adverse, 2),
         "cycle_stress": bool(stressed),
+        "sessions_to_peak": int(window["peak_high_session"] if direction == "bullish" else window["trough_low_session"]),
         "outcome": state,
+    }
+
+
+def _out_of_sample_validation(annual: list[dict]) -> dict:
+    """Separate the newest years from the historical cycle discovery read.
+
+    The cycle remains visible when it has too little independent history; it
+    is simply labelled ``UNPROVEN`` rather than being promoted by a fitted
+    historical win rate.  No validation field changes the underlying cycle
+    score, which remains a transparent historical ranking only.
+    """
+    ordered = sorted(annual, key=lambda item: int(item["year"]))
+    holdout_years = OUT_OF_SAMPLE_YEARS if len(ordered) >= MIN_SAMPLE_YEARS + OUT_OF_SAMPLE_YEARS else 0
+    if not holdout_years:
+        return {
+            "status": "UNPROVEN",
+            "training_years": len(ordered),
+            "test_years": 0,
+            "test_win_rate_pct": None,
+            "test_median_return_pct": None,
+            "test_average_return_pct": None,
+            "test_worst_return_pct": None,
+            "reason": f"At least {MIN_SAMPLE_YEARS + OUT_OF_SAMPLE_YEARS} completed cycle years are needed for a separate {OUT_OF_SAMPLE_YEARS}-year validation.",
+        }
+    test = ordered[-holdout_years:]
+    values = [float(item["intended_return_pct"]) for item in test]
+    wins = sum(value > 0 for value in values)
+    win_rate = wins / len(values) * 100
+    median_return = float(median(values))
+    # Two positive, held-out years with a positive typical result is an
+    # intentionally conservative, readable first validation gate.  A weaker
+    # result remains research context and never disappears from history.
+    status = "VALIDATED" if win_rate >= 100 and median_return > 0 else "WEAK"
+    return {
+        "status": status,
+        "training_years": len(ordered) - holdout_years,
+        "test_years": holdout_years,
+        "test_win_rate_pct": round(win_rate, 1),
+        "test_median_return_pct": round(median_return, 2),
+        "test_average_return_pct": round(sum(values) / len(values), 2),
+        "test_worst_return_pct": round(min(values), 2),
+        "reason": "The newest completed cycle years were held out from the validation read; this is independent evidence, not a prediction." if status == "VALIDATED" else "The held-out years did not both confirm the historical cycle. Keep this as a review window, not a priority signal.",
+    }
+
+
+def _risk_profile(annual: list[dict]) -> dict:
+    """Describe the observed range of historical adverse movement.
+
+    This is deliberately a distribution, not a stop-loss recommendation or a
+    volatility target.  It tells the reviewer how variable the same time
+    window has actually been in stored history.
+    """
+    adverse = [abs(float(item["maximum_adverse_pct"])) for item in annual]
+    returns = [float(item["intended_return_pct"]) for item in annual]
+    time_to_peak = [int(item["sessions_to_peak"]) for item in annual if item.get("sessions_to_peak") is not None]
+    median_adverse = float(median(adverse)) if adverse else None
+    worst_adverse = max(adverse) if adverse else None
+    if worst_adverse is None:
+        status = "UNAVAILABLE"
+    elif worst_adverse <= 10 and (median_adverse or 0) <= 5:
+        status = "CONTAINED"
+    elif worst_adverse <= 20:
+        status = "VARIABLE"
+    else:
+        status = "HIGH_VARIATION"
+    return {
+        "status": status,
+        "median_adverse_pct": _number(median_adverse),
+        "worst_adverse_pct": _number(worst_adverse),
+        "worst_directional_return_pct": _number(min(returns) if returns else None),
+        "median_sessions_to_peak": _number(float(median(time_to_peak)) if time_to_peak else None, 1),
+        "note": "Historical adverse movement is descriptive only. It is not a stop-loss, target or trade instruction.",
     }
 
 
@@ -429,7 +514,13 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> 
 
 
 def _cached_index_series(index_name: str) -> pd.Series:
-    """Read only already-stored official index closes; GCD never downloads on open."""
+    """Read only already-stored official index closes; GCD never downloads on open.
+
+    This intentionally does not keep a process-level cache.  The daily index
+    history refresh writes into this table before the GCD Radar runs, and a
+    stale in-memory series would otherwise keep the detail screen showing an
+    old ``Unavailable`` state until the web server restarts.
+    """
     try:
         with engine.connect() as connection:
             rows = connection.execute(
@@ -493,12 +584,74 @@ def _sector_context(symbol: str, history: pd.DataFrame) -> dict:
     sector_relative = _relative_to_index(history, sector_index) if sector_index else {
         "status": "UNAVAILABLE", "index_name": None, "sessions": 0, "stock_return_pct": None, "index_return_pct": None, "outperformance_pct": None,
     }
+    data_as_of = pd.Timestamp(history.iloc[-1]["DATE"]).date()
     return {
         "sector": sector,
         "industry": industry,
         "nifty_relative": nifty,
         "sector_relative": sector_relative,
+        "market_participation": get_index_participation_snapshot("Nifty 50", as_of=data_as_of),
+        "sector_participation": get_index_participation_snapshot(sector_index, as_of=data_as_of)
+        if sector_index else get_index_participation_snapshot(""),
         "note": "Relative strength uses only locally cached official index closes; unavailable means that benchmark has not been stored yet.",
+    }
+
+
+def _benchmark_regime(index_name: str | None, direction: str) -> dict:
+    """Classify the current benchmark state from already-cached closes only."""
+    if not index_name:
+        return {
+            "status": "UNAVAILABLE", "index_name": None, "close": None, "ma20": None, "ma50": None,
+            "history_observations": 0, "required_observations": 50, "data_as_of": None,
+            "reason": "No mapped sector benchmark is stored for this stock.",
+        }
+    series = _cached_index_series(index_name).dropna()
+    observations = int(len(series))
+    if len(series) < 50:
+        return {
+            "status": "UNAVAILABLE", "index_name": index_name, "close": None, "ma20": None, "ma50": None,
+            "history_observations": observations, "required_observations": 50,
+            "data_as_of": series.index[-1].date().isoformat() if observations else None,
+            "reason": f"Benchmark history is building: {observations}/50 locally stored completed closes are available for the regime read.",
+        }
+    close = float(series.iloc[-1])
+    ma20 = float(series.rolling(20).mean().iloc[-1])
+    ma50 = float(series.rolling(50).mean().iloc[-1])
+    bullish_structure = close > ma50 and ma20 > ma50
+    bearish_structure = close < ma50 and ma20 < ma50
+    supportive = bullish_structure if direction == "bullish" else bearish_structure
+    against = bearish_structure if direction == "bullish" else bullish_structure
+    status = "SUPPORTIVE" if supportive else "AGAINST" if against else "NEUTRAL"
+    return {
+        "status": status,
+        "index_name": index_name,
+        "close": _number(close),
+        "ma20": _number(ma20),
+        "ma50": _number(ma50),
+        "history_observations": observations,
+        "required_observations": 50,
+        "data_as_of": series.index[-1].date().isoformat(),
+        "reason": "Current benchmark structure is separate from historical cycle evidence.",
+    }
+
+
+def _market_regime(history: pd.DataFrame, direction: str, sector: dict) -> dict:
+    """Expose market and sector support without letting them rewrite history."""
+    market = _benchmark_regime("Nifty 50", direction)
+    sector_benchmark = (sector.get("sector_relative") or {}).get("index_name")
+    sector_regime = _benchmark_regime(str(sector_benchmark) if sector_benchmark else None, direction)
+    statuses = [market["status"], sector_regime["status"]]
+    if "AGAINST" in statuses:
+        overall = "AGAINST"
+    elif market["status"] == "SUPPORTIVE" and sector_regime["status"] in {"SUPPORTIVE", "UNAVAILABLE"}:
+        overall = "SUPPORTIVE"
+    else:
+        overall = "NEUTRAL"
+    return {
+        "overall": overall,
+        "market": market,
+        "sector": sector_regime,
+        "note": "Market and sector regime are current context. They do not change the historical cycle score or win rate.",
     }
 
 
@@ -556,13 +709,91 @@ def _decision_plan(cycle: dict, technical: dict) -> dict:
     }
 
 
+def _research_summary(*, plan: dict, technical: dict, validation: dict, market_regime: dict, participation: dict) -> str:
+    """Return one plain-language research line shared by the GCD detail view.
+
+    This is a compact orientation aid, not another score.  It deliberately
+    explains a ``WAIT`` pre-cycle reading as a timing state so an em dash in
+    the delivery card cannot be mistaken for missing market data.
+    """
+    validation_status = validation.get("status")
+    validation_text = {
+        "VALIDATED": "Held-out validation passed",
+        "WEAK": "Held-out validation is weak",
+        "UNPROVEN": "Independent held-out history is not yet available",
+    }.get(validation_status, "Held-out validation is unavailable")
+
+    market = (market_regime.get("market") or {}).get("status")
+    sector = (market_regime.get("sector") or {}).get("status")
+    overall = market_regime.get("overall")
+    market_data = market_regime.get("market") or {}
+    sector_data = market_regime.get("sector") or {}
+    building = []
+    for benchmark in (market_data, sector_data):
+        observed = benchmark.get("history_observations")
+        required = benchmark.get("required_observations")
+        if benchmark.get("status") == "UNAVAILABLE" and benchmark.get("index_name") and isinstance(observed, int) and isinstance(required, int) and observed < required:
+            building.append(f"{benchmark['index_name']} {observed}/{required}")
+    if building:
+        regime_text = f"benchmark history is building ({', '.join(building)} completed closes)"
+    elif market == "UNAVAILABLE" and sector == "UNAVAILABLE":
+        regime_text = "market and sector benchmarks are unavailable"
+    elif market == "UNAVAILABLE" or sector == "UNAVAILABLE":
+        regime_text = "market or sector context is incomplete"
+    elif overall == "SUPPORTIVE":
+        regime_text = "market and sector regime is supportive"
+    elif overall == "AGAINST":
+        regime_text = "market or sector regime is against the cycle"
+    else:
+        regime_text = "market and sector regime is neutral"
+
+    daily = (technical.get("daily") or {}).get("cycle_alignment", "UNAVAILABLE").lower()
+    weekly = (technical.get("weekly") or {}).get("cycle_alignment", "UNAVAILABLE").lower()
+    technical_text = f"Daily is {daily} and Weekly is {weekly}"
+
+    delivery = participation.get("delivery") or {}
+    delivery_text = f"delivery is {str(delivery.get('trend') or 'unavailable').lower()}"
+    pre_cycle = participation.get("pre_cycle_delivery") or {}
+    pre_cycle_signal = pre_cycle.get("signal")
+    if pre_cycle_signal == "WAIT":
+        pre_cycle_text = "pre-cycle delivery is waiting because the window is more than 20 calendar days away"
+    elif pre_cycle_signal == "BUILDING":
+        pre_cycle_text = "pre-cycle delivery is building"
+    elif pre_cycle_signal == "FADING":
+        pre_cycle_text = "pre-cycle delivery is fading"
+    elif pre_cycle_signal == "NEUTRAL":
+        pre_cycle_text = "pre-cycle delivery is neutral"
+    else:
+        pre_cycle_text = "pre-cycle delivery is unavailable"
+
+    posture = plan.get("posture")
+    action_text = "continue a current review" if posture == "ACTIVE_REVIEW" else "prepare a watchlist only"
+    return f"{validation_text}; {regime_text}; {technical_text}; {delivery_text}, while {pre_cycle_text} — {action_text}."
+
+
 def _decision_context(symbol: str, history: pd.DataFrame, cycle: dict) -> dict:
     technical = _technical_context(history, cycle["direction"])
+    sector = _sector_context(symbol, history)
+    plan = _decision_plan(cycle, technical)
+    validation = cycle.get("validation") or _out_of_sample_validation(cycle.get("annual_results") or [])
+    risk_profile = cycle.get("risk_profile") or _risk_profile(cycle.get("annual_results") or [])
+    market_regime = _market_regime(history, cycle["direction"], sector)
+    participation = _participation_context(history, cycle)
     return {
-        "plan": _decision_plan(cycle, technical),
+        "summary": _research_summary(
+            plan=plan,
+            technical=technical,
+            validation=validation,
+            market_regime=market_regime,
+            participation=participation,
+        ),
+        "plan": plan,
         "technical": technical,
-        "sector": _sector_context(symbol, history),
-        "participation": _participation_context(history, cycle),
+        "sector": sector,
+        "validation": validation,
+        "risk_profile": risk_profile,
+        "market_regime": market_regime,
+        "participation": participation,
         "fno": _fo_context(symbol),
     }
 
@@ -645,6 +876,10 @@ def _cycle_candidates_from_history(history: pd.DataFrame, *, near_horizon_days: 
                 "score": score,
                 "annual_results": annual,
                 "unavailable_years": unavailable_years,
+                # These independent layers are attached for transparent
+                # display, but neither changes the score above.
+                "validation": _out_of_sample_validation(annual),
+                "risk_profile": _risk_profile(annual),
             })
     return candidates
 
@@ -688,16 +923,25 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         for direction in ("bullish", "bearish")
         if any(cycle["direction"] == direction for cycle in selected.values())
     }
+    # Membership and cached benchmark reads are symbol-level facts; load them
+    # once rather than repeating database work for every calendar month.
+    sector = _sector_context(symbol, history)
+    market_regime_by_direction = {
+        direction: _market_regime(history, direction, sector)
+        for direction in technical_by_direction
+    }
     for cycle in selected.values():
         seasonality = _seasonality_confirmation(history, cycle)
         technical = technical_by_direction[cycle["direction"]]
+        market_regime = market_regime_by_direction[cycle["direction"]]
         daily_alignment = technical["daily"]["cycle_alignment"]
         weekly_alignment = technical["weekly"]["cycle_alignment"]
         technical_aligned = sum(value == "ALIGNED" for value in (daily_alignment, weekly_alignment))
         technical_conflicting = any(value == "CONFLICTING" for value in (daily_alignment, weekly_alignment))
-        if seasonality["status"] == "ALIGNED" and technical_aligned == 2:
+        validation_status = (cycle.get("validation") or {}).get("status")
+        if validation_status == "VALIDATED" and seasonality["status"] == "ALIGNED" and technical_aligned == 2 and market_regime["overall"] != "AGAINST":
             stage = "READY_FOR_REVIEW"
-        elif seasonality["status"] == "ALIGNED" or technical_aligned > 0:
+        elif market_regime["overall"] != "AGAINST" and (seasonality["status"] == "ALIGNED" or technical_aligned > 0):
             stage = "WATCH_CLOSELY"
         else:
             stage = "CYCLE_ONLY"
@@ -708,6 +952,10 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         priority = cycle["score"]
         priority += 12 if seasonality["status"] == "ALIGNED" else 4 if seasonality["status"] == "PARTIAL" else 0
         priority += technical_aligned * 6
+        priority += 8 if validation_status == "VALIDATED" else -5 if validation_status == "WEAK" else -8
+        priority += 5 if market_regime["overall"] == "SUPPORTIVE" else -10 if market_regime["overall"] == "AGAINST" else 0
+        risk_status = (cycle.get("risk_profile") or {}).get("status")
+        priority += 3 if risk_status == "CONTAINED" else -3 if risk_status == "HIGH_VARIATION" else 0
         priority -= 8 if technical_conflicting else 0
         # The Radar is calculated once after market and is the source used by
         # the mobile bot. Persist the evidence behind the score as well, so a
@@ -717,6 +965,7 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         participation = _participation_context(history, cycle)
         rows.append({
             "symbol": symbol,
+            "sector": sector.get("sector"),
             "stage": stage,
             "priority": round(priority, 1),
             "cycle": public_cycle,
@@ -740,12 +989,16 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
                     "cycle_alignment": weekly_alignment,
                 },
             },
+            "validation": cycle["validation"],
+            "risk_profile": cycle["risk_profile"],
+            "market_regime": market_regime,
             "participation": {
                 "delivery": participation["delivery"],
                 "pre_cycle_delivery": participation["pre_cycle_delivery"],
                 "volume": participation["volume"],
                 "obv": participation["obv"],
                 "reaction": participation["reaction"],
+                "liquidity": participation["liquidity"],
             },
         })
     rows.sort(key=lambda item: (

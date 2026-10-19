@@ -78,6 +78,7 @@ import type { SymbolMonitorResponse, SymbolResearchResponse } from "@/types/rese
 import type { MarketMapMode, MarketMapResponse } from "@/types/market-maps";
 import type { GcdCycleRadar, GcdCycleReport } from "@/types/gcd";
 import type { SeasonalityDirection, SeasonalityWorkspaceResponse } from "@/types/seasonality-workspace";
+import type { DataHealthResponse, LatestCashDataResponse } from "@/types/data-health";
 
 // Client calls stay same-origin through the Next bridge. This prevents an
 // old browser tab from keeping a previous backend port after JOVADO restarts.
@@ -288,6 +289,14 @@ export function getIndexRelativeStrength(days: 5 | 10 | 20 | 60 | 120): Promise<
 
 export function getMarketRefreshStatus(): Promise<MarketRefreshStatus> {
   return apiFetch("/api/research/indices/market-refresh-status");
+}
+
+export function getDataHealth(): Promise<DataHealthResponse> {
+  return apiFetch("/api/research/indices/data-health");
+}
+
+export function getLatestCashData(query = "", limit = 100): Promise<LatestCashDataResponse> {
+  return apiFetch(`/api/research/indices/data-health/latest-cash?q=${encodeURIComponent(query)}&limit=${limit}`);
 }
 
 export function getMarketReport(kind: "daily" | "weekly"): Promise<MarketReportResponse> {

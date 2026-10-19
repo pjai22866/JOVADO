@@ -22,6 +22,9 @@ def _candidate() -> dict:
             "win_rate_pct": 83.3,
         },
         "seasonality": {"status": "ALIGNED"},
+        "validation": {"status": "VALIDATED", "test_years": 2, "test_win_rate_pct": 100.0},
+        "risk_profile": {"status": "CONTAINED"},
+        "market_regime": {"overall": "SUPPORTIVE"},
         "technical": {
             "daily": {"cycle_alignment": "ALIGNED"},
             "weekly": {"cycle_alignment": "ALIGNED"},
@@ -53,6 +56,8 @@ def test_gcd_active_message_has_evidence_but_no_trade_levels_or_private_data():
     assert "Expected window: 2026-10-20 onwards · 15 trading sessions" in message
     assert "Delivery: Rising" in message
     assert "OBV: Rising" in message
+    assert "Held-out validation: Validated" in message
+    assert "Market regime: Supportive" in message
     assert "quantity" not in message.lower()
     assert "p&l" not in message.lower()
     assert "stop loss" not in message.lower()
@@ -64,3 +69,4 @@ def test_gcd_policy_defaults_to_paused_and_describes_calendar_schedule():
     assert payload["enabled"] is False
     assert "final 7 calendar days" in payload["schedule"]["monthly_plan"]
     assert "5 years" in payload["gate"]["historical_evidence"]
+    assert "held-out validation" in payload["gate"]["historical_evidence"]

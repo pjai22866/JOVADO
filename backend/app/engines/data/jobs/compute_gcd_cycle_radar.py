@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import engine
 from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate, GcdCycleRadarRun
-from app.engines.research.gcd_cycle import build_gcd_cycle_radar_candidates
+from app.engines.research.gcd_cycle import _cached_index_series, build_gcd_cycle_radar_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,10 @@ def _payload_with_sector(candidate: dict, sector: str | None) -> dict:
 
 def run_gcd_cycle_radar_computation(*, horizon_days: int = RADAR_HORIZON_DAYS) -> dict:
     """Compute and atomically persist one all-stored-symbol GCD Radar run."""
+    # Official index history may have been refreshed immediately before this
+    # job. Clear the lightweight in-process cache so every completed Radar
+    # batch uses the same fresh benchmark data as the current price batch.
+    _cached_index_series.cache_clear()
     started = time.monotonic()
     as_of_date, symbols = _universe()
     if as_of_date is None:
