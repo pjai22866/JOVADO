@@ -180,7 +180,16 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
 
     prices = history.copy()
     prices["DATE"] = pd.to_datetime(prices["DATE"], errors="coerce")
-    prices = prices.dropna(subset=["DATE"]).sort_values("DATE").reset_index(drop=True)
+    # SQL numeric values are normally returned as ``Decimal`` objects, while
+    # imported/backfilled rows can also arrive as strings.  Pandas preserves a
+    # mixed column as ``object``; NumPy cannot calculate ``sign(diff())`` on
+    # that mixture, which previously made the OBV part of an otherwise valid
+    # Seasonality reply fail completely.  Normalise the canonical numeric
+    # fields here so every consumer (Research, GCD and Telegram) gets the same
+    # safe calculation.
+    prices["close"] = pd.to_numeric(prices["close"], errors="coerce")
+    prices["volume"] = pd.to_numeric(prices["volume"], errors="coerce").fillna(0.0)
+    prices = prices.dropna(subset=["DATE", "close"]).sort_values("DATE").reset_index(drop=True)
     if prices.empty:
         return _unavailable_snapshot("No valid dated daily price history is stored for this symbol.")
 

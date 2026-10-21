@@ -19,6 +19,26 @@ from app.domains.research_v2.nse_calendar import build_nse_capital_market_calend
 
 INDIA_TIME = ZoneInfo("Asia/Kolkata")
 AFTER_MARKET_REFRESH_TIME = (16, 0)
+SCHEDULED_REFRESH_TIME = (18, 45)
+
+
+def _scheduled_refresh_pending(now: datetime, expected_date: date) -> bool:
+    """Whether today's completed candle is awaiting the normal EOD retry.
+
+    NSE's final bhavcopy can arrive after the cash close.  Between the market
+    close and JOVADO's scheduled retry, freshness must remain false, but the
+    user should see an honest "waiting for the official file" explanation
+    rather than an unexplained mismatch.
+    """
+    if expected_date != now.date() or (now.hour, now.minute) < AFTER_MARKET_REFRESH_TIME:
+        return False
+    try:
+        return (
+            build_nse_capital_market_calendar(now.year).session_for(now.date()) is not None
+            and (now.hour, now.minute) < SCHEDULED_REFRESH_TIME
+        )
+    except ValueError:
+        return now.weekday() < 5 and (now.hour, now.minute) < SCHEDULED_REFRESH_TIME
 
 
 def latest_completed_market_date(now: datetime | None = None) -> tuple[date | None, str | None]:
@@ -44,7 +64,8 @@ def latest_completed_market_date(now: datetime | None = None) -> tuple[date | No
 
 def market_source_freshness(now: datetime | None = None) -> dict:
     """Prove the local price store contains the latest completed candle."""
-    expected_date, calendar_note = latest_completed_market_date(now)
+    local_now = now.astimezone(INDIA_TIME) if now else datetime.now(INDIA_TIME)
+    expected_date, calendar_note = latest_completed_market_date(local_now)
     if expected_date is None:
         return {
             "expected_market_date": None,
@@ -63,15 +84,19 @@ def market_source_freshness(now: datetime | None = None) -> dict:
             "reason": f"Could not verify the latest local price date: {exc}",
         }
     fresh = latest_price_date == expected_date
+    refresh_pending = _scheduled_refresh_pending(local_now, expected_date)
     return {
         "expected_market_date": expected_date.isoformat(),
         "latest_price_date": latest_price_date.isoformat() if latest_price_date else None,
         "fresh": fresh,
+        "scheduled_refresh_pending": refresh_pending,
         "reason": (
             calendar_note
             if fresh and calendar_note
             else None
             if fresh
+            else "Today’s official NSE end-of-day file is still pending. JOVADO will retry automatically at 18:45 IST."
+            if refresh_pending
             else "Latest local price date does not match the latest completed NSE session."
         ),
     }

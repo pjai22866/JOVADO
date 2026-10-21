@@ -99,11 +99,10 @@ class TelegramBotCursor(Base):
 class TelegramCommandSession(Base):
     """The opt-in command mode for one verified Telegram user.
 
-    Telegram groups are useful for broadcast alerts but are not a safe place
-    for a person's research details.  The session is therefore keyed by the
-    Telegram sender id and points to that person's enabled private recipient.
-    Any command they happen to send from a group is still answered only in
-    their private chat.
+    A session is keyed by the Telegram sender id. In a personal chat it points
+    to that private recipient; in a family group it can point to the group
+    while Telegram delivers the menu and results only to the requesting member
+    through member-only (ephemeral) group messages.
     """
 
     __tablename__ = "telegram_command_sessions"

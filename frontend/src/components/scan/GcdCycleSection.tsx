@@ -288,6 +288,44 @@ function CycleChip({ cycle, selected, rank, onClick }: { cycle: GcdCycleCandidat
   </button>;
 }
 
+function MonthWiseCycleCalendar({
+  groups,
+  activeMonth,
+  selectedCycleId,
+  onMonthChange,
+  onCycleChange,
+}: {
+  groups: ReturnType<typeof cyclesByMonth>;
+  activeMonth: ReturnType<typeof cyclesByMonth>[number] | undefined;
+  selectedCycleId: string;
+  onMonthChange: (month: number) => void;
+  onCycleChange: (cycle: GcdCycleCandidate) => void;
+}) {
+  return <article className="rounded-2xl border p-4 sm:p-5" aria-labelledby="gcd-month-calendar" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+    <div className="flex flex-wrap items-baseline justify-between gap-3">
+      <div>
+        <p className="text-xs font-bold tracking-[.14em]" style={{ color: "var(--accent-up-text)" }}>MONTH-WISE CYCLE CALENDAR</p>
+        <h3 id="gcd-month-calendar" className="mt-1 text-lg font-bold">Choose a month, then review its priority cycles</h3>
+      </div>
+      <p className="max-w-xl text-xs leading-5" style={{ color: "var(--text-secondary)" }}>All months stay compact. Each month&apos;s cycles are sorted by score, win rate, sample years and intended return. Select a cycle to update every research panel below.</p>
+    </div>
+    <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-12">
+      {groups.map((month) => {
+        const active = month.month === activeMonth?.month;
+        const hasCycles = month.cycles.length > 0;
+        return <button key={month.month} type="button" disabled={!hasCycles} onClick={() => onMonthChange(month.month)} className="rounded-lg border px-2 py-2 text-left text-xs font-bold outline-none transition focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-45" style={{ borderColor: active ? "var(--accent-up)" : "var(--border)", backgroundColor: active ? "var(--accent-dim)" : "var(--surface-raised)", color: "var(--text-primary)" }}>
+          <span className="block">{month.name.slice(0, 3)}</span>
+          <span className="mt-0.5 block font-mono text-[10px]" style={{ color: active ? "var(--accent-up-text)" : "var(--text-secondary)" }}>{month.cycles.length} cycle{month.cycles.length === 1 ? "" : "s"}</span>
+        </button>;
+      })}
+    </div>
+    {activeMonth && <section className="mt-4 rounded-xl border p-3" aria-label={`${activeMonth.name} cycles`} style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}>
+      <div className="mb-3 flex items-center justify-between gap-2"><h4 className="font-bold">{activeMonth.name} priority cycles</h4><span className="rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ color: "var(--text-secondary)", backgroundColor: "var(--surface)" }}>{activeMonth.cycles.length} total</span></div>
+      <div className="grid gap-2 lg:grid-cols-2">{activeMonth.cycles.map((cycle, index) => <CycleChip key={cycle.cycle_id} cycle={cycle} rank={index + 1} selected={cycle.cycle_id === selectedCycleId} onClick={() => onCycleChange(cycle)} />)}</div>
+    </section>}
+  </article>;
+}
+
 function OutcomeBadge({ outcome }: { outcome: GcdOutcome }) {
   return <span className="inline-flex rounded-full border px-2 py-1 text-[10px] font-bold tracking-wide" style={{ color: toneForOutcome(outcome), borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}>{outcome.replaceAll("_", " ")}</span>;
 }
@@ -332,18 +370,46 @@ function IndexParticipationEvidence({ snapshot }: { snapshot: GcdDecisionContext
 
 function benchmarkReadiness(benchmark: GcdBenchmarkRegime) {
   if (benchmark.status === "UNAVAILABLE" && benchmark.index_name && benchmark.history_observations !== undefined && benchmark.required_observations !== undefined) {
+    if (benchmark.history_observations >= benchmark.required_observations) {
+      return `Awaiting same-date close · data through ${benchmark.data_as_of ? dateLabel(benchmark.data_as_of) : "—"}`;
+    }
     return `Building · ${benchmark.history_observations}/${benchmark.required_observations} closes`;
   }
   return readable(benchmark.status);
+}
+
+function ResearchSummaryLine({ context }: { context: GcdDecisionContext }) {
+  const summary = context.research_summary;
+  if (!summary) return null;
+  const tone = (status: string) => {
+    if (["CONFIRMED", "SUPPORTING", "ALIGNED", "SUPPORTIVE", "READY", "COMPLETED"].includes(status)) return "up" as const;
+    if (["CONFLICTING", "AGAINST", "INCOMPLETE"].includes(status)) return "down" as const;
+    return "warning" as const;
+  };
+  const color = (status: string) => tone(status) === "up" ? "var(--accent-up-text)" : tone(status) === "down" ? "var(--down-text)" : "var(--warning-text)";
+  const items = [
+    { label: "GCD", value: readable(summary.status), status: summary.status },
+    { label: "Checks", value: `${summary.supporting_checks}/${summary.total_checks} supporting`, status: summary.status },
+    { label: "Seasonality", value: readable(summary.seasonality), status: summary.seasonality },
+    { label: "Daily / Weekly", value: `${readable(summary.daily_alignment)} / ${readable(summary.weekly_alignment)}`, status: summary.daily_alignment === "CONFLICTING" || summary.weekly_alignment === "CONFLICTING" ? "CONFLICTING" : summary.daily_alignment === "ALIGNED" && summary.weekly_alignment === "ALIGNED" ? "ALIGNED" : "MIXED" },
+    { label: "Participation", value: readable(summary.participation), status: summary.participation },
+    { label: "Regime", value: readable(summary.market_regime), status: summary.market_regime },
+    { label: "Outcome", value: readable(summary.outcome), status: summary.outcome },
+  ];
+  return <div className="flex flex-wrap gap-1.5" aria-label="GCD current research summary">
+    {items.map((item) => <span key={item.label} className="rounded-full border px-2.5 py-1 text-xs" style={{ borderColor: color(item.status), color: "var(--text-primary)", backgroundColor: "var(--surface)" }}><span style={{ color: "var(--text-secondary)" }}>{item.label}: </span><b style={{ color: color(item.status) }}>{item.value}</b></span>)}
+  </div>;
 }
 
 function GcdReviewFlag({ context }: { context: GcdDecisionContext }) {
   const { validation, technical, market_regime: regime, participation, plan } = context;
   const benchmarks = [regime.market, regime.sector];
   const building = benchmarks.filter((benchmark) => benchmark.status === "UNAVAILABLE" && benchmark.index_name && benchmark.history_observations !== undefined && benchmark.required_observations !== undefined && benchmark.history_observations < benchmark.required_observations);
+  const awaitingSameDate = benchmarks.filter((benchmark) => benchmark.status === "UNAVAILABLE" && benchmark.index_name && benchmark.history_observations !== undefined && benchmark.required_observations !== undefined && benchmark.history_observations >= benchmark.required_observations);
   const blockers: string[] = [];
   if (validation.status !== "VALIDATED") blockers.push(validation.status === "WEAK" ? "held-out validation is weak" : "held-out validation needs more history");
   if (building.length) blockers.push(`benchmark history is building (${building.map((benchmark) => `${benchmark.index_name} ${benchmark.history_observations}/${benchmark.required_observations}`).join(", ")})`);
+  if (awaitingSameDate.length) blockers.push(`official benchmark close is pending for the current session (${awaitingSameDate.map((benchmark) => benchmark.index_name).join(", ")})`);
   if (technical.daily.cycle_alignment !== "ALIGNED" || technical.weekly.cycle_alignment !== "ALIGNED") blockers.push(`Daily / Weekly: ${readable(technical.daily.cycle_alignment)} / ${readable(technical.weekly.cycle_alignment)}`);
   if (participation.pre_cycle_delivery?.signal === "FADING") blockers.push("pre-cycle delivery is fading");
   const clear = blockers.length === 0 && regime.overall !== "AGAINST";
@@ -361,8 +427,45 @@ function GcdReviewFlag({ context }: { context: GcdDecisionContext }) {
     </div>
     <div className="grid border-t sm:grid-cols-[150px_minmax(0,1fr)]" style={{ borderColor: accent }}>
       <div className="px-4 py-3 text-xs font-bold tracking-[.12em] sm:px-5" style={{ color: accent }}>RESEARCH SUMMARY</div>
-      <p className="border-t px-4 py-3 text-sm leading-6 sm:border-l sm:border-t-0 sm:px-5" style={{ borderColor: accent, color: "var(--text-secondary)" }}>{context.summary}</p>
+      <div className="border-t px-4 py-3 sm:border-l sm:border-t-0 sm:px-5" style={{ borderColor: accent }}>
+        <ResearchSummaryLine context={context} />
+        <p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>{context.summary}</p>
+      </div>
     </div>
+  </section>;
+}
+
+function ConfirmationScorecard({ context }: { context: GcdDecisionContext }) {
+  const confirmation = context.confirmation;
+  if (!confirmation) return null;
+  const tone = confirmation.status === "CONFIRMED" ? "up" : confirmation.status === "CAUTION" ? "down" : "warning";
+  const color = tone === "up" ? "var(--accent-up-text)" : tone === "down" ? "var(--down-text)" : "var(--warning-text)";
+  const checkTone = (status: "SUPPORTING" | "CAUTION" | "CONFLICTING") => status === "SUPPORTING" ? "up" : status === "CONFLICTING" ? "down" : "warning" as const;
+  return <section className="rounded-2xl border p-4 sm:p-5" aria-labelledby="gcd-confirmation-scorecard" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div><p className="text-xs font-bold tracking-[.16em]" style={{ color: "var(--accent-up-text)" }}>CURRENT CONFIRMATION SCORECARD</p><h3 id="gcd-confirmation-scorecard" className="mt-1 text-lg font-bold" style={{ color }}> {readable(confirmation.status)} · {confirmation.supporting_checks}/5 supporting</h3></div>
+      <span className="rounded-full border px-3 py-1 text-xs font-bold" style={{ borderColor: "var(--border)", color, backgroundColor: "var(--surface-raised)" }}>{confirmation.conflicting_checks ? `${confirmation.conflicting_checks} conflict${confirmation.conflicting_checks === 1 ? "" : "s"}` : `${confirmation.caution_checks} check${confirmation.caution_checks === 1 ? "" : "s"} waiting`}</span>
+    </div>
+    <div className="mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-5">
+      {confirmation.checks.map((check) => <article key={check.key} className="rounded-xl border p-3" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}>
+        <p className="text-[10px] font-bold tracking-[.12em]" style={{ color: "var(--text-secondary)" }}>{check.label}</p>
+        <p className="mt-1 text-sm font-bold" style={{ color: checkTone(check.status) === "up" ? "var(--accent-up-text)" : checkTone(check.status) === "down" ? "var(--down-text)" : "var(--warning-text)" }}>{readable(check.status)}</p>
+        <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{check.detail}</p>
+      </article>)}
+    </div>
+    <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{confirmation.note}</p>
+  </section>;
+}
+
+function LiveOutcomeTracker({ tracking }: { tracking: GcdCycleReport["outcome_tracking"] | undefined }) {
+  const current = tracking?.current;
+  const status = current?.status ?? "WAITING";
+  const tone = status === "COMPLETED" ? "up" : status === "INCOMPLETE" ? "down" : "warning";
+  const color = tone === "up" ? "var(--accent-up-text)" : tone === "down" ? "var(--down-text)" : "var(--warning-text)";
+  return <section className="rounded-2xl border p-4 sm:p-5" aria-labelledby="gcd-live-outcome" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold tracking-[.16em]" style={{ color: "var(--accent-up-text)" }}>LIVE CYCLE OUTCOME AUDIT</p><h3 id="gcd-live-outcome" className="mt-1 text-lg font-bold" style={{ color }}>{current ? `${current.window_year} window · ${readable(status)}` : "Waiting for a tracked review window"}</h3></div><span className="rounded-full border px-3 py-1 text-xs font-bold" style={{ borderColor: "var(--border)", color, backgroundColor: "var(--surface-raised)" }}>{current ? `Data through ${dateLabel(current.source_as_of)}` : "No live record yet"}</span></div>
+    {current ? <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><SmallMetric label="Calendar anchor" value={dateLabel(current.calendar_anchor)} /><SmallMetric label="Entry" value={current.entry_date && current.entry_close !== null ? `${dateLabel(current.entry_date)} · ${price(current.entry_close)}` : "Waiting for first session"} /><SmallMetric label="Boundary" value={current.exit_date && current.exit_close !== null ? `${dateLabel(current.exit_date)} · ${price(current.exit_close)}` : `${current.window_sessions} sessions tracking`} /><SmallMetric label="Directed result" value={current.directed_return_pct === null ? "Not complete" : pct(current.directed_return_pct)} tone={current.directed_return_pct === null ? "warning" : current.directed_return_pct >= 0 ? "up" : "down"} /><SmallMetric label="Audit outcome" value={current.outcome ? readable(current.outcome) : readable(current.status)} tone={tone} /></div> : <p className="mt-3 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>The outcome audit begins when a GCD cycle comes within 20 calendar days. It then saves only factual results from the same canonical daily-price master.</p>}
+    <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{tracking?.note ?? "Outcome tracking will appear after the next completed after-market refresh."}</p>
   </section>;
 }
 
@@ -570,35 +673,20 @@ function GcdCycleExplorer({ requested }: { requested: { symbol: string; cycleId:
         <Metric label="Stress → recovered" value={`${data.selected_cycle.recovered_years} years`} tone="warning" />
       </div>
 
+      <MonthWiseCycleCalendar groups={monthGroups} activeMonth={activeMonth} selectedCycleId={data.selected_cycle.cycle_id} onMonthChange={setSelectedMonth} onCycleChange={chooseCycle} />
+
       {data.decision_context && <GcdReviewFlag context={data.decision_context} />}
+
+      {data.decision_context && <ConfirmationScorecard context={data.decision_context} />}
 
       <CycleQualityCheck cycle={data.selected_cycle} cycles={data.cycles} annualResults={data.annual_results} />
 
-      <DecisionDesk symbol={data.symbol} context={data.decision_context} />
+      <LiveOutcomeTracker tracking={data.outcome_tracking} />
 
-      <article className="rounded-2xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <p className="text-xs font-bold tracking-[.14em]" style={{ color: "var(--accent-up-text)" }}>MONTH-WISE CYCLE CALENDAR</p>
-            <h3 className="mt-1 text-base font-bold">Choose a month, then review its priority cycles</h3>
-          </div>
-          <span className="max-w-xl text-xs" style={{ color: "var(--text-secondary)" }}>All months stay compact. Each month’s cycles are sorted by score, win rate, sample years and intended return.</span>
-        </div>
-        <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-12">
-          {monthGroups.map((month) => {
-            const active = month.month === activeMonth?.month;
-            const hasCycles = month.cycles.length > 0;
-            return <button key={month.month} type="button" disabled={!hasCycles} onClick={() => setSelectedMonth(month.month)} className="rounded-lg border px-2 py-2 text-left text-xs font-bold outline-none transition focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-45" style={{ borderColor: active ? "var(--accent-up)" : "var(--border)", backgroundColor: active ? "var(--accent-dim)" : "var(--surface-raised)", color: "var(--text-primary)" }}>
-              <span className="block">{month.name.slice(0, 3)}</span>
-              <span className="mt-0.5 block font-mono text-[10px]" style={{ color: active ? "var(--accent-up-text)" : "var(--text-secondary)" }}>{month.cycles.length} cycle{month.cycles.length === 1 ? "" : "s"}</span>
-            </button>;
-          })}
-        </div>
-        {activeMonth && <section className="mt-4 rounded-xl border p-3" aria-label={`${activeMonth.name} cycles`} style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}>
-          <div className="mb-3 flex items-center justify-between gap-2"><h4 className="font-bold">{activeMonth.name} priority cycles</h4><span className="rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ color: "var(--text-secondary)", backgroundColor: "var(--surface)" }}>{activeMonth.cycles.length} total</span></div>
-          <div className="grid gap-2 lg:grid-cols-2">{activeMonth.cycles.map((cycle, index) => <CycleChip key={cycle.cycle_id} cycle={cycle} rank={index + 1} selected={cycle.cycle_id === data.selected_cycle.cycle_id} onClick={() => chooseCycle(cycle)} />)}</div>
-        </section>}
-      </article>
+      <details className="rounded-2xl border" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+        <summary className="cursor-pointer list-none px-4 py-4 outline-none focus-visible:ring-2 sm:px-5"><span className="block text-xs font-bold tracking-[.16em]" style={{ color: "var(--accent-up-text)" }}>CURRENT EVIDENCE · CLICK TO OPEN</span><span className="mt-1 block text-lg font-bold">Cycle Decision Desk — technical, market, delivery, volume, OBV and F&amp;O detail</span><span className="mt-1 block text-sm" style={{ color: "var(--text-secondary)" }}>All current-context cards remain available here; they are collapsed only to keep the page fast to scan.</span></summary>
+        <div className="border-t p-4 sm:p-5" style={{ borderColor: "var(--border)" }}><DecisionDesk symbol={data.symbol} context={data.decision_context} /></div>
+      </details>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.45fr)_minmax(320px,.8fr)]">
         <article className="rounded-2xl border p-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>

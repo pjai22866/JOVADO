@@ -133,6 +133,8 @@ export interface GcdTechnicalTimeframe {
 export interface GcdDecisionContext {
   /** One compact, data-derived orientation line. It is research context, not a trade call. */
   summary: string;
+  /** The same current checks in a compact, labelled form for at-a-glance review. */
+  research_summary?: GcdResearchSummary;
   plan: {
     posture: "ACTIVE_REVIEW" | "PREPARE";
     summary: string;
@@ -160,6 +162,7 @@ export interface GcdDecisionContext {
   validation: GcdValidation;
   risk_profile: GcdRiskProfile;
   market_regime: GcdMarketRegime;
+  confirmation: GcdConfirmationScorecard;
   participation: {
     delivery: GcdDeliveryContext;
     pre_cycle_delivery: GcdPreCycleDeliveryContext;
@@ -167,6 +170,59 @@ export interface GcdDecisionContext {
     liquidity: GcdLiquidityContext;
   };
   fno: GcdFnoContext;
+}
+
+export interface GcdConfirmationCheck {
+  key: "historical" | "seasonality" | "technical" | "participation" | "market_regime";
+  label: string;
+  status: "SUPPORTING" | "CAUTION" | "CONFLICTING";
+  detail: string;
+}
+
+export interface GcdConfirmationScorecard {
+  status: "CONFIRMED" | "BUILDING" | "CAUTION";
+  supporting_checks: number;
+  caution_checks: number;
+  conflicting_checks: number;
+  checks: GcdConfirmationCheck[];
+  note: string;
+}
+
+export interface GcdResearchSummary {
+  status: "CONFIRMED" | "BUILDING" | "CAUTION";
+  supporting_checks: number;
+  total_checks: number;
+  seasonality: GcdSeasonalityConfirmation["status"];
+  daily_alignment: GcdTechnicalAlignment;
+  weekly_alignment: GcdTechnicalAlignment;
+  participation: "SUPPORTING" | "CAUTION" | "CONFLICTING";
+  market_regime: GcdMarketRegime["overall"];
+  outcome: "READY" | "WAITING" | GcdTrackedOutcome["status"];
+  posture: "ACTIVE_REVIEW" | "PREPARE";
+}
+
+export interface GcdTrackedOutcome {
+  window_year: number;
+  calendar_anchor: string;
+  direction: GcdDirection;
+  window_sessions: number;
+  status: "SCHEDULED" | "TRACKING" | "COMPLETED" | "INCOMPLETE";
+  source_as_of: string;
+  entry_date: string | null;
+  exit_date: string | null;
+  entry_close: number | null;
+  exit_close: number | null;
+  raw_return_pct: number | null;
+  directed_return_pct: number | null;
+  maximum_adverse_pct: number | null;
+  outcome: GcdOutcome | null;
+}
+
+export interface GcdOutcomeTracking {
+  status: "READY" | "WAITING";
+  current: GcdTrackedOutcome | null;
+  recent: GcdTrackedOutcome[];
+  note: string;
 }
 
 export interface GcdIndexParticipationSnapshot {
@@ -243,6 +299,7 @@ export interface GcdCycleReport {
   unavailable_years: GcdUnavailableYear[];
   review: GcdReview;
   seasonality_confirmation: GcdSeasonalityConfirmation;
+  outcome_tracking: GcdOutcomeTracking;
   /**
    * Optional while an already-running local API is being refreshed. This lets
    * the GCD page remain usable during a zero-data-downtime desktop restart.
@@ -255,6 +312,7 @@ export type GcdRadarStage = "READY_FOR_REVIEW" | "WATCH_CLOSELY" | "CYCLE_ONLY";
 export interface GcdRadarCandidate {
   symbol: string;
   sector: string | null;
+  industry: string | null;
   stage: GcdRadarStage;
   priority: number;
   cycle: GcdCycleCandidate;

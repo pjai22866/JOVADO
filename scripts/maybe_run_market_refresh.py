@@ -17,7 +17,11 @@ import psycopg
 
 
 INDIA_TIME = ZoneInfo("Asia/Kolkata")
-AFTER_MARKET_TIME = (16, 0)
+# The cash market closes at 15:30, but the official end-of-day bhavcopy can
+# arrive later.  Do not start a full catch-up at 16:00 and rescan yesterday's
+# data when today's official file is predictably unavailable.  The scheduled
+# worker owns the first safe attempt at 18:45.
+AFTER_MARKET_TIME = (18, 45)
 DATABASE_URL = os.environ.get(
     "JOVADO_DATABASE_URL", "postgresql://jovado:jovado_dev@127.0.0.1:5440/jovado"
 )

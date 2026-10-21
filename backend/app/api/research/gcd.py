@@ -10,8 +10,13 @@ router = APIRouter(prefix="/api/research/gcd", tags=["gcd"])
 def gcd_cycle_radar(
     horizon_days: int = Query(default=30, ge=1, le=366),
     stage: str = Query(default="all", pattern="^(all|ready|watch|cycle)$"),
+    cycle_month: int | None = Query(default=None, ge=1, le=12),
 ):
-    return get_gcd_cycle_radar(horizon_days=horizon_days, stage=stage)
+    return get_gcd_cycle_radar(
+        horizon_days=horizon_days,
+        stage=stage,
+        cycle_month=cycle_month,
+    )
 
 
 @router.get("/{symbol}")

@@ -6,12 +6,15 @@ from app.services.telegram_gcd_queries import (
     _full_reply,
     _pre_cycle_delivery_text,
     _quick_reply,
+    _research_verdict,
     _request_from_update,
     _seasonality_reply,
     _returns_summary,
     _group_private_result_markup,
     _group_mode_started_message,
     _private_setup_message,
+    _planner_messages,
+    _seasonality_confidence,
     suggest_symbols,
 )
 
@@ -66,6 +69,51 @@ def test_gcd_command_parser_handles_quick_full_and_safe_callback_choices():
     assert _command_from_update({"message": {"chat": {"id": 101}, "text": "/help"}}) == ("101", "", False, None)
 
 
+def test_plain_seasonality_commands_are_supported_but_old_filter_buttons_are_ignored():
+    mode = _request_from_update({
+        "message": {"chat": {"id": 101, "type": "private"}, "from": {"id": 101}, "text": "/seasonality"}
+    })
+    assert mode is not None
+    assert mode["kind"] == "seasonality"
+    assert mode["symbol"] == ""
+    direct = _request_from_update({
+        "message": {"chat": {"id": 101, "type": "private"}, "from": {"id": 101}, "text": "/seasonality reliance detail"}
+    })
+    assert direct is not None
+    assert direct["kind"] == "seasonality"
+    assert direct["symbol"] == "RELIANCE"
+    assert direct["view"] == "detail"
+    plan = _request_from_update({
+        "message": {"chat": {"id": 101, "type": "private"}, "from": {"id": 101}, "text": "/seasonality plan"}
+    })
+    assert plan is not None
+    assert plan["kind"] == "seasonality_plan"
+    assert plan["scope"] == "LIQUID"
+    all_history = _request_from_update({
+        "message": {"chat": {"id": 101, "type": "private"}, "from": {"id": 101}, "text": "/seasonality plan all"}
+    })
+    assert all_history is not None
+    assert all_history["kind"] == "seasonality_plan"
+    assert all_history["scope"] == "ALL"
+    focus = _request_from_update({
+        "message": {"chat": {"id": 101, "type": "private"}, "from": {"id": 101}, "text": "/seasonality plan focus"}
+    })
+    assert focus is not None
+    assert focus["scope"] == "FOCUS"
+    assert _request_from_update({
+        "callback_query": {
+            "id": "callback-1", "data": "sea:show", "from": {"id": 101},
+            "message": {"message_id": 77, "chat": {"id": 101, "type": "private"}},
+        }
+    }) is None
+
+
+def test_seasonality_confidence_does_not_paint_a_weak_positive_average_green():
+    assert _seasonality_confidence({"years": 9, "avg_return": 0.05, "median_return": -0.8, "win_rate": 40}) == ("🟡", "Mixed")
+    assert _seasonality_confidence({"years": 9, "avg_return": 1.8, "median_return": 0.7, "win_rate": 67}) == ("🟢", "Strong")
+    assert _seasonality_confidence({"years": 2, "avg_return": 8, "median_return": 6, "win_rate": 100}) == ("⚪", "History building")
+
+
 def test_quick_and_full_replies_use_one_compact_date_format():
     quick = _quick_reply(_candidate(), "2026-10-13")
     full = _full_reply(_candidate(), "2026-10-13")
@@ -73,13 +121,25 @@ def test_quick_and_full_replies_use_one_compact_date_format():
     assert "Data through: 13-10-26" in quick
     assert "Last confirmed close: ₹1,420.50" in quick
     assert "Pre-cycle delivery: Building" in quick
-    assert "Held-out validation: Validated" in quick
-    assert "Market regime: Supportive" in quick
+    assert "Held-out validation: 🟢 Validated" in quick
+    assert "Market regime: 🟢 Supportive" in quick
     assert "Start date: 19-10-26" in full
     assert "5D / 15D / 20D delivery: 54.2% / 51.1% / 48.4%" in full
-    assert "Held-out validation: Validated" in full
+    assert "Held-out validation: 🟢 Validated" in full
     assert "Market / Sector regime: Supportive / Neutral" in full
+    assert "▸ VERDICT: 🟢 REVIEW READY — validated cycle; Seasonality, Daily/Weekly and participation support it." in full
     assert "Research only" in full
+
+
+def test_full_research_verdict_stays_factual_and_never_becomes_a_trade_call():
+    candidate = _candidate()
+    assert _research_verdict(candidate) == "🟢 REVIEW READY — validated cycle; Seasonality, Daily/Weekly and participation support it."
+
+    candidate["stage"] = "WATCH_CLOSELY"
+    assert _research_verdict(candidate) == "🟡 WATCH CLOSELY — historical cycle exists, but current confirmation is mixed."
+
+    candidate["stage"] = "CYCLE_ONLY"
+    assert _research_verdict(candidate) == "🔴 CYCLE ONLY — historical cycle exists, but current confirmation is insufficient."
 
 
 def test_stale_radar_message_never_presents_an_old_confirmation():
@@ -102,8 +162,12 @@ def test_cycle_and_seasonality_history_keep_their_evidence_separate():
     candidate = _candidate()
     assert "Positive / Negative: 2 / 1" in _returns_summary(candidate["cycle"])
     seasonal = _seasonality_reply(candidate, "2026-10-13")
-    assert "Historically favourable months" in seasonal
-    assert "Jul: 83% win" in seasonal
+    assert "JOVADO • SEASONALITY CHECK" in seasonal
+    assert "▸ SEASONAL EDGE" in seasonal
+    assert "Historical result: 🟢 +4.20% avg · 83% win" in seasonal
+    assert "▸ CURRENT CONFIRMATION" in seasonal
+    assert "Delivery & OBV: 🟢 Rising / 🟢 Rising" in seasonal
+    assert "As on 13-10-26" in seasonal
     assert "Cycle History" not in seasonal
 
 
@@ -133,6 +197,57 @@ def test_bare_symbol_is_a_request_that_mode_rules_can_guard():
     assert request is not None
     assert request["kind"] == "symbol"
     assert request["symbol"] == "DEEPINDS"
+
+
+def test_monthly_planner_keeps_threshold_groups_and_flow_as_visible_context(monkeypatch):
+    def candidate(symbol, average, win_rate, *, fno=False, turnover=20_000_000):
+        return {
+            "symbol": symbol,
+            "avg_return": average,
+            "median_return": average,
+            "win_rate": win_rate,
+            "years": 6,
+            "price": {"close": 100},
+            "delivery": {
+                "baseline_trend": "RISING", "obv": {"trend": "RISING"},
+                "liquidity": {"avg_turnover_20d": turnover},
+            },
+            "gcd": {"state": "UPCOMING", "days_to_window": 7},
+            "fno": {"eligible": fno},
+        }
+
+    monkeypatch.setattr(
+        "app.services.telegram_gcd_queries.get_monthly_seasonality_universe",
+        lambda _month, min_years: {
+            "month_name": "Nov", "history_through": "2026-10-31",
+            "matches": [
+                candidate("EIGHTY", 8.5, 83), candidate("SEVENTY", 5.2, 75),
+                candidate("SIXTY", 2.1, 67), candidate("REFERENCE", 1.0, 55),
+                candidate("BEARFNO", -4.0, 30, fno=True),
+            ],
+        },
+    )
+    messages = _planner_messages(target_month=11)
+    rendered = "\n".join(messages)
+    assert "80%+ positive: 1" in messages[0]
+    assert "70–79% positive: 1" in messages[0]
+    assert "60–69% positive: 1" in messages[0]
+    assert "EIGHTY" in rendered and "SEVENTY" in rendered and "SIXTY" in rendered
+    assert "REFERENCE" in rendered
+    assert "BEARFNO" not in rendered
+    assert "Flow 🟢D / 🟢O" in rendered
+    assert "Liquid ₹1Cr+ working stocks: 4" in messages[0]
+    assert "Showing: 4 of 4 in this view." in messages[0]
+
+    low_liquidity = _planner_messages(target_month=11, scope="LOWLIQ")
+    assert "Showing: 0 of 0 in this view." in low_liquidity[0]
+    bearish = _planner_messages(target_month=11, scope="BEARISH")
+    assert "BEARFNO" in "\n".join(bearish)
+    focus = _planner_messages(target_month=11, scope="FOCUS")
+    focus_rendered = "\n".join(focus)
+    assert "⭐ FOCUS NOW" in focus_rendered
+    assert "EIGHTY" in focus_rendered
+    assert "✅ Seasonal + liquidity + flow + timing" in focus_rendered
 
 
 def test_group_replies_explain_next_step_without_disclosing_research():

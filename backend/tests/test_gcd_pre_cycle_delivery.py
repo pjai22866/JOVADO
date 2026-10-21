@@ -3,7 +3,8 @@ import json
 
 import pandas as pd
 
-from app.engines.research.gcd_cycle import _json_safe, _out_of_sample_validation, _participation_context, _research_summary, _risk_profile
+from app.engines.research import gcd_cycle
+from app.engines.research.gcd_cycle import _confirmation_scorecard, _json_safe, _out_of_sample_validation, _participation_context, _research_summary, _research_summary_snapshot, _risk_profile
 
 
 def _history(delivery_values: list[float]) -> pd.DataFrame:
@@ -46,6 +47,24 @@ def test_pre_cycle_delivery_does_not_evaluate_a_far_away_cycle():
     pre_cycle = participation["pre_cycle_delivery"]
     assert pre_cycle["status"] == "NOT_YET_RELEVANT"
     assert pre_cycle["signal"] == "WAIT"
+
+
+def test_gcd_does_not_treat_an_old_benchmark_close_as_current_market_regime(monkeypatch):
+    benchmark = pd.Series(
+        range(60),
+        index=pd.date_range("2026-09-01", periods=60, freq="B"),
+        dtype=float,
+    )
+    monkeypatch.setattr(gcd_cycle, "_cached_index_series", lambda _index_name: benchmark)
+
+    regime = gcd_cycle._benchmark_regime(
+        "Nifty 50",
+        "bullish",
+        expected_as_of=date(2026, 12, 1),
+    )
+
+    assert regime["status"] == "UNAVAILABLE"
+    assert "expected 2026-12-01" in regime["reason"]
 
 
 def test_cycle_evidence_dates_are_safe_to_store_in_postgres_jsonb():
@@ -123,3 +142,51 @@ def test_gcd_research_summary_marks_partial_benchmark_history_as_building():
     )
 
     assert "benchmark history is building (Nifty 50 24/50, Energy 19/50 completed closes)" in summary
+
+
+def test_gcd_research_summary_snapshot_keeps_current_checks_explicit():
+    summary = _research_summary_snapshot(
+        plan={"posture": "PREPARE"},
+        technical={"daily": {"cycle_alignment": "MIXED"}, "weekly": {"cycle_alignment": "CONFLICTING"}},
+        market_regime={"overall": "NEUTRAL"},
+        seasonality={"status": "ALIGNED"},
+        confirmation={
+            "status": "CAUTION",
+            "supporting_checks": 1,
+            "checks": [{"key": "participation", "status": "CONFLICTING"}],
+        },
+        outcome_tracking={"status": "WAITING", "current": None},
+    )
+
+    assert summary == {
+        "status": "CAUTION",
+        "supporting_checks": 1,
+        "total_checks": 1,
+        "seasonality": "ALIGNED",
+        "daily_alignment": "MIXED",
+        "weekly_alignment": "CONFLICTING",
+        "participation": "CONFLICTING",
+        "market_regime": "NEUTRAL",
+        "outcome": "WAITING",
+        "posture": "PREPARE",
+    }
+
+
+def test_confirmation_scorecard_keeps_historical_score_separate_from_current_checks():
+    card = _confirmation_scorecard(
+        validation={"status": "VALIDATED"},
+        seasonality={"status": "ALIGNED", "summary": "Seasonality agrees."},
+        technical={"daily": {"cycle_alignment": "ALIGNED"}, "weekly": {"cycle_alignment": "ALIGNED"}},
+        market_regime={"overall": "SUPPORTIVE", "note": "Current market context."},
+        participation={
+            "delivery": {"trend": "RISING"},
+            "pre_cycle_delivery": {"signal": "BUILDING"},
+            "obv": {"trend": "RISING"},
+            "reaction": {"label": "ACCUMULATION"},
+        },
+    )
+
+    assert card["status"] == "CONFIRMED"
+    assert card["supporting_checks"] == 5
+    assert {item["key"] for item in card["checks"]} == {"historical", "seasonality", "technical", "participation", "market_regime"}
+    assert "does not alter the historical GCD score" in card["note"]

@@ -86,9 +86,32 @@ class TelegramBotClient:
         """Show a short native Telegram progress indicator while researching."""
         self._request("sendChatAction", {"chat_id": chat_id, "action": action})
 
-    def set_commands(self, commands: list[dict[str, str]]) -> None:
-        """Register the small, truthful slash-command menu for this bot."""
-        self._request("setMyCommands", {"commands": commands})
+    def set_commands(self, commands: list[dict[str, Any]]) -> None:
+        """Register the slash menu in private chats and configured groups.
+
+        Telegram can retain a chat-type-specific command scope from an older
+        setup.  Updating all three scopes makes the same truthful menu appear
+        when a member types ``/`` in their personal chat or the family group.
+        """
+        scopes: tuple[dict[str, str] | None, ...] = (
+            None,
+            {"type": "all_private_chats"},
+            {"type": "all_group_chats"},
+        )
+        for scope in scopes:
+            scoped_commands = [dict(command) for command in commands]
+            if scope == {"type": "all_group_chats"}:
+                # Family-group Seasonality is deliberately a private command:
+                # both the typed command and JOVADO's answer are visible only
+                # to the member who requested it. GCD retains its established
+                # public-command/private-result flow.
+                for command in scoped_commands:
+                    if command.get("command") == "seasonality":
+                        command["is_ephemeral"] = True
+            payload: dict[str, Any] = {"commands": scoped_commands}
+            if scope is not None:
+                payload["scope"] = scope
+            self._request("setMyCommands", payload)
 
     def send_message(self, chat_id: str, text: str, *, reply_markup: dict[str, Any] | None = None) -> str | None:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
@@ -96,3 +119,64 @@ class TelegramBotClient:
             payload["reply_markup"] = reply_markup
         result = self._request("sendMessage", payload)
         return str(result.get("message_id")) if isinstance(result, dict) and result.get("message_id") is not None else None
+
+    def send_ephemeral_message(
+        self,
+        chat_id: str,
+        receiver_user_id: str | int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+        callback_query_id: str | None = None,
+    ) -> int | None:
+        """Send a group response visible only to its requesting member."""
+        ephemeral_parameters: dict[str, Any] = {"receiver_user_id": int(receiver_user_id)}
+        if callback_query_id:
+            ephemeral_parameters["callback_query_id"] = callback_query_id
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": True,
+            "ephemeral_message_parameters": ephemeral_parameters,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        result = self._request("sendMessage", payload)
+        value = result.get("ephemeral_message_id") if isinstance(result, dict) else None
+        try:
+            return int(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def edit_message(self, chat_id: str, message_id: int, text: str, *, reply_markup: dict[str, Any] | None = None) -> None:
+        """Replace an inline filter view instead of filling Telegram with menus."""
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        self._request("editMessageText", payload)
+
+    def edit_ephemeral_message(
+        self,
+        chat_id: str,
+        receiver_user_id: str | int,
+        ephemeral_message_id: int,
+        text: str,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        """Edit a member-only message inside a group conversation."""
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "receiver_user_id": int(receiver_user_id),
+            "ephemeral_message_id": int(ephemeral_message_id),
+            "text": text,
+            "disable_web_page_preview": True,
+        }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        self._request("editEphemeralMessageText", payload)

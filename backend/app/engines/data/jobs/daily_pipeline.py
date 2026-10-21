@@ -73,6 +73,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.engines.data.jobs.compute_scan_hub_context import run_scan_hub_context_computation
 from app.engines.data.jobs.compute_gcd_cycle_radar import run_gcd_cycle_radar_computation
+from app.engines.data.jobs.track_gcd_cycle_outcomes import run_gcd_cycle_outcome_tracking
 from app.engines.data.jobs.refresh_monthly_returns import refresh_monthly_returns
 from app.engines.data.jobs.refresh_official_index_history import refresh_official_index_history
 from app.engines.data.jobs.refresh_nse_eod_prices import refresh_nse_eod_prices
@@ -105,7 +106,7 @@ from app.engines.research.vcp_daily import run_vcp_daily_scan
 from app.engines.research.vcp_weekly import run_vcp_weekly_scan
 from app.services.scanner_formula_runner import run_user_formula_scanners
 from app.services.market_reports import generate_market_report
-from app.services.telegram_alerts import dispatch_gcd_cycle_alerts
+from app.services.telegram_alerts import dispatch_gcd_cycle_alerts, dispatch_seasonality_monthly_plan
 from app.core.config import settings
 from app.services.market_data_freshness import latest_completed_market_date, market_source_freshness
 from app.db.base import SessionLocal
@@ -219,6 +220,34 @@ def run_daily_pipeline() -> dict:
                 "NSE" if nse_primary_ok else "unavailable", result.stdout, result.stderr,
             )
         source_freshness = _market_source_freshness()
+        # Do not spend many minutes recomputing scanners, GCD and alerts from
+        # yesterday's cash candle when NSE has not published today's official
+        # EOD file yet.  The after-market worker retries automatically, and
+        # the existing confirmed batch remains visible as historical data.
+        if not (sync_ok and source_freshness.get("fresh")):
+            stale_reason = source_freshness.get("reason") or "The verified daily cash source is not ready."
+            summary = {
+                "sync_ok": sync_ok,
+                "cash_data_source": "NSE official EOD" if nse_primary_ok else "Legacy dashboard fallback",
+                "nse_symbols": nse_symbols_summary,
+                "nse_eod": nse_eod_summary,
+                "legacy_sync_ok": legacy_sync_ok,
+                "source_freshness": source_freshness,
+                "sync_output": result.stdout.strip() if sync_ok else result.stderr.strip(),
+                "monthly_returns": {"status": "SKIPPED", "reason": stale_reason},
+                "official_index_history": {"status": "SKIPPED", "reason": stale_reason},
+                "index_participation": {"status": "SKIPPED", "reason": stale_reason},
+                "fno_candles": {"status": "SKIPPED", "reason": "Cash-data refresh is pending; the independent F&O schedule remains separate."},
+                "gcd_cycle_radar": {"status": "SKIPPED", "reason": stale_reason},
+                "gcd_outcome_tracking": {"status": "SKIPPED", "reason": stale_reason},
+                "gcd_telegram_alerts": {"status": "SKIPPED", "reason": stale_reason},
+                "seasonality_telegram_alerts": {"status": "SKIPPED", "reason": stale_reason},
+                "daily_market_report": {"status": "SKIPPED", "issue": stale_reason},
+                "user_formula_scanners": {"status": "SKIPPED", "reason": stale_reason},
+            }
+            _record_refresh_finish(run_id, status="COMPLETED_WITH_STALE_SOURCE", summary=summary)
+            logger.info("daily pipeline retained the last confirmed batch: %s", stale_reason)
+            return summary
         # Seasonality is historical evidence.  Only after a verified fresh
         # daily source do we write a newly completed calendar month; the
         # refresh job itself excludes the forming month by construction.
@@ -245,7 +274,9 @@ def run_daily_pipeline() -> dict:
         # same after-market batch.
         if sync_ok and source_freshness.get("fresh"):
             try:
-                official_index_history_summary = refresh_official_index_history()
+                official_index_history_summary = refresh_official_index_history(
+                    source_through=date.fromisoformat(latest_price_date) if latest_price_date else None
+                )
             except Exception as index_history_error:
                 logger.exception("daily pipeline: official index history refresh failed")
                 official_index_history_summary = {
@@ -321,6 +352,19 @@ def run_daily_pipeline() -> dict:
         except Exception as gcd_radar_error:
             logger.exception("daily pipeline: GCD Cycle Radar computation failed")
             gcd_cycle_radar_summary = {"status": "FAILED", "reason": f"{type(gcd_radar_error).__name__}: {gcd_radar_error}"}
+        if sync_ok and source_freshness["fresh"] and gcd_cycle_radar_summary.get("status") == "READY":
+            try:
+                gcd_outcome_tracking_summary = run_gcd_cycle_outcome_tracking(
+                    as_of=date.fromisoformat(gcd_cycle_radar_summary["as_of_date"])
+                )
+            except Exception as gcd_outcome_error:
+                logger.exception("daily pipeline: GCD outcome tracking failed")
+                gcd_outcome_tracking_summary = {"status": "FAILED", "reason": f"{type(gcd_outcome_error).__name__}: {gcd_outcome_error}"}
+        else:
+            gcd_outcome_tracking_summary = {
+                "status": "SKIPPED",
+                "reason": "Outcome tracking requires a fresh source and a completed GCD Radar batch.",
+            }
         formula_scanner_summary = run_user_formula_scanners()
         # GCD messages are evaluated only from the completed, persisted
         # after-market Radar batch.  A screen refresh or manual scanner click
@@ -332,13 +376,21 @@ def run_daily_pipeline() -> dict:
                     gcd_telegram_summary = dispatch_gcd_cycle_alerts(
                         db, token, date.fromisoformat(gcd_cycle_radar_summary["as_of_date"])
                     )
+                    seasonality_telegram_summary = dispatch_seasonality_monthly_plan(
+                        db, token, date.fromisoformat(gcd_cycle_radar_summary["as_of_date"])
+                    )
             except Exception as telegram_error:
-                logger.exception("daily pipeline: GCD Telegram dispatch failed")
+                logger.exception("daily pipeline: research Telegram dispatch failed")
                 gcd_telegram_summary = {"status": "FAILED", "reason": f"{type(telegram_error).__name__}: {telegram_error}"}
+                seasonality_telegram_summary = {"status": "FAILED", "reason": f"{type(telegram_error).__name__}: {telegram_error}"}
         else:
             gcd_telegram_summary = {
                 "status": "SKIPPED",
                 "reason": "GCD alerts require a fresh source and a completed GCD Radar batch.",
+            }
+            seasonality_telegram_summary = {
+                "status": "SKIPPED",
+                "reason": "Seasonality planner requires a fresh source and a completed after-market batch.",
             }
 
         summary = {
@@ -379,6 +431,8 @@ def run_daily_pipeline() -> dict:
             "sr_swave": sr_swave_summary,
             "scan_hub_context": scan_hub_context_summary,
             "gcd_cycle_radar": gcd_cycle_radar_summary,
+            "seasonality_telegram_alerts": seasonality_telegram_summary,
+            "gcd_outcome_tracking": gcd_outcome_tracking_summary,
             "gcd_telegram_alerts": gcd_telegram_summary,
             "user_formula_scanners": formula_scanner_summary,
         }

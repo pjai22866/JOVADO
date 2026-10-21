@@ -21,6 +21,10 @@ if ! "$python_bin" -c 'import psycopg; psycopg.connect("postgresql://jovado:jova
 fi
 
 cd /tmp
+# Register the truthful command list once per listener start. This keeps the
+# Telegram slash menu in sync after a JOVADO upgrade without sending command
+# configuration requests during every 25-second long poll.
+PYTHONPATH="$runtime_backend" "$python_bin" "$poll_script" --configure-menu >> "$poll_log" 2>&1 || true
 while true; do
   if ! "$python_bin" -c 'import psycopg; psycopg.connect("postgresql://jovado:jovado_dev@127.0.0.1:5440/jovado", connect_timeout=2).close()' >/dev/null 2>&1; then
     # If the local database was stopped outside JOVADO, stay quiet instead of

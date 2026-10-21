@@ -44,13 +44,17 @@ python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/pyt
 # It provides the index names and their constituent memberships; it is read
 # only when JOVADO's own index tables are empty.
 index_seed_source="/Users/jaimin/Downloads/JAIMIN PYTHON/scanner and delivery data"
-# A fresh isolated runtime avoids reusing an inaccessible/stale copied tree
-# from an older JOVADO launcher.
-runtime_root="/tmp/jovado-runtime-20260924"
+# A managed persistent runtime makes each running service identifiable across
+# restarts.  It avoids macOS clearing /tmp while JOVADO is open and lets the
+# launcher replace only the process that it started itself.
+runtime_root="${JOVADO_RUNTIME_ROOT:-/Users/jaimin/Library/Application Support/JOVADO/runtime}"
 runtime_backend="$runtime_root/backend"
 backend_source_stamp_file="$runtime_root/backend-source.sha256"
 frontend_source_stamp_file="$runtime_root/frontend-source.sha256"
 frontend_runtime_mode_file="$runtime_root/frontend-runtime-mode"
+backend_pid_file="$runtime_root/jovado-api.pid"
+upstox_callback_pid_file="$runtime_root/jovado-oauth.pid"
+frontend_pid_file="$runtime_root/jovado-web.pid"
 runtime_scripts="$runtime_root/scripts"
 market_refresh_runner="$runtime_scripts/run_daily_market_refresh.sh"
 market_refresh_check="$runtime_scripts/maybe_run_market_refresh.py"
@@ -168,35 +172,50 @@ prepare_port() {
   local health_url="$2"
   local name="$3"
   local restart_if_stale="${4:-0}"
+  local pid_file="${5:-}"
   local process_ids
   local attempt
 
   stop_port_processes() {
     local target_port="$1"
     local target_name="$2"
+    local target_pid_file="$3"
     local -a pids
+    local owned_pid
 
-    # zsh does not split a scalar on newlines for `kill $pids`.  `lsof`
-    # returns one PID per line, so keep them as an array; otherwise a restart
-    # receives an illegal PID such as "2542\n87071" and leaves the old API up.
-    pids=("${(@f)$(lsof -ti:"$target_port" 2>/dev/null || true)}")
-    (( ${#pids[@]} == 0 )) && return 0
+    if [[ ! -f "$target_pid_file" ]]; then
+      echo "$target_name is already using port $target_port, but it was not started by this launcher."
+      return 1
+    fi
+    owned_pid=$(tr -d '[:space:]' < "$target_pid_file")
+    if [[ ! "$owned_pid" == <-> ]] || ! kill -0 "$owned_pid" 2>/dev/null || ! lsof -a -p "$owned_pid" -iTCP:"$target_port" -sTCP:LISTEN >/dev/null 2>&1; then
+      echo "$target_name port record is no longer valid; it will not stop an unverified process automatically."
+      rm -f "$target_pid_file"
+      return 1
+    fi
 
-    # Only ever stop the exact local JOVADO process(es) holding this port.
-    # Waiting prevents a replacement server from losing a bind race with the
-    # old process, which previously left new API routes unavailable.
+    # Do not terminate an unrelated local service that happens to use a
+    # JOVADO port.  The PID file is written only after this launcher starts a
+    # service, so subsequent code updates can be replaced safely.
+    pids=("$owned_pid")
+
     kill "${pids[@]}" 2>/dev/null || true
     for attempt in {1..20}; do
       sleep 0.25
-      pids=("${(@f)$(lsof -ti:"$target_port" 2>/dev/null || true)}")
-      (( ${#pids[@]} == 0 )) && return 0
+      if ! kill -0 "$owned_pid" 2>/dev/null; then
+        rm -f "$target_pid_file"
+        return 0
+      fi
     done
 
     echo "Stopping unresponsive $target_name process on port $target_port..."
     kill -9 "${pids[@]}" 2>/dev/null || true
     sleep 0.25
-    pids=("${(@f)$(lsof -ti:"$target_port" 2>/dev/null || true)}")
-    (( ${#pids[@]} == 0 ))
+    if ! kill -0 "$owned_pid" 2>/dev/null; then
+      rm -f "$target_pid_file"
+      return 0
+    fi
+    return 1
   }
 
   process_ids=$(lsof -ti:"$port" 2>/dev/null || true)
@@ -204,14 +223,14 @@ prepare_port() {
   if curl -sf -o /dev/null --max-time 2 "$health_url"; then
     if [[ "$restart_if_stale" == "1" ]]; then
       echo "$name source changed; restarting port $port..."
-      stop_port_processes "$port" "$name"
+      stop_port_processes "$port" "$name" "$pid_file"
       return $?
     fi
     echo "$name already running and healthy on port $port."
     return 1
   fi
   echo "Clearing stale $name process on port $port..."
-  stop_port_processes "$port" "$name"
+  stop_port_processes "$port" "$name" "$pid_file"
   return $?
 }
 
@@ -282,7 +301,7 @@ echo "Preparing database migrations..."
 # source update replaces it once, only after the updated runtime and database
 # migrations are prepared above.
 start_api=0
-if prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" "$backend_source_changed"; then
+if prepare_port "$backend_port" "http://localhost:$backend_port/health" "JOVADO API" "$backend_source_changed" "$backend_pid_file"; then
   start_api=1
 elif (( backend_source_changed )); then
   # Do not mark a new source version as live when an older listener still
@@ -295,7 +314,7 @@ elif (( backend_source_changed )); then
 fi
 if (( start_api )); then
   echo "Starting JOVADO API..."
-  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 &)
+  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 & print -r -- "$!" > "$backend_pid_file")
 fi
 
 # Do not run app.main on 8020: it would start a second setup-monitor worker.
@@ -307,12 +326,12 @@ fi
 if curl -sf -o /dev/null --max-time 2 "http://localhost:$upstox_callback_port/health"; then
   echo "JOVADO Upstox callback already running and healthy on port $upstox_callback_port."
 else
-  if ! prepare_port "$upstox_callback_port" "http://localhost:$upstox_callback_port/health" "JOVADO Upstox callback" 0; then
+  if ! prepare_port "$upstox_callback_port" "http://localhost:$upstox_callback_port/health" "JOVADO Upstox callback" 0 "$upstox_callback_pid_file"; then
     echo "JOVADO could not start the Upstox callback listener on port $upstox_callback_port."
     exit 1
   fi
   echo "Starting JOVADO Upstox callback listener..."
-  (cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.upstox_callback_server:app --host 127.0.0.1 --port "$upstox_callback_port" > "$upstox_callback_log" 2>&1 &)
+  (cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.upstox_callback_server:app --host 127.0.0.1 --port "$upstox_callback_port" > "$upstox_callback_log" 2>&1 & print -r -- "$!" > "$upstox_callback_pid_file")
 fi
 
 echo -n "Waiting for API"
@@ -402,6 +421,11 @@ install_market_refresh_schedule() {
     <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
     <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
     <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>19</integer><key>Minute</key><integer>15</integer></dict>
   </array>
   <key>StandardOutPath</key><string>/tmp/jovado-market-refresh-launchd.log</string>
   <key>StandardErrorPath</key><string>/tmp/jovado-market-refresh-launchd.log</string>
@@ -522,7 +546,7 @@ fi
 # launch after a web-source change replaces it once, builds the production
 # bundle, then starts `next start` without development file watchers/HMR.
 start_web=0
-if prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" "$frontend_source_changed"; then
+if prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" "$frontend_source_changed" "$frontend_pid_file"; then
   start_web=1
 elif (( frontend_source_changed )); then
   # Same guard as the API: never advance the frontend source stamp while a
@@ -542,7 +566,7 @@ if (( start_web )); then
     NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
     API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
     JOVADO_FRONTEND_STAMP="$frontend_source_stamp" \
-    nohup npm run start -- --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 &)
+    nohup npm run start -- --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 & print -r -- "$!" > "$frontend_pid_file")
 fi
 
 echo -n "Waiting for web"

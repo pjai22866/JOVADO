@@ -102,6 +102,25 @@ def test_daily_pipeline_marks_stale_source_without_discarding_existing_data(monk
     assert finished.call_args.kwargs["status"] == "COMPLETED_WITH_STALE_SOURCE"
 
 
+def test_daily_pipeline_skips_expensive_scans_when_cash_source_is_not_fresh(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    monkeypatch.setattr(
+        daily_pipeline,
+        "_market_source_freshness",
+        lambda: {"fresh": False, "reason": "Official EOD file is pending.", "latest_price_date": "2026-10-16"},
+    )
+    monkeypatch.setattr(daily_pipeline, "run_gcd_cycle_radar_computation", lambda: (_ for _ in ()).throw(AssertionError("GCD must not run on stale cash data")))
+    finished = Mock()
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-stale")
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", finished)
+
+    summary = daily_pipeline.run_daily_pipeline()
+
+    assert summary["gcd_cycle_radar"]["status"] == "SKIPPED"
+    assert summary["gcd_telegram_alerts"]["status"] == "SKIPPED"
+    assert finished.call_args.kwargs["status"] == "COMPLETED_WITH_STALE_SOURCE"
+
+
 def test_daily_pipeline_keeps_legacy_prices_out_after_validated_nse_batch(monkeypatch: pytest.MonkeyPatch):
     _make_pipeline_fast(monkeypatch)
     command = Mock(return_value=SimpleNamespace(returncode=0, stdout="legacy supplemental synced", stderr=""))

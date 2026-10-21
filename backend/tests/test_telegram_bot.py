@@ -77,15 +77,44 @@ def test_command_updates_and_inline_choices_use_the_expected_payload(monkeypatch
 
 def test_telegram_client_can_register_the_truthful_slash_command_menu(monkeypatch):
     calls = []
-    response = httpx.Response(200, json={"ok": True, "result": True})
-    monkeypatch.setattr(telegram_bot.httpx, "Client", lambda **_kwargs: FakeClient([response], calls))
+    responses = [httpx.Response(200, json={"ok": True, "result": True}) for _ in range(3)]
+    monkeypatch.setattr(telegram_bot.httpx, "Client", lambda **_kwargs: FakeClient(responses, calls))
 
     TelegramBotClient("123456:fixture-token-not-real").set_commands([
         {"command": "gcd", "description": "Check a stock's GCD cycle"},
+        {"command": "seasonality", "description": "Check a stock's monthly history"},
+        {"command": "menu", "description": "Show available research modes"},
         {"command": "help", "description": "Show available commands"},
     ])
-    assert calls[0][0].endswith("/setMyCommands")
-    assert [item["command"] for item in calls[0][1]["commands"]] == ["gcd", "help"]
+    assert all(url.endswith("/setMyCommands") for url, _payload in calls)
+    assert [item["command"] for item in calls[0][1]["commands"]] == ["gcd", "seasonality", "menu", "help"]
+    assert [payload.get("scope") for _url, payload in calls] == [
+        None,
+        {"type": "all_private_chats"},
+        {"type": "all_group_chats"},
+    ]
+    group_commands = calls[-1][1]["commands"]
+    assert next(command for command in group_commands if command["command"] == "gcd").get("is_ephemeral") is None
+    assert next(command for command in group_commands if command["command"] == "seasonality").get("is_ephemeral") is True
+    assert next(command for command in group_commands if command["command"] == "menu").get("is_ephemeral") is None
+
+
+def test_telegram_client_sends_and_edits_a_member_only_group_message(monkeypatch):
+    calls = []
+    responses = iter([
+        httpx.Response(200, json={"ok": True, "result": {"ephemeral_message_id": 73}}),
+        httpx.Response(200, json={"ok": True, "result": True}),
+    ])
+    monkeypatch.setattr(telegram_bot.httpx, "Client", lambda **_kwargs: FakeClient(responses, calls))
+
+    client = TelegramBotClient("123456:fixture-token-not-real")
+    assert client.send_ephemeral_message("-1001", 55, "Private seasonal research") == 73
+    client.edit_ephemeral_message("-1001", 55, 73, "Updated private research")
+
+    assert calls[0][0].endswith("/sendMessage")
+    assert calls[0][1]["ephemeral_message_parameters"] == {"receiver_user_id": 55}
+    assert calls[1][0].endswith("/editEphemeralMessageText")
+    assert calls[1][1]["ephemeral_message_id"] == 73
 
 
 def test_telegram_client_uses_provider_error_without_exposing_token(monkeypatch):

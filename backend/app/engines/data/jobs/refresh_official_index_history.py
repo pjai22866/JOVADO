@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date
 
 from sqlalchemy import text
 
@@ -19,11 +20,12 @@ from app.engines.research.nifty_official_history import _OFFICIAL_NAME, get_offi
 
 logger = logging.getLogger(__name__)
 
-# 50 closes are required by GCD's MA50 regime. Requesting 60 gives the
-# downloader a small completed-session buffer while it stores the full
-# official report (up to the preceding 360 calendar days) locally.
+# 50 closes are required by GCD's MA50 regime.  Keep one verified market year
+# locally as well: it makes the current benchmark read auditable and lets the
+# official source backfill an initially shallow index history in bounded
+# report windows.
 REGIME_HISTORY_SESSIONS = 50
-REFRESH_REQUIRED_SESSIONS = 60
+REFRESH_REQUIRED_SESSIONS = 240
 MAX_REFRESH_WORKERS = 4
 
 
@@ -46,21 +48,39 @@ def _eligible_index_names() -> list[str]:
     ]
 
 
-def _refresh_one(index_name: str, required_sessions: int) -> dict:
-    series = get_official_close_history(index_name, required_sessions)
+def _refresh_one(index_name: str, required_sessions: int, source_through: date | None = None) -> dict:
+    """Refresh one index and only call it current when dates reconcile.
+
+    A long local history is still kept if the official site is delayed, but a
+    GCD market/sector read must not be marked current when it ends before the
+    already verified cash-market session.
+    """
+    series = get_official_close_history(index_name, required_sessions, force_refresh=True)
     closes = int(len(series))
+    data_as_of = series.index[-1].date() if closes else None
+    if closes >= REGIME_HISTORY_SESSIONS and source_through and data_as_of != source_through:
+        return {
+            "index_name": index_name,
+            "status": "STALE",
+            "completed_closes": closes,
+            "data_as_of": data_as_of.isoformat() if data_as_of else None,
+            "reason": (
+                f"Official index history ends {data_as_of.isoformat() if data_as_of else 'unavailable'}, "
+                f"but the verified cash session is {source_through.isoformat()}."
+            ),
+        }
     if closes >= REGIME_HISTORY_SESSIONS:
         return {
             "index_name": index_name,
             "status": "READY",
             "completed_closes": closes,
-            "data_as_of": series.index[-1].date().isoformat(),
+            "data_as_of": data_as_of.isoformat(),
         }
     return {
         "index_name": index_name,
         "status": "INCOMPLETE",
         "completed_closes": closes,
-        "data_as_of": series.index[-1].date().isoformat() if closes else None,
+        "data_as_of": data_as_of.isoformat() if data_as_of else None,
     }
 
 
@@ -69,6 +89,7 @@ def refresh_official_index_history(
     *,
     required_sessions: int = REFRESH_REQUIRED_SESSIONS,
     max_workers: int = MAX_REFRESH_WORKERS,
+    source_through: date | None = None,
 ) -> dict:
     """Refresh all supported official Nifty index histories and summarize it.
 
@@ -103,7 +124,10 @@ def refresh_official_index_history(
     workers = max(1, min(max_workers, len(names)))
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="nifty-history") as pool:
-        futures = {pool.submit(_refresh_one, name, required_sessions): name for name in names}
+        futures = {
+            pool.submit(_refresh_one, name, required_sessions, source_through): name
+            for name in names
+        }
         for future in as_completed(futures):
             name = futures[future]
             try:
@@ -115,13 +139,19 @@ def refresh_official_index_history(
     results.sort(key=lambda row: row["index_name"])
     ready = sum(row["status"] == "READY" for row in results)
     incomplete = sum(row["status"] == "INCOMPLETE" for row in results)
+    stale = sum(row["status"] == "STALE" for row in results)
     failed = sum(row["status"] == "FAILED" for row in results)
     return {
+        # At least one current official benchmark is useful for the portions
+        # of the universe it covers; per-index status carries the stricter
+        # freshness verdict for every individual sector.
         "status": "READY" if ready else "PARTIAL",
         "requested": len(names),
         "ready": ready,
         "incomplete": incomplete,
+        "stale": stale,
         "failed": failed,
         "required_completed_closes": REGIME_HISTORY_SESSIONS,
+        "expected_data_as_of": source_through.isoformat() if source_through else None,
         "indices": results,
     }

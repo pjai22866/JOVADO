@@ -1,8 +1,8 @@
 """Safe, local Telegram replies for on-demand GCD research.
 
-The worker only reads commands from enabled JOVADO recipients.  Family-group
+The worker only reads commands from enabled JOVADO recipients. Family-group
 research uses Telegram callback alerts: the group sees no research details and
-only the member who made the request can open their result.  All replies use
+only the member who made the request can open their result. All replies use
 the already-completed GCD Radar batch, so a Telegram message can never trigger
 a market download, a live calculation, an order, or a portfolio disclosure.
 """
@@ -13,6 +13,7 @@ import logging
 import re
 from uuid import uuid4
 
+import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -26,12 +27,19 @@ from app.db.models.telegram import (
     TelegramPrivateResearchQuery,
     TelegramRecipient,
 )
+from app.engines.research.delivery_snapshot import build_delivery_snapshot
+from app.engines.research.seasonality import (
+    MONTH_NAMES,
+    get_monthly_seasonality_universe,
+    get_stock_seasonality,
+)
 from app.services.market_data_freshness import market_source_freshness
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
 
 
 CURSOR_KEY = "GCD_COMMANDS"
 _COMMAND = re.compile(r"^/?gcd(?:@\w+)?(?:\s+([A-Za-z0-9&._-]+))?(?:\s+(full))?\s*$", re.IGNORECASE)
+_SEASONALITY_COMMAND = re.compile(r"^/?seasonality(?:@\w+)?(?:\s+(.*?))?\s*$", re.IGNORECASE)
 _HELP_COMMAND = re.compile(r"^/?(?:help|start|menu)(?:@\w+)?\s*$", re.IGNORECASE)
 _EXIT_COMMAND = re.compile(r"^/?exit(?:@\w+)?\s*$", re.IGNORECASE)
 _SYMBOL = re.compile(r"^[A-Za-z0-9&._-]{1,32}$")
@@ -41,11 +49,11 @@ logger = logging.getLogger(__name__)
 # commands join only once their backend logic and privacy rules exist.
 TELEGRAM_COMMANDS = [
     {"command": "gcd", "description": "Start GCD mode or check a symbol"},
+    {"command": "seasonality", "description": "Check monthly history for a stock"},
     {"command": "menu", "description": "Show available JOVADO research modes"},
     {"command": "exit", "description": "Exit the active research mode"},
     {"command": "help", "description": "Show GCD command help"},
 ]
-
 
 def _readable(value: object | None) -> str:
     return str(value or "Unavailable").replace("_", " ").title()
@@ -76,6 +84,18 @@ def _date(value: object | None) -> str:
             return raw
 
 
+def _signal_icon(value: object | None) -> str:
+    """Use clear status markers because Telegram text has no colour API."""
+    normalized = str(value or "").strip().upper().replace(" ", "_")
+    if normalized in {"ALIGNED", "VALIDATED", "SUPPORTIVE", "RISING", "ACCUMULATION", "READY", "READY_FOR_REVIEW", "ACTIVE", "BUILDING", "CONFIRMED", "CLEAN"}:
+        return "🟢"
+    if normalized in {"PARTIAL", "MIXED", "NEUTRAL", "WATCH_CLOSELY", "WATCHING", "WAIT", "UPCOMING", "STABLE", "CAUTION", "RECOVERED", "CYCLE_ONLY"}:
+        return "🟡"
+    if normalized in {"CONFLICTING", "AGAINST", "FALLING", "BEARISH", "DISTRIBUTION", "FAILED", "DOWN", "NOT_ALIGNED"}:
+        return "🔴"
+    return "⚪"
+
+
 def _pre_cycle_delivery_text(pre_cycle: dict) -> str:
     """Give a useful reason instead of a bare, misleading 'Unavailable'."""
     if not pre_cycle:
@@ -90,6 +110,43 @@ def _current_delivery_text(delivery: dict) -> str:
     if delivery.get("avg_5d_pct") is None and delivery.get("avg_20d_pct") is None:
         return f"{trend} — {delivery.get('reason') or 'No delivery percentage is stored.'}"
     return f"{trend} · 5D {delivery.get('avg_5d_pct') if delivery.get('avg_5d_pct') is not None else '—'}% / 20D {delivery.get('avg_20d_pct') if delivery.get('avg_20d_pct') is not None else '—'}%"
+
+
+def _research_verdict(candidate: dict) -> str:
+    """Give one factual, non-trading conclusion for the full GCD reply.
+
+    The verdict deliberately summarizes only the saved research status.  It
+    never turns the GCD result into a buy/sell instruction, price level or
+    portfolio action; the detailed evidence immediately below remains the
+    source of truth for review.
+    """
+    stage = str(candidate.get("stage") or "").strip().upper()
+    validation = candidate.get("validation") or (candidate.get("cycle") or {}).get("validation") or {}
+    technical = candidate.get("technical") or {}
+    daily = technical.get("daily") or {}
+    weekly = technical.get("weekly") or {}
+    seasonality = candidate.get("seasonality") or {}
+    participation = candidate.get("participation") or {}
+    delivery = participation.get("delivery") or {}
+    obv = participation.get("obv") or {}
+
+    if stage == "READY_FOR_REVIEW":
+        fully_confirmed = (
+            str(validation.get("status") or "").upper() == "VALIDATED"
+            and str(seasonality.get("status") or "").upper() == "ALIGNED"
+            and str(daily.get("cycle_alignment") or "").upper() == "ALIGNED"
+            and str(weekly.get("cycle_alignment") or "").upper() == "ALIGNED"
+            and str(delivery.get("trend") or "").upper() in {"RISING", "BUILDING", "ACCUMULATION"}
+            and str(obv.get("trend") or "").upper() in {"RISING", "ACCUMULATION"}
+        )
+        if fully_confirmed:
+            return "🟢 REVIEW READY — validated cycle; Seasonality, Daily/Weekly and participation support it."
+        return "🟢 REVIEW READY — saved cycle evidence and current confirmation support further chart review."
+    if stage in {"WATCH_CLOSELY", "WATCHING"}:
+        return "🟡 WATCH CLOSELY — historical cycle exists, but current confirmation is mixed."
+    if stage == "CYCLE_ONLY":
+        return "🔴 CYCLE ONLY — historical cycle exists, but current confirmation is insufficient."
+    return "⚪ DATA WAITING — verdict will be available after the next fresh GCD Radar record."
 
 
 def _normalise_symbol(value: str) -> str:
@@ -115,15 +172,21 @@ def _help_message() -> str:
     return "\n".join([
         "JOVADO • Research menu",
         "",
-        "1. Type /gcd to start GCD mode.",
-        "2. Send a stock symbol, for example RELIANCE.",
-        "3. Keep sending symbols until /exit.",
+        "GCD",
+        "• /gcd — then send symbols until /exit.",
+        "• Direct: /gcd RELIANCE · detailed: /gcd RELIANCE full",
         "",
-        "Direct: /gcd RELIANCE",
-        "Detailed: /gcd RELIANCE full",
-        "Use /menu any time to see the active options.",
+        "Seasonality",
+        "• /seasonality — then send symbols until /exit.",
+        "• Direct: /seasonality RELIANCE",
+        "• Liquid planner: /seasonality plan",
+        "• Final shortlist: /seasonality plan focus",
+        "• Other planner views: /seasonality plan all · /seasonality plan bearish",
         "",
-        "GCD replies use the last completed local Radar batch. If market data is not fresh, JOVADO says so instead of showing an old confirmation.",
+        "Personal chat: after selecting a mode, type only a stock symbol.",
+        "Family group: use the direct command, for example /seasonality RELIANCE, so the result stays visible only to you.",
+        "",
+        "All replies use completed local history only. Research context — never an automatic trade call.",
     ])
 
 
@@ -178,8 +241,21 @@ def _returns_summary(cycle: dict) -> str:
 
 
 def _seasonality_summary(candidate: dict) -> str:
+    """Build the approved TAOS-style Seasonality mini card.
+
+    This is intentionally much shorter than the historical month-by-month
+    table.  It keeps the actual seasonal edge, evidence size and current
+    supporting context visible, while the complete history remains in the
+    web workspace rather than being hidden or discarded.
+    """
     cycle = candidate.get("cycle") or {}
     seasonality = candidate.get("seasonality") or {}
+    technical = candidate.get("technical") or {}
+    daily = technical.get("daily") or {}
+    weekly = technical.get("weekly") or {}
+    participation = candidate.get("participation") or {}
+    delivery = participation.get("delivery") or {}
+    obv = participation.get("obv") or {}
     direction = str(cycle.get("direction") or "bullish").lower()
     rows = [item for item in (seasonality.get("all_months") or []) if isinstance(item, dict)]
     if not rows:
@@ -191,28 +267,283 @@ def _seasonality_summary(candidate: dict) -> str:
         return (directional, float(row.get("win_rate_pct") or 0), float(row.get("median_return_pct") or 0))
 
     favorable = [row for row in rows if score(row)[0] > 0]
-    top = sorted(favorable or rows, key=score, reverse=True)[:3]
+    top = sorted(favorable or rows, key=score, reverse=True)[0]
+    weak = sorted(rows, key=score)[0]
     window_rows = [item for item in (seasonality.get("months") or []) if isinstance(item, dict)]
-    window = " · ".join(str(item.get("month_name")) for item in window_rows if item.get("month_name")) or "—"
+    window = " / ".join(str(item.get("month_name")) for item in window_rows if item.get("month_name")) or str(top.get("month_name") or "—")
+    cycle_state = "Active now" if cycle.get("state") == "ACTIVE" else "Upcoming"
+    status = seasonality.get("status")
     lines = [
-        f"Current cycle seasonal read: {_readable(seasonality.get('status'))}",
-        f"Cycle-window months: {window}",
+        "▸ SEASONAL EDGE",
+        f"Historical result: {_signal_icon(status)} {float(top.get('average_return_pct') or 0):+.2f}% avg · {float(top.get('win_rate_pct') or 0):.0f}% win",
+        f"Evidence: {top.get('years') or 0} completed years · Cycle months: {window}",
+        f"Best / weak month: {top.get('month_name') or '—'} {float(top.get('average_return_pct') or 0):+.2f}% / {weak.get('month_name') or '—'} {float(weak.get('average_return_pct') or 0):+.2f}%",
         "",
-        "Historically favourable months",
+        "▸ CURRENT CONFIRMATION",
+        f"Delivery & OBV: {_signal_icon(delivery.get('trend'))} {_readable(delivery.get('trend'))} / {_signal_icon(obv.get('trend'))} {_readable(obv.get('trend'))}",
+        f"Daily / Weekly: {_signal_icon(daily.get('cycle_alignment'))} {_readable(daily.get('cycle_alignment'))} / {_signal_icon(weekly.get('cycle_alignment'))} {_readable(weekly.get('cycle_alignment'))}",
+        f"GCD timing: {_signal_icon(cycle.get('state'))} {cycle_state} · {_date(cycle.get('anchor_date'))}",
+        "",
     ]
-    for row in top:
-        positive = row.get("positive_years")
-        negative = row.get("negative_years")
-        if positive is None or negative is None:
-            positive = f"{round(float(row.get('win_rate_pct') or 0) / 100 * int(row.get('years') or 0))}"
-            negative = "—"
-        lines.extend([
-            f"• {row.get('month_name')}: {float(row.get('win_rate_pct') or 0):.0f}% win · {float(row.get('average_return_pct') or 0):+.2f}% avg",
-            f"  Positive / Negative: {positive} / {negative} · Median {float(row.get('median_return_pct') or 0):+.2f}%",
-            f"  Best / Worst: {float(row.get('best_return_pct') or 0):+.2f}% / {float(row.get('worst_return_pct') or 0):+.2f}%",
-        ])
-    lines.extend(["", "Historical context only — it is not a trade recommendation."])
+    if status == "ALIGNED":
+        lines.append("💡 Seasonal history supports this cycle. Confirm the live chart before any decision.")
+    elif status == "PARTIAL":
+        lines.append("💡 Some seasonal months support this cycle; review the live chart carefully.")
+    else:
+        lines.append("💡 Seasonal history does not support this cycle strongly; keep it on watch only.")
     return "\n".join(lines)
+
+
+def _seasonality_tradable(candidate: dict) -> bool:
+    price = candidate.get("price") or {}
+    liquidity = ((candidate.get("delivery") or {}).get("liquidity") or {})
+    try:
+        return float(price.get("close") or 0) >= 20 and float(liquidity.get("avg_turnover_20d") or 0) >= 5_000_000
+    except (TypeError, ValueError):
+        return False
+
+
+def _seasonality_matches(filters: dict) -> tuple[list[dict], dict]:
+    """Apply the Telegram controls to the same shared Seasonality engine.
+
+    No Telegram-specific history is created here.  The exact completed
+    monthly-return master used by the Seasonality workspace remains the one
+    source of truth; only the presentation filters live per Telegram member.
+    """
+    workspace = get_seasonality_workspace(
+        month=int(filters["month"]),
+        direction=str(filters["direction"]),
+        min_years=int(filters["min_years"]),
+        min_win_rate=float(filters["min_win_rate"]),
+        min_average_return=float(filters["min_average_return"]),
+        limit=250,
+    )
+    matches = list(workspace.get("matches") or [])
+    filtered: list[dict] = []
+    for candidate in matches:
+        delivery = candidate.get("delivery") or {}
+        obv = delivery.get("obv") or {}
+        gcd = candidate.get("gcd") or {}
+        fno = candidate.get("fno") or {}
+        if filters["liquidity"] == "TRADEABLE" and not _seasonality_tradable(candidate):
+            continue
+        if filters["fno"] == "ONLY" and not bool(fno.get("eligible")):
+            continue
+        if filters["delivery"] != "ALL" and str(delivery.get("baseline_trend") or "").upper() != filters["delivery"]:
+            continue
+        if filters["obv"] != "ALL" and str(obv.get("trend") or "").upper() != filters["obv"]:
+            continue
+        if filters["gcd"] != "ALL" and str(gcd.get("state") or "").upper() != filters["gcd"]:
+            continue
+        filtered.append(candidate)
+    return filtered, workspace
+
+
+def _seasonality_filter_label(filters: dict) -> str:
+    direction = "Bullish" if filters["direction"] == "positive" else "Bearish"
+    edge = f"≥{filters['min_average_return']}%" if filters["direction"] == "positive" else f"≤−{filters['min_average_return']}%"
+    rate = f"Win {filters['min_win_rate']}%+" if filters["direction"] == "positive" else f"Loss {filters['min_win_rate']}%+"
+    return " · ".join([
+        direction,
+        f"{filters['min_years']}Y+",
+        rate,
+        f"Edge {edge}",
+        "Tradeable" if filters["liquidity"] == "TRADEABLE" else "All liquidity",
+        "F&O only" if filters["fno"] == "ONLY" else "Cash + F&O",
+    ])
+
+
+def _seasonality_current_check(candidate: dict) -> str:
+    delivery = candidate.get("delivery") or {}
+    obv = delivery.get("obv") or {}
+    delivery_trend = str(delivery.get("baseline_trend") or "").upper()
+    obv_trend = str(obv.get("trend") or "").upper()
+    if delivery_trend == "RISING" and obv_trend == "RISING":
+        return "🟢 Supporting"
+    if delivery_trend == "FALLING" and obv_trend == "FALLING":
+        return "🔴 Weak flow — history only"
+    return "🟡 Mixed — watch closely"
+
+
+def _seasonality_result_line(candidate: dict, direction: str) -> str:
+    delivery = candidate.get("delivery") or {}
+    obv = delivery.get("obv") or {}
+    gcd = candidate.get("gcd") or {}
+    price = candidate.get("price") or {}
+    average = float(candidate.get("avg_return") or 0)
+    directed = average if direction == "positive" else -average
+    edge_icon = "🟢" if directed >= 0 else "🔴"
+    frequency = float(candidate.get("win_rate") or 0)
+    seasonal_metric = f"{frequency:.0f}% win" if direction == "positive" else f"{100 - frequency:.0f}% loss"
+    if gcd.get("status") == "READY":
+        state = str(gcd.get("state") or "").replace("_", " ").title() or "Cycle"
+        days = gcd.get("days_to_window")
+        gcd_label = f"GCD: {state}" + (" now" if state == "Active" and days in {0, None} else f" · {days}D away" if days is not None else "")
+    else:
+        gcd_label = "GCD: No current window"
+    return "\n".join([
+        f"• {candidate.get('symbol') or 'SYMBOL'} · {_price(price.get('close'))}",
+        f"  {edge_icon} {average:+.2f}% avg · {seasonal_metric} · {candidate.get('years') or 0}Y",
+        f"  Flow: {_signal_icon(delivery.get('baseline_trend'))} Delivery / {_signal_icon(obv.get('trend'))} OBV · {gcd_label}",
+        f"  Current check: {_seasonality_current_check(candidate)}",
+    ])
+
+
+def _seasonality_result_lines(candidates: list[dict], direction: str) -> list[str]:
+    """Keep themes visible without making a filtered Telegram result dense."""
+    grouped: dict[str, list[dict]] = {}
+    for candidate in candidates:
+        grouped.setdefault(str(candidate.get("sector") or "Other"), []).append(candidate)
+    lines: list[str] = []
+    for sector, sector_candidates in grouped.items():
+        if len(sector_candidates) > 1 and sector != "Other":
+            lines.extend([f"📌 {sector} · {len(sector_candidates)} stocks", ""])
+        lines.extend(_seasonality_result_line(candidate, direction) for candidate in sector_candidates)
+        lines.append("")
+    return lines[:-1] if lines and not lines[-1] else lines
+
+
+def _seasonality_home_markup() -> dict:
+    return {
+        "inline_keyboard": [
+            [{"text": "🔎 Check one stock", "callback_data": "sea:quick"}],
+            [{"text": "📅 Monthly shortlist", "callback_data": "sea:planner"}],
+        ]
+    }
+
+
+def _seasonality_home_message() -> str:
+    return "\n".join([
+        "📈 JOVADO • Seasonality",
+        "",
+        "Choose what you want to review:",
+        "",
+        "🔎 One stock — type a symbol directly, for example RELIANCE.",
+        "📅 Monthly shortlist — a simple next-month Bullish or Bearish F&O review list.",
+        "Keep sending stock symbols until /exit.",
+        "",
+        "All results use completed local history only.",
+    ])
+
+
+def _seasonality_planner_markup(filters: dict) -> dict:
+    bullish = "✓ 📈 Bullish shortlist" if filters["direction"] == "positive" else "📈 Bullish shortlist"
+    bearish = "✓ 📉 Bearish F&O" if filters["direction"] == "negative" else "📉 Bearish F&O"
+    return {
+        "inline_keyboard": [
+            [{"text": bullish, "callback_data": "sea:bull"}, {"text": bearish, "callback_data": "sea:bearfno"}],
+            [{"text": "Show shortlist", "callback_data": "sea:show"}],
+            [{"text": "‹ Home", "callback_data": "sea:home"}],
+        ]
+    }
+
+
+def _seasonality_planner_message(filters: dict) -> str:
+    direction = "Bullish shortlist" if filters["direction"] == "positive" else "Bearish F&O shortlist"
+    return "\n".join([
+        "📅 JOVADO • Monthly Seasonality Planner",
+        "",
+        f"Month: {MONTH_NAMES[int(filters['month']) - 1]}",
+        f"View: {direction}",
+        "",
+        "The plan is ready for the next calendar month. Choose a view, then tap Show shortlist.",
+        "The shortlist is research only — review the live chart before any decision.",
+    ])
+
+
+def _seasonality_advanced_markup(filters: dict) -> dict:
+    month = MONTH_NAMES[int(filters["month"]) - 1]
+    direction = "📈 Bullish" if filters["direction"] == "positive" else "📉 Bearish"
+    rate = f"Win {filters['min_win_rate']}%+" if filters["direction"] == "positive" else f"Loss {filters['min_win_rate']}%+"
+    edge = f"≥{filters['min_average_return']}%" if filters["direction"] == "positive" else f"≤−{filters['min_average_return']}%"
+    return {
+        "inline_keyboard": [
+            [{"text": "‹ Month", "callback_data": "sea:m-"}, {"text": month, "callback_data": "sea:noop"}, {"text": "Month ›", "callback_data": "sea:m+"}],
+            [{"text": f"✓ {direction}" if filters["direction"] == "positive" else direction, "callback_data": "sea:bull"}, {"text": "✓ 📉 Bearish F&O" if filters["direction"] == "negative" and filters["fno"] == "ONLY" else "📉 Bearish F&O", "callback_data": "sea:bearfno"}],
+            [{"text": f"History {filters['min_years']}Y+", "callback_data": "sea:yr"}, {"text": rate, "callback_data": "sea:win"}, {"text": f"Edge {edge}", "callback_data": "sea:ret"}],
+            [{"text": f"Liquidity: {'Tradeable' if filters['liquidity'] == 'TRADEABLE' else 'All'}", "callback_data": "sea:liq"}, {"text": f"F&O: {'Only' if filters['fno'] == 'ONLY' else 'All'}", "callback_data": "sea:fno"}],
+            [{"text": f"Delivery: {filters['delivery'].title()}", "callback_data": "sea:del"}, {"text": f"OBV: {filters['obv'].title()}", "callback_data": "sea:obv"}, {"text": f"GCD: {filters['gcd'].title()}", "callback_data": "sea:gcd"}],
+            [{"text": "Show results", "callback_data": "sea:show"}, {"text": "Reset", "callback_data": "sea:reset"}],
+            [{"text": "‹ Simple planner", "callback_data": "sea:planner"}, {"text": "Home", "callback_data": "sea:home"}],
+        ]
+    }
+
+
+def _seasonality_advanced_message(filters: dict, *, notice: str | None = None) -> str:
+    direction_note = "Bearish uses only F&O by default." if filters["direction"] == "negative" else "Bullish includes cash and F&O unless you narrow it."
+    lines = [
+        "⚙️ JOVADO • Advanced Seasonality Filters",
+        "",
+        f"Month: {MONTH_NAMES[int(filters['month']) - 1]}",
+        _seasonality_filter_label(filters),
+        "",
+        direction_note,
+        "Tap filters, then choose Show results. Results stay in Telegram and use completed local history only.",
+    ]
+    if notice:
+        lines.extend(["", notice])
+    return "\n".join(lines)
+
+
+def _seasonality_menu_markup(filters: dict) -> dict:
+    view = str(filters.get("view") or "HOME").upper()
+    if view == "PLANNER":
+        return _seasonality_planner_markup(filters)
+    return _seasonality_home_markup()
+
+
+def _seasonality_menu_message(filters: dict, *, notice: str | None = None) -> str:
+    view = str(filters.get("view") or "HOME").upper()
+    if view == "PLANNER":
+        return _seasonality_planner_message(filters)
+    if notice:
+        return f"{_seasonality_home_message()}\n\n{notice}"
+    return _seasonality_home_message()
+
+
+def _seasonality_results_markup(filters: dict, total: int) -> dict:
+    page = int(filters.get("page") or 0)
+    buttons: list[list[dict]] = []
+    navigation: list[dict] = []
+    if page > 0:
+        navigation.append({"text": "‹ Previous", "callback_data": "sea:prev"})
+    if (page + 1) * _SEASONALITY_PAGE_SIZE < total:
+        navigation.append({"text": "Next ›", "callback_data": "sea:next"})
+    if navigation:
+        buttons.append(navigation)
+    buttons.append([{"text": "Change shortlist", "callback_data": "sea:planner"}])
+    buttons.append([{"text": "Home", "callback_data": "sea:home"}])
+    return {"inline_keyboard": buttons}
+
+
+def _seasonality_results_message(filters: dict) -> tuple[str, dict]:
+    matches, workspace = _seasonality_matches(filters)
+    total = len(matches)
+    page = int(filters.get("page") or 0)
+    max_page = max(0, (total - 1) // _SEASONALITY_PAGE_SIZE)
+    if page > max_page:
+        filters["page"] = max_page
+        page = max_page
+    start = page * _SEASONALITY_PAGE_SIZE
+    selected = matches[start:start + _SEASONALITY_PAGE_SIZE]
+    lines = [
+        f"{'📈' if filters['direction'] == 'positive' else '📉'} JOVADO • {MONTH_NAMES[int(filters['month']) - 1]} Seasonality Results",
+        "",
+        _seasonality_filter_label(filters),
+        f"Showing {start + 1 if total else 0}–{min(start + _SEASONALITY_PAGE_SIZE, total)} of {total} matches",
+        "",
+    ]
+    if selected:
+        lines.extend(_seasonality_result_lines(selected, str(filters["direction"])))
+    else:
+        lines.append("No stored seasonal match passes this filter combination. Adjust filters to broaden the review list.")
+    history = (workspace.get("coverage") or {}).get("history_through")
+    lines.extend([
+        "",
+        f"Data through: {_date(history)}",
+        "Research only — Seasonality is historical context, not an automatic trade call.",
+    ])
+    return "\n".join(lines), _seasonality_results_markup(filters, total)
 
 
 def _quick_reply(candidate: dict, data_as_of: str) -> str:
@@ -235,19 +566,19 @@ def _quick_reply(candidate: dict, data_as_of: str) -> str:
         f"Last confirmed close: {_price(daily.get('close'))}",
         f"Data through: {_date(data_as_of)}",
         "",
-        f"GCD cycle: {cycle_state}",
+        f"GCD cycle: {_signal_icon(cycle.get('state'))} {cycle_state}",
         f"Start date: {_date(cycle.get('anchor_date'))}",
         f"Review window: {cycle.get('window_sessions') or 15} trading sessions",
         f"Cycle evidence: {cycle.get('sample_years') or 0} years · {float(cycle.get('win_rate_pct') or 0):.0f}% win",
-        f"Held-out validation: {_readable(validation.get('status'))}",
-        f"Market regime: {_readable(regime.get('overall'))}",
-        f"Seasonality: {_readable((candidate.get('seasonality') or {}).get('status'))}",
-        f"Daily / Weekly: {_readable(daily.get('cycle_alignment'))} / {_readable(weekly.get('cycle_alignment'))}",
+        f"Held-out validation: {_signal_icon(validation.get('status'))} {_readable(validation.get('status'))}",
+        f"Market regime: {_signal_icon(regime.get('overall'))} {_readable(regime.get('overall'))}",
+        f"Seasonality: {_signal_icon((candidate.get('seasonality') or {}).get('status'))} {_readable((candidate.get('seasonality') or {}).get('status'))}",
+        f"Daily / Weekly: {_signal_icon(daily.get('cycle_alignment'))} {_readable(daily.get('cycle_alignment'))} / {_signal_icon(weekly.get('cycle_alignment'))} {_readable(weekly.get('cycle_alignment'))}",
         "",
         f"Pre-cycle delivery: {_pre_cycle_delivery_text(pre_cycle)}",
-        f"Current delivery: {_current_delivery_text(delivery)}",
-        f"Volume: {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D · OBV: {_readable(obv.get('trend'))}",
-        f"Status: {_readable(candidate.get('stage'))}",
+        f"Current delivery: {_signal_icon(delivery.get('trend'))} {_current_delivery_text(delivery)}",
+        f"Volume: {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D · OBV: {_signal_icon(obv.get('trend'))} {_readable(obv.get('trend'))}",
+        f"Status: {_signal_icon(candidate.get('stage'))} {_readable(candidate.get('stage'))}",
         "",
         "Research only — review the live chart before any decision.",
     ])
@@ -274,18 +605,19 @@ def _full_reply(candidate: dict, data_as_of: str) -> str:
         str(candidate.get("symbol") or "SYMBOL"),
         f"Last confirmed close: {_price(daily.get('close'))}",
         f"Data through: {_date(data_as_of)}",
+        f"▸ VERDICT: {_research_verdict(candidate)}",
         "",
         "Cycle",
         f"• State: {cycle_state}",
         f"• Start date: {_date(cycle.get('anchor_date'))}",
         f"• Review window: {cycle.get('window_sessions') or 15} trading sessions",
         _returns_summary(cycle),
-        f"• Held-out validation: {_readable(validation.get('status'))} · {validation.get('test_years') if validation.get('test_years') is not None else '—'} year(s) · {validation.get('test_win_rate_pct') if validation.get('test_win_rate_pct') is not None else '—'}% win",
+        f"• Held-out validation: {_signal_icon(validation.get('status'))} {_readable(validation.get('status'))} · {validation.get('test_years') if validation.get('test_years') is not None else '—'} year(s) · {validation.get('test_win_rate_pct') if validation.get('test_win_rate_pct') is not None else '—'}% win",
         f"• Historical range: {_readable(risk.get('status'))} · median / worst adverse {risk.get('median_adverse_pct') if risk.get('median_adverse_pct') is not None else '—'}% / {risk.get('worst_adverse_pct') if risk.get('worst_adverse_pct') is not None else '—'}%",
         "",
         "Confirmation",
-        f"• Seasonality: {_readable((candidate.get('seasonality') or {}).get('status'))}",
-        f"• Daily / Weekly: {_readable(daily.get('cycle_alignment'))} / {_readable(weekly.get('cycle_alignment'))}",
+        f"• Seasonality: {_signal_icon((candidate.get('seasonality') or {}).get('status'))} {_readable((candidate.get('seasonality') or {}).get('status'))}",
+        f"• Daily / Weekly: {_signal_icon(daily.get('cycle_alignment'))} {_readable(daily.get('cycle_alignment'))} / {_signal_icon(weekly.get('cycle_alignment'))} {_readable(weekly.get('cycle_alignment'))}",
         f"• Daily RSI / Weekly RSI: {daily.get('rsi14') if daily.get('rsi14') is not None else '—'} / {weekly.get('rsi14') if weekly.get('rsi14') is not None else '—'}",
         f"• Market / Sector regime: {_readable((regime.get('market') or {}).get('status'))} / {_readable((regime.get('sector') or {}).get('status'))}",
         "",
@@ -293,9 +625,9 @@ def _full_reply(candidate: dict, data_as_of: str) -> str:
         f"• Pre-cycle delivery: {_pre_cycle_delivery_text(pre_cycle)}",
         f"• 5D / 15D / 20D delivery: {pre_cycle.get('avg_5d_pct') if pre_cycle.get('avg_5d_pct') is not None else '—'}% / {pre_cycle.get('avg_15d_pct') if pre_cycle.get('avg_15d_pct') is not None else '—'}% / {pre_cycle.get('avg_20d_pct') if pre_cycle.get('avg_20d_pct') is not None else '—'}%",
         f"• 5D / 15D versus own 20D: {pre_cycle.get('five_vs_20d') if pre_cycle.get('five_vs_20d') is not None else '—'}× / {pre_cycle.get('fifteen_vs_20d') if pre_cycle.get('fifteen_vs_20d') is not None else '—'}×",
-        f"• Current delivery: {_current_delivery_text(delivery)}",
-        f"• Volume / OBV: {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D / {_readable(obv.get('trend'))}",
-        f"• Price reaction: {_readable(reaction.get('label'))}",
+        f"• Current delivery: {_signal_icon(delivery.get('trend'))} {_current_delivery_text(delivery)}",
+        f"• Volume / OBV: {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D / {_signal_icon(obv.get('trend'))} {_readable(obv.get('trend'))}",
+        f"• Price reaction: {_signal_icon(reaction.get('label'))} {_readable(reaction.get('label'))}",
         "",
         f"Research status: {_readable(candidate.get('stage'))}",
         "Research only — review the live chart before any decision.",
@@ -320,15 +652,491 @@ def _cycle_history_reply(candidate: dict, data_as_of: str) -> str:
 
 
 def _seasonality_reply(candidate: dict, data_as_of: str) -> str:
+    technical = candidate.get("technical") or {}
+    daily = technical.get("daily") or {}
+    cycle = candidate.get("cycle") or {}
+    months = (candidate.get("seasonality") or {}).get("months") or []
+    month_label = " / ".join(str(item.get("month_name")) for item in months if isinstance(item, dict) and item.get("month_name")) or "Seasonality"
+    context_label = str(candidate.get("sector") or f"GCD {str(cycle.get('direction') or 'cycle').title()}")
     return "\n".join([
-        "JOVADO • GCD Seasonality",
+        "📈 JOVADO • SEASONALITY CHECK",
         "",
-        str(candidate.get("symbol") or "SYMBOL"),
-        f"Data through: {_date(data_as_of)}",
+        f"{candidate.get('symbol') or 'SYMBOL'} — {month_label}",
+        f"{_price(daily.get('close'))} · {context_label} · As on {_date(data_as_of)}",
         "",
         _seasonality_summary(candidate),
         "",
         "Research only — review the live chart before any decision.",
+    ])
+
+
+def _legacy_seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = False) -> tuple[str, dict | None]:
+    """Build the fast one-stock Seasonality view from canonical local data.
+
+    This intentionally reads one symbol's completed monthly history and its
+    locally stored daily candles. It never starts a scanner or downloads data,
+    so a family member gets an immediate, self-contained answer.
+    """
+    rows = list(db.scalars(select(Price).where(Price.symbol == symbol).order_by(Price.date.desc()).limit(45)).all())
+    months = [row for row in get_stock_seasonality(symbol) if isinstance(row, dict)]
+    if not rows or not months:
+        suggestions = suggest_symbols(symbol, list(db.scalars(select(Price.symbol).distinct().order_by(Price.symbol)).all()))
+        hint = f" Try: {', '.join(suggestions)}." if suggestions else " Try /gcd RELIANCE."
+        return f"📈 JOVADO • Seasonality\n\nNo stored completed Seasonality history found for {symbol}.{hint}", None
+
+    rows.reverse()
+    history = pd.DataFrame([
+        {
+            "DATE": row.date,
+            "open": row.open,
+            "high": row.high,
+            "low": row.low,
+            "close": row.close,
+            "volume": row.volume,
+            "deliv_pct": row.deliv_pct,
+        }
+        for row in rows
+    ])
+    flow = build_delivery_snapshot(history)
+    latest = rows[-1]
+    # The stock reply is deliberately anchored to the last stored price, not
+    # the device clock.  This makes "current" and "next" month honest even
+    # when the market is closed or a local refresh is temporarily behind.
+    current_month = int(latest.date.month)
+    next_month = 1 if current_month == 12 else current_month + 1
+    current = next((row for row in months if int(row.get("month") or 0) == current_month), None)
+    next_window = next((row for row in months if int(row.get("month") or 0) == next_month), None)
+    # A newly listed symbol can have incomplete monthly coverage.  Keep the
+    # reply visible and say so rather than silently swapping in a different
+    # month and creating a misleading "current" result.
+    current = current or {"month": current_month, "month_name": MONTH_NAMES[current_month - 1], "avg_return": None, "win_rate": None, "years": 0, "median_return": None}
+    next_window = next_window or {"month": next_month, "month_name": MONTH_NAMES[next_month - 1], "avg_return": None, "win_rate": None, "years": 0, "median_return": None}
+    strongest = max(months, key=lambda item: float(item.get("avg_return") or float("-inf")))
+    weakest = min(months, key=lambda item: float(item.get("avg_return") or float("inf")))
+    current_average = current.get("avg_return")
+    current_win_rate = current.get("win_rate")
+    baseline = str(flow.get("baseline_trend") or "UNAVAILABLE")
+    obv = str((flow.get("obv") or {}).get("trend") or "UNAVAILABLE")
+    volume = flow.get("volume") or {}
+    observation = str((flow.get("participation") or {}).get("observation") or "UNAVAILABLE")
+    candidate, radar = _saved_candidate(db, symbol)
+    cycle = (candidate or {}).get("cycle") or {}
+    cycle_label = "No current GCD window"
+    if radar.get("status") == "READY" and cycle:
+        state = _readable(cycle.get("state"))
+        days = cycle.get("days_to_window")
+        cycle_label = f"{state}" + (" now" if days in {0, None} and str(cycle.get("state") or "").upper() == "ACTIVE" else f" · {days}D" if days is not None else "")
+
+    if current_average is None:
+        verdict = "⚪ Current-month history is not sufficient"
+        next_step = "Use the stored history as a watch-only reference until more completed months are available."
+    elif current_average > 0 and float(current_win_rate or 0) >= 70:
+        verdict = "🟢 Current-month seasonal edge is strong"
+        next_step = "Historical context is constructive; confirm the live chart before any decision."
+    elif current_average > 0:
+        verdict = "🟡 Current-month history needs confirmation"
+        next_step = "Keep on watch; current flow and the live chart need confirmation."
+    else:
+        verdict = "🔴 Current-month seasonal history is weak"
+        next_step = "Keep it as a watch-only read; the current flow does not replace the historical context."
+
+    current_name = str(current.get("month_name") or MONTH_NAMES[current_month - 1])
+    next_name = str(next_window.get("month_name") or MONTH_NAMES[next_month - 1])
+    def month_edge(item: dict) -> str:
+        average = item.get("avg_return")
+        win_rate = item.get("win_rate")
+        years = int(item.get("years") or 0)
+        if average is None or win_rate is None or not years:
+            return "⚪ History building"
+        icon = "🟢" if float(average) > 0 else "🔴" if float(average) < 0 else "🟡"
+        return f"{icon} {float(average):+.2f}% avg · {float(win_rate):.0f}% win · {years}Y"
+    markup = {
+        "inline_keyboard": [[
+            {"text": "TAOS detail" if not detail else "Quick snapshot", "callback_data": f"seastock:{symbol}:{'detail' if not detail else 'quick'}"},
+            {"text": "Monthly planner", "callback_data": "sea:planner"},
+        ]]
+    }
+    if not detail:
+        return "\n".join([
+            "📅 JOVADO • SEASONALITY CHECK",
+            "",
+            symbol,
+            f"{_price(latest.close)} · Data: {_date(latest.date)}",
+            "",
+            verdict,
+            "",
+            f"🗓️ CURRENT · {current_name}",
+            month_edge(current),
+            f"➡️ NEXT · {next_name}",
+            month_edge(next_window),
+            "",
+            f"Current flow: {_signal_icon(baseline)} Delivery / {_signal_icon(obv)} OBV",
+            f"GCD timing: {_signal_icon(cycle.get('state'))} {cycle_label}",
+            "",
+            f"💡 {next_step}",
+            "Research only — historical context, not an automatic trade call.",
+        ]), markup
+
+    return "\n".join([
+        "📈 JOVADO • SEASONALITY CHECK",
+        "",
+        f"{symbol} — Current {current_name} / Next {next_name}",
+        f"{_price(latest.close)} · As on {_date(latest.date)}",
+        "",
+        "▸ VERDICT",
+        verdict,
+        f"💡 {next_step}",
+        "",
+        "▸ INSTITUTIONAL FLOW",
+        f"Delivery: {_signal_icon(baseline)} {_readable(baseline)} · {flow.get('today_pct') if flow.get('today_pct') is not None else '—'}% today / {flow.get('avg_20d_pct') if flow.get('avg_20d_pct') is not None else '—'}% 20D",
+        f"Volume: {_signal_icon(volume.get('label'))} {volume.get('vs_own_20d') if volume.get('vs_own_20d') is not None else '—'}× own 20D · OBV {_signal_icon(obv)} {_readable(obv)}",
+        f"Participation: {_signal_icon(observation)} {_readable(observation)}",
+        "",
+        "▸ SEASONALITY",
+        f"Current · {current_name}: {month_edge(current)} · median {float(current.get('median_return') or 0):+.2f}%",
+        f"Next · {next_name}: {month_edge(next_window)} · median {float(next_window.get('median_return') or 0):+.2f}%",
+        f"Best / weak month: {strongest.get('month_name') or '—'} {float(strongest.get('avg_return') or 0):+.2f}% / {weakest.get('month_name') or '—'} {float(weakest.get('avg_return') or 0):+.2f}%",
+        f"GCD timing: {_signal_icon(cycle.get('state'))} {cycle_label}",
+        "",
+        "Research only — review the live chart before any decision.",
+    ]), markup
+
+
+def _seasonality_confidence(item: dict) -> tuple[str, str]:
+    """Return an honest, small-sample-aware label for one calendar month.
+
+    Average return on its own is not enough: a positive average with a
+    negative median or a low win rate is a mixed historical record, not a
+    green signal.  Keeping this rule in one place makes the individual
+    Telegram read internally consistent with the monthly planner.
+    """
+    years = int(item.get("years") or 0)
+    average = item.get("avg_return")
+    median = item.get("median_return")
+    win_rate = item.get("win_rate")
+    if average is None or median is None or win_rate is None or years < 3:
+        return "⚪", "History building"
+    if float(average) < 0:
+        return "🔴", "Weak"
+    if float(average) > 0 and float(median) > 0 and float(win_rate) >= 60:
+        return "🟢", "Strong"
+    return "🟡", "Mixed"
+
+
+def _seasonality_edge_line(item: dict) -> str:
+    """A compact month row that does not conceal risk or sample size."""
+    average = item.get("avg_return")
+    win_rate = item.get("win_rate")
+    years = int(item.get("years") or 0)
+    if average is None or win_rate is None or not years:
+        return "⚪ History building"
+    icon, confidence = _seasonality_confidence(item)
+    return (
+        f"{icon} {confidence} · {float(average):+.2f}% avg · {float(item.get('median_return') or 0):+.2f}% median\n"
+        f"{float(win_rate):.0f}% win · {years}Y · worst {float(item.get('worst_return') or 0):+.2f}%"
+    )
+
+
+def _seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = False) -> tuple[str, None]:
+    """Plain, complete Seasonality read for one locally stored stock.
+
+    The reply deliberately has no inline buttons.  It is the same compact
+    three-month view in a personal chat or a member-only family-group reply;
+    ``detail`` simply adds recent-history and best/worst context.
+    """
+    rows = list(db.scalars(select(Price).where(Price.symbol == symbol).order_by(Price.date.desc()).limit(45)).all())
+    months = [row for row in get_stock_seasonality(symbol) if isinstance(row, dict)]
+    if not rows or not months:
+        suggestions = suggest_symbols(symbol, list(db.scalars(select(Price.symbol).distinct().order_by(Price.symbol)).all()))
+        hint = f" Try: {', '.join(suggestions)}." if suggestions else " Try /seasonality RELIANCE."
+        return f"📈 JOVADO • Seasonality\n\nNo completed local Seasonality history was found for {symbol}.{hint}", None
+
+    rows.reverse()
+    history = pd.DataFrame([
+        {
+            "DATE": row.date, "open": row.open, "high": row.high, "low": row.low,
+            "close": row.close, "volume": row.volume, "deliv_pct": row.deliv_pct,
+        }
+        for row in rows
+    ])
+    flow = build_delivery_snapshot(history)
+    latest = rows[-1]
+    current_month = int(latest.date.month)
+    requested_months = [((current_month - 1 + offset) % 12) + 1 for offset in range(3)]
+    by_month = {int(item.get("month") or 0): item for item in months}
+    month_rows = [by_month.get(month, {"month": month, "month_name": MONTH_NAMES[month - 1]}) for month in requested_months]
+    current, next_month, next_two_month = month_rows
+    average = current.get("avg_return")
+    _, current_confidence = _seasonality_confidence(current)
+    if current_confidence == "History building":
+        verdict = "⚪ Current-month history is still building."
+    elif current_confidence == "Strong":
+        verdict = "🟢 Current-month history is strong; live price and flow still need review."
+    elif current_confidence == "Mixed":
+        verdict = "🟡 Current-month history is positive, but the edge needs live confirmation."
+    else:
+        verdict = "🔴 Current-month history is weak; this is a caution reference, not a trade call."
+
+    future_positive = sum(
+        1 for item in (next_month, next_two_month)
+        if item.get("avg_return") is not None and float(item["avg_return"]) > 0
+    )
+    baseline = str(flow.get("baseline_trend") or "UNAVAILABLE")
+    obv = str((flow.get("obv") or {}).get("trend") or "UNAVAILABLE")
+    candidate, radar = _saved_candidate(db, symbol)
+    cycle = (candidate or {}).get("cycle") or {}
+    if radar.get("status") == "READY" and cycle:
+        state = _readable(cycle.get("state"))
+        days = cycle.get("days_to_window")
+        gcd_line = f"{_signal_icon(cycle.get('state'))} {state}" + (" now" if days in {0, None} else f" · {days}D")
+    else:
+        gcd_line = "⚪ No fresh GCD timing context"
+
+    lines = [
+        "📈 JOVADO • Seasonality",
+        "",
+        f"{symbol} · {_price(latest.close)}",
+        f"📆 Data as of: {_date(latest.date)}",
+        "",
+        "▸ VERDICT",
+        verdict,
+        "",
+        f"🗓️ CURRENT · {current.get('month_name') or MONTH_NAMES[current_month - 1]}",
+        _seasonality_edge_line(current),
+        "",
+        f"➡️ NEXT · {next_month.get('month_name')}",
+        _seasonality_edge_line(next_month),
+        "",
+        f"➡️ NEXT +2 · {next_two_month.get('month_name')}",
+        _seasonality_edge_line(next_two_month),
+        f"3-month continuity: {future_positive}/2 next months have a positive historical average.",
+        "",
+        "▸ CURRENT FLOW & TIMING",
+        f"Delivery / OBV: {_signal_icon(baseline)} {_readable(baseline)} / {_signal_icon(obv)} {_readable(obv)}",
+        f"GCD: {gcd_line}",
+    ]
+    if detail:
+        strongest = max(months, key=lambda item: float(item.get("avg_return") or float("-inf")))
+        weakest = min(months, key=lambda item: float(item.get("avg_return") or float("inf")))
+        lines.extend([
+            "",
+            "▸ EXTRA HISTORY",
+            f"Current recent 3Y / 5Y: {float(current.get('recent_3y') or 0):+.2f}% / {float(current.get('recent_5y') or 0):+.2f}%",
+            f"Best / weak month: {strongest.get('month_name')} {float(strongest.get('avg_return') or 0):+.2f}% / {weakest.get('month_name')} {float(weakest.get('avg_return') or 0):+.2f}%",
+        ])
+    lines.extend([
+        "",
+        "Research only — completed local history, not an automatic trade call.",
+    ])
+    return "\n".join(lines), None
+
+
+def _planner_flow(candidate: dict) -> str:
+    delivery = candidate.get("delivery") or {}
+    obv = delivery.get("obv") or {}
+    gcd = candidate.get("gcd") or {}
+    state = str(gcd.get("state") or "").replace("_", " ").title()
+    days = gcd.get("days_to_window")
+    gcd_text = "No cycle" if not state else f"{state}" + (f" {days}D" if days not in {None, 0} else "")
+    return f"Flow {_signal_icon(delivery.get('baseline_trend'))}D / {_signal_icon(obv.get('trend'))}O · GCD {gcd_text}"
+
+
+_PLANNER_SCOPES = {"LIQUID", "ALL", "SECONDARY", "LOWLIQ", "BEARISH", "FOCUS"}
+_PLANNER_SCOPE_LABELS = {
+    "LIQUID": "Liquid working list",
+    "FOCUS": "Final Focus shortlist",
+    "ALL": "Full seasonal universe",
+    "SECONDARY": "Secondary-liquidity review",
+    "LOWLIQ": "Low-liquidity reference",
+    "BEARISH": "Bearish F&O watch",
+}
+
+
+def _planner_liquidity_tier(item: dict) -> str:
+    """Classify display liquidity without changing stored seasonality data."""
+    price = item.get("price") or {}
+    liquidity = ((item.get("delivery") or {}).get("liquidity") or {})
+    try:
+        close = float(price.get("close") or 0)
+        turnover = float(liquidity.get("avg_turnover_20d") or 0)
+    except (TypeError, ValueError):
+        return "LOWLIQ"
+    if close >= 20 and turnover >= 10_000_000:  # ₹1Cr average daily turnover
+        return "LIQUID"
+    if close >= 20 and turnover >= 5_000_000:  # ₹50L–₹1Cr review bucket
+        return "SECONDARY"
+    return "LOWLIQ"
+
+
+def _planner_priority_key(item: dict) -> tuple[float, float, float, str]:
+    win_rate = float(item.get("win_rate") or 0)
+    confidence_rank = 3 if win_rate >= 80 else 2 if win_rate >= 70 else 1 if win_rate >= 60 else 0
+    return (-confidence_rank, -float(item.get("avg_return") or 0), -win_rate, str(item.get("symbol") or ""))
+
+
+def _seasonality_focus_gaps(item: dict) -> list[str]:
+    """Explain why a strong seasonal stock belongs in Prepare, not Now."""
+    delivery = item.get("delivery") or {}
+    obv = delivery.get("obv") or {}
+    gcd = item.get("gcd") or {}
+    gaps: list[str] = []
+    if str(delivery.get("baseline_trend") or "").upper() not in {"RISING", "STABLE"}:
+        gaps.append("Delivery")
+    if str(obv.get("trend") or "").upper() != "RISING":
+        gaps.append("OBV")
+    state = str(gcd.get("state") or "").upper()
+    days = gcd.get("days_to_window")
+    try:
+        timely = state == "ACTIVE" or (state == "UPCOMING" and 0 <= int(days) <= 14)
+    except (TypeError, ValueError):
+        timely = state == "ACTIVE"
+    if not timely:
+        gaps.append("GCD timing")
+    return gaps
+
+
+def _is_seasonality_focus_core(item: dict) -> bool:
+    """The user-approved high-conviction seasonal and liquidity gate."""
+    try:
+        return (
+            int(item.get("years") or 0) >= 5
+            and float(item.get("win_rate") or 0) >= 70
+            and float(item.get("avg_return") or 0) >= 5
+            and float(item.get("median_return") or 0) > 0
+            and str(item.get("planner_liquidity") or "") == "LIQUID"
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def _planner_messages(*, target_month: int | None = None, scope: str = "LIQUID") -> list[str]:
+    """Create the approved compact, liquidity-aware monthly planner.
+
+    The default is deliberately a manageable **working list**, not a hidden
+    filter: all universe, lower-liquidity, secondary and bearish F&O views
+    remain explicitly available through plain Telegram commands.
+    """
+    scope = str(scope or "LIQUID").upper()
+    if scope not in _PLANNER_SCOPES:
+        scope = "LIQUID"
+    planned_month = target_month or ((date.today().month % 12) + 1)
+    workspace = get_monthly_seasonality_universe(planned_month, min_years=1)
+    candidates = list(workspace.get("matches") or [])
+    for item in candidates:
+        item["planner_liquidity"] = _planner_liquidity_tier(item)
+    evidence_ready = [item for item in candidates if int(item.get("years") or 0) >= 3]
+    history_building = [item for item in candidates if item not in evidence_ready]
+    positive = [item for item in evidence_ready if float(item.get("avg_return") or 0) > 0]
+    tier_80 = [item for item in positive if float(item.get("win_rate") or 0) >= 80]
+    tier_70 = [item for item in positive if 70 <= float(item.get("win_rate") or 0) < 80]
+    tier_60 = [item for item in positive if 60 <= float(item.get("win_rate") or 0) < 70]
+    reference = [item for item in evidence_ready if item not in tier_80 + tier_70 + tier_60]
+    bearish_fno = [
+        item for item in candidates
+        if bool((item.get("fno") or {}).get("eligible"))
+        and float(item.get("avg_return") or 0) < 0
+        and float(item.get("win_rate") or 0) <= 40
+    ]
+    focus_core = [item for item in candidates if _is_seasonality_focus_core(item)]
+    focus_now = [item for item in focus_core if not _seasonality_focus_gaps(item)]
+    focus_prepare = [item for item in focus_core if item not in focus_now]
+
+    if scope == "ALL":
+        scoped = candidates
+    elif scope == "FOCUS":
+        scoped = focus_now + focus_prepare
+    elif scope == "SECONDARY":
+        scoped = [item for item in positive if item["planner_liquidity"] == "SECONDARY"]
+    elif scope == "LOWLIQ":
+        scoped = [item for item in positive if item["planner_liquidity"] == "LOWLIQ"]
+    elif scope == "BEARISH":
+        scoped = bearish_fno
+    else:
+        scoped = [item for item in positive if item["planner_liquidity"] == "LIQUID"]
+
+    # A planner is a daily working queue, not a dump of hundreds of rows.
+    # The full/special-purpose plain commands expose every retained row.
+    ordered_scoped = sorted(scoped, key=_planner_priority_key)
+    display_limit = 30 if scope == "LIQUID" else None
+    displayed = ordered_scoped[:display_limit] if display_limit else ordered_scoped
+    displayed_symbols = {str(item.get("symbol") or "") for item in displayed}
+    displayed_ready = [item for item in evidence_ready if str(item.get("symbol") or "") in displayed_symbols]
+    displayed_history_building = [item for item in history_building if str(item.get("symbol") or "") in displayed_symbols]
+    displayed_positive = [item for item in displayed_ready if float(item.get("avg_return") or 0) > 0]
+    displayed_80 = [item for item in displayed_positive if float(item.get("win_rate") or 0) >= 80]
+    displayed_70 = [item for item in displayed_positive if 70 <= float(item.get("win_rate") or 0) < 80]
+    displayed_60 = [item for item in displayed_positive if 60 <= float(item.get("win_rate") or 0) < 70]
+    displayed_reference = [item for item in displayed_ready if item not in displayed_80 + displayed_70 + displayed_60]
+
+    history = _date(workspace.get("history_through"))
+    overview = "\n".join([
+        f"📅 JOVADO • {workspace.get('month_name')} Seasonality Planner",
+        "",
+        f"View: {_PLANNER_SCOPE_LABELS[scope]}",
+        "",
+        "UNIVERSE COUNTS",
+        f"🟢 80%+ positive: {len(tier_80)}",
+        f"🟡 70–79% positive: {len(tier_70)}",
+        f"⚪ 60–69% positive: {len(tier_60)}",
+        f"📚 Reference / lower edge: {len(reference)}",
+        f"🆕 History building (1–2Y): {len(history_building)}",
+        f"🔴 Bearish F&O watch: {len(bearish_fno)}",
+        "",
+        f"💧 Liquid ₹1Cr+ working stocks: {len([item for item in positive if item['planner_liquidity'] == 'LIQUID'])}",
+        f"💧 Secondary ₹50L–₹1Cr: {len([item for item in positive if item['planner_liquidity'] == 'SECONDARY'])}",
+        f"💧 Low liquidity / penny reference: {len([item for item in positive if item['planner_liquidity'] == 'LOWLIQ'])}",
+        f"⭐ Focus command: {len(focus_now)} now · {len(focus_prepare)} prepare",
+        f"Showing: {len(displayed)} of {len(scoped)} in this view.",
+        "",
+        "Other views: /seasonality plan focus · /seasonality plan all · /seasonality plan secondary · /seasonality plan lowliq · /seasonality plan bearish",
+        f"Data through: {history}",
+        "Flow and GCD are visible context, never a hidden exclusion rule.",
+    ])
+
+    def section(title: str, rows: list[dict], *, focus: bool = False) -> list[str]:
+        if not rows:
+            return []
+        chunks = [rows[index:index + 18] for index in range(0, len(rows), 18)]
+        messages: list[str] = []
+        for index, chunk in enumerate(chunks, start=1):
+            header = title + (f" · Part {index}/{len(chunks)}" if len(chunks) > 1 else "")
+            lines = [header, "", "SYMBOL · AVG · WIN · YRS", ""]
+            for item in sorted(chunk, key=_planner_priority_key):
+                price = (item.get("price") or {}).get("close")
+                lines.extend([
+                    f"• {item.get('symbol')} · {float(item.get('avg_return') or 0):+.2f}% · {float(item.get('win_rate') or 0):.0f}% · {int(item.get('years') or 0)}Y",
+                    f"  {_price(price)} · {_planner_flow(item)}",
+                ])
+                if focus:
+                    gaps = _seasonality_focus_gaps(item)
+                    lines.append("  ✅ Seasonal + liquidity + flow + timing" if not gaps else f"  ⏳ Prepare: {', '.join(gaps)}")
+            messages.append("\n".join(lines))
+        return messages
+
+    if scope == "FOCUS":
+        return [overview] + section("⭐ FOCUS NOW · all checks supporting", focus_now, focus=True) + section("📝 FOCUS PREPARE · strong history, one check still pending", focus_prepare, focus=True)
+    if scope == "BEARISH":
+        return [overview] + section("🔴 BEARISH F&O · historical caution", displayed)
+    return [overview] + section("🟢 80%+ WIN · positive history", displayed_80) + section("🟡 70–79% WIN · positive history", displayed_70) + section("⚪ 60–69% WIN · positive history", displayed_60) + section("📚 REFERENCE · mixed or lower seasonal edge", displayed_reference) + section("🆕 HISTORY BUILDING · 1–2 completed years", displayed_history_building)
+
+
+def _seasonality_mode_message(*, group: bool = False) -> str:
+    if group:
+        return "\n".join([
+            "📈 JOVADO • Private Seasonality in this group",
+            "",
+            "Use /seasonality RELIANCE for each check. The command and result stay visible only to you.",
+            "For the complete next-month plan, use /seasonality plan.",
+            "",
+            "No filter buttons. No personal-chat setup needed.",
+        ])
+    return "\n".join([
+        "📈 JOVADO • Seasonality mode ready",
+        "",
+        "Now type a stock symbol directly — for example RELIANCE or DEEPINDS.",
+        "You will receive Current, Next and Next +2 month history with Delivery, OBV, GCD and one factual verdict.",
+        "",
+        "Use /seasonality plan focus for the final shortlist, or /seasonality plan for the liquid working list. Use /exit when you are finished.",
     ])
 
 
@@ -432,6 +1240,137 @@ def _private_setup_message() -> str:
     ])
 
 
+def _open_private_seasonality_menu(
+    db: Session,
+    recipient: TelegramRecipient,
+    sender_id: str,
+    update_id: int,
+    client: TelegramBotClient,
+    *,
+    category: str,
+) -> bool:
+    """Open a member's private Seasonality controls without group disclosure."""
+    session = _seasonality_session(db, sender_id, recipient)
+    filters = _seasonality_filters(session.seasonality_filters)
+    session.seasonality_filters = filters
+    try:
+        client.send_chat_action(recipient.chat_id)
+    except TelegramBotError:
+        pass
+    return _record_reply(
+        db,
+        recipient,
+        update_id,
+        category,
+        _seasonality_menu_message(filters),
+        client,
+        markup=_seasonality_menu_markup(filters),
+    )
+
+
+def _open_group_seasonality_menu(
+    db: Session,
+    group: TelegramRecipient,
+    sender_id: str,
+    client: TelegramBotClient,
+    *,
+    supplied_filters: dict | None = None,
+) -> None:
+    """Open filters in the family group for the requester alone.
+
+    The member never has to start a personal bot chat. Telegram renders this
+    response in the same family conversation but hides it from every other
+    member, including the filter buttons and the eventual shortlist.
+    """
+    session = _seasonality_session(db, sender_id, group)
+    _set_group_research_mode(db, sender_id, group.chat_id, "SEASONALITY")
+    if supplied_filters is not None:
+        session.seasonality_filters = _seasonality_filters(supplied_filters)
+    filters = _seasonality_filters(session.seasonality_filters)
+    session.seasonality_filters = filters
+    client.send_ephemeral_message(
+        group.chat_id,
+        sender_id,
+        _seasonality_menu_message(filters),
+        reply_markup=_seasonality_menu_markup(filters),
+    )
+
+
+def _update_group_seasonality_menu(
+    db: Session,
+    group: TelegramRecipient,
+    command: dict,
+    client: TelegramBotClient,
+) -> None:
+    """Apply a private family-group filter click without a public trace."""
+    session = _seasonality_session(db, command["sender_id"], group)
+    action = str(command.get("action") or "")
+    if action == "noop":
+        return
+    if action == "quick":
+        message = "🔎 JOVADO • Seasonality mode ready\n\nNow type one stock symbol directly — for example RELIANCE or DEEPINDS.\n\nKeep checking symbols until /exit."
+        markup = {"inline_keyboard": [[{"text": "‹ Home", "callback_data": "sea:home"}]]}
+        client.send_ephemeral_message(
+            group.chat_id, command["sender_id"], message, reply_markup=markup, callback_query_id=command.get("callback_id"),
+        )
+        return
+    filters, show_results = _update_seasonality_filters(
+        _seasonality_filters(session.seasonality_filters), action,
+    )
+    session.seasonality_filters = filters
+    if show_results:
+        message, markup = _seasonality_results_message(filters)
+    else:
+        message, markup = _seasonality_menu_message(filters), _seasonality_menu_markup(filters)
+    source_ephemeral_message_id = command.get("source_ephemeral_message_id")
+    if source_ephemeral_message_id is not None:
+        try:
+            client.edit_ephemeral_message(
+                group.chat_id,
+                command["sender_id"],
+                int(source_ephemeral_message_id),
+                message,
+                reply_markup=markup,
+            )
+            return
+        except (TelegramBotError, TypeError, ValueError) as exc:
+            # An ephemeral interaction may expire or be unavailable to a
+            # temporarily offline device. In that case send a new private view
+            # in the same group; never fall back to a public group message.
+            logger.warning("Could not edit member-only Seasonality view; sending a new private view: %s", exc)
+    client.send_ephemeral_message(
+        group.chat_id,
+        command["sender_id"],
+        message,
+        reply_markup=markup,
+        callback_query_id=command.get("callback_id"),
+    )
+
+
+def _deliver_group_seasonality_stock(
+    db: Session,
+    group: TelegramRecipient,
+    command: dict,
+    client: TelegramBotClient,
+) -> None:
+    """Deliver one Seasonality stock view only to its requesting member."""
+    message, markup = _seasonality_stock_reply(
+        db, command["symbol"], detail=str(command.get("view") or "quick") == "detail",
+    )
+    source_ephemeral_message_id = command.get("source_ephemeral_message_id")
+    if source_ephemeral_message_id is not None:
+        try:
+            client.edit_ephemeral_message(
+                group.chat_id, command["sender_id"], int(source_ephemeral_message_id), message, reply_markup=markup,
+            )
+            return
+        except (TelegramBotError, TypeError, ValueError) as exc:
+            logger.warning("Could not edit member-only Seasonality stock view; sending a new private view: %s", exc)
+    client.send_ephemeral_message(
+        group.chat_id, command["sender_id"], message, reply_markup=markup, callback_query_id=command.get("callback_id"),
+    )
+
+
 def _group_mode_started_message() -> str:
     """Confirm group input without putting GCD research in the group."""
     return "\n".join([
@@ -465,6 +1404,22 @@ def _set_gcd_mode(db: Session, sender_id: str, recipient: TelegramRecipient, *, 
     db.flush()
 
 
+def _seasonality_session(db: Session, sender_id: str, recipient: TelegramRecipient) -> TelegramCommandSession:
+    """Keep a person's plain-symbol Seasonality mode on their current chat."""
+    session = db.get(TelegramCommandSession, sender_id)
+    if session is None:
+        session = TelegramCommandSession(
+            telegram_user_id=sender_id,
+            recipient_id=recipient.recipient_id,
+            mode="SEASONALITY",
+        )
+        db.add(session)
+    session.recipient_id = recipient.recipient_id
+    session.mode = "SEASONALITY"
+    db.flush()
+    return session
+
+
 def _clear_mode(db: Session, sender_id: str) -> None:
     session = db.get(TelegramCommandSession, sender_id)
     if session:
@@ -477,13 +1432,26 @@ def _is_gcd_mode(db: Session, sender_id: str) -> bool:
     return bool(session and session.mode == "GCD")
 
 
+def _is_seasonality_mode(db: Session, sender_id: str, recipient_id: str | None = None) -> bool:
+    session = db.get(TelegramCommandSession, sender_id)
+    return bool(
+        session
+        and session.mode == "SEASONALITY"
+        and (recipient_id is None or session.recipient_id == recipient_id)
+    )
+
+
 def _set_group_gcd_mode(db: Session, sender_id: str, group_chat_id: str) -> None:
+    _set_group_research_mode(db, sender_id, group_chat_id, "GCD")
+
+
+def _set_group_research_mode(db: Session, sender_id: str, group_chat_id: str, mode: str) -> None:
     key = {"telegram_user_id": sender_id, "group_chat_id": group_chat_id}
     session = db.get(TelegramGroupCommandSession, key)
     if session is None:
-        session = TelegramGroupCommandSession(**key, mode="GCD")
+        session = TelegramGroupCommandSession(**key, mode=mode)
         db.add(session)
-    session.mode = "GCD"
+    session.mode = mode
     db.flush()
 
 
@@ -497,6 +1465,11 @@ def _clear_group_gcd_mode(db: Session, sender_id: str, group_chat_id: str) -> No
 def _is_group_gcd_mode(db: Session, sender_id: str, group_chat_id: str) -> bool:
     session = db.get(TelegramGroupCommandSession, {"telegram_user_id": sender_id, "group_chat_id": group_chat_id})
     return bool(session and session.mode == "GCD")
+
+
+def _is_group_seasonality_mode(db: Session, sender_id: str, group_chat_id: str) -> bool:
+    session = db.get(TelegramGroupCommandSession, {"telegram_user_id": sender_id, "group_chat_id": group_chat_id})
+    return bool(session and session.mode == "SEASONALITY")
 
 
 def _create_private_group_query(db: Session, sender_id: str, group_chat_id: str, symbol: str) -> TelegramPrivateResearchQuery:
@@ -578,8 +1551,8 @@ def _private_group_result_alert(db: Session, query: TelegramPrivateResearchQuery
     ])
 
 
-def _record_reply(db: Session, recipient: TelegramRecipient, update_id: int, category: str, message: str, client: TelegramBotClient, *, markup: dict | None = None) -> bool:
-    event_key = f"gcd-command:{update_id}"
+def _record_reply(db: Session, recipient: TelegramRecipient, update_id: int, category: str, message: str, client: TelegramBotClient, *, markup: dict | None = None, part: int | None = None) -> bool:
+    event_key = f"gcd-command:{update_id}" + (f":{part}" if part is not None else "")
     existing = db.scalar(select(TelegramDelivery).where(TelegramDelivery.event_key == event_key, TelegramDelivery.recipient_id == recipient.recipient_id))
     if existing and existing.status == "SENT":
         return False
@@ -597,6 +1570,48 @@ def _record_reply(db: Session, recipient: TelegramRecipient, update_id: int, cat
     db.flush()
     try:
         delivery.provider_message_id = client.send_message(recipient.chat_id, message, reply_markup=markup)
+        delivery.status = "SENT"
+        delivery.delivered_at = datetime.now(timezone.utc)
+        return True
+    except TelegramBotError as exc:
+        delivery.status = "FAILED"
+        delivery.error_message = str(exc)
+        return False
+
+
+def _record_ephemeral_reply(
+    db: Session,
+    group: TelegramRecipient,
+    sender_id: str,
+    update_id: int,
+    part: int,
+    category: str,
+    message: str,
+    client: TelegramBotClient,
+) -> bool:
+    """Audit a requester-only group reply without creating a public message."""
+    event_key = f"seasonality-group:{update_id}:{sender_id}:{part}"
+    existing = db.scalar(select(TelegramDelivery).where(
+        TelegramDelivery.event_key == event_key,
+        TelegramDelivery.recipient_id == group.recipient_id,
+    ))
+    if existing and existing.status == "SENT":
+        return False
+    delivery = existing or TelegramDelivery(
+        delivery_id=f"tgs_{uuid4().hex}", event_key=event_key, recipient_id=group.recipient_id,
+        category=category, message_preview=message, status="QUEUED",
+    )
+    if not existing:
+        db.add(delivery)
+    delivery.category = category
+    delivery.message_preview = message
+    delivery.status = "QUEUED"
+    delivery.error_message = None
+    delivery.attempted_at = datetime.now(timezone.utc)
+    db.flush()
+    try:
+        message_id = client.send_ephemeral_message(group.chat_id, sender_id, message)
+        delivery.provider_message_id = str(message_id) if message_id is not None else None
         delivery.status = "SENT"
         delivery.delivered_at = datetime.now(timezone.utc)
         return True
@@ -723,6 +1738,25 @@ def _request_from_update(update: dict) -> dict | None:
     if match:
         symbol = _normalise_symbol(match.group(1) or "")
         return {**base, "kind": "gcd", "symbol": symbol, "view": "full" if match.group(2) else "quick", "exit": False}
+    match = _SEASONALITY_COMMAND.fullmatch(text)
+    if match:
+        arguments = str(match.group(1) or "").strip().split()
+        if not arguments:
+            return {**base, "kind": "seasonality", "symbol": "", "view": "quick", "exit": False}
+        if arguments[0].lower() == "plan":
+            scope = str(arguments[1] if len(arguments) > 1 else "LIQUID").upper()
+            if len(arguments) > 2 or scope not in _PLANNER_SCOPES:
+                return None
+            return {**base, "kind": "seasonality_plan", "symbol": "", "view": "plan", "scope": scope, "exit": False}
+        if len(arguments) > 2 or (len(arguments) == 2 and arguments[1].lower() != "detail"):
+            return None
+        return {
+            **base,
+            "kind": "seasonality",
+            "symbol": _normalise_symbol(arguments[0]),
+            "view": "detail" if len(arguments) == 2 else "quick",
+            "exit": False,
+        }
     if _SYMBOL.fullmatch(text):
         return {**base, "kind": "symbol", "symbol": _normalise_symbol(text), "view": "quick", "exit": False}
     return None
@@ -775,13 +1809,43 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                 # Telegram callback alert.  No private-chat binding is needed.
                 group = _authorised_group_recipient(db, command["chat_id"]) if command["chat_type"] != "private" else None
                 if group:
+                    if command["kind"] in {"seasonality", "seasonality_plan"}:
+                        _set_group_research_mode(db, command["sender_id"], command["chat_id"], "SEASONALITY")
+                        # Strict family-group privacy: use a direct slash
+                        # command. A bare symbol itself would remain visible
+                        # in the chat even though JOVADO's reply is private.
+                        if command["kind"] == "seasonality" and not command["symbol"]:
+                            messages = [_seasonality_mode_message(group=True)]
+                            category = "SEASONALITY_GROUP_MODE"
+                        elif command["kind"] == "seasonality_plan":
+                            messages = _planner_messages(scope=str(command.get("scope") or "LIQUID"))
+                            category = "SEASONALITY_GROUP_PLAN"
+                        else:
+                            message, _ = _seasonality_stock_reply(
+                                db, command["symbol"], detail=str(command.get("view") or "quick") == "detail",
+                            )
+                            messages = [message]
+                            category = "SEASONALITY_GROUP_STOCK"
+                        sent = 0
+                        for part, message in enumerate(messages, start=1):
+                            if _record_ephemeral_reply(db, group, command["sender_id"], update_id, part, category, message, client):
+                                sent += 1
+                            else:
+                                counts["failed"] += 1
+                        counts["replied"] += sent
+                        continue
                     if command["exit"]:
                         _clear_group_gcd_mode(db, command["sender_id"], command["chat_id"])
-                        message = "JOVADO • Research menu\n\nGCD mode is closed. Send /gcd whenever you want another private check."
-                        category = "GCD_GROUP_MODE_EXIT"
+                        message = "JOVADO • Research mode\n\nThe active research mode is closed. Send /gcd or /seasonality whenever you want another private check."
+                        category = "GROUP_MODE_EXIT"
                     elif command["kind"] == "menu":
-                        message = "JOVADO • GCD in this group\n\nSend /gcd, then send a stock symbol. Your result is available only to you through a private-view button."
-                        category = "GCD_GROUP_HELP"
+                        message = (
+                            "JOVADO • Research in this group\n\n"
+                            "GCD: send /gcd, then a stock symbol.\n"
+                            "Seasonality: send /seasonality RELIANCE directly; it stays visible only to you.\n\n"
+                            "Use /menu in your personal JOVADO chat for the full guide."
+                        )
+                        category = "GROUP_HELP"
                     elif command["kind"] == "gcd" and not command["symbol"]:
                         _set_group_gcd_mode(db, command["sender_id"], command["chat_id"])
                         message = _group_mode_started_message()
@@ -800,8 +1864,23 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                             counts["failed"] += 1
                         continue
                     elif command["kind"] == "symbol":
-                        message = "JOVADO • Choose a research mode\n\nStart with /gcd, then type one stock symbol, for example RELIANCE."
-                        category = "GCD_GROUP_MODE_REQUIRED"
+                        # Do not create a public group trace for an accidental
+                        # bare symbol. The direct Seasonality form preserves
+                        # requester-only privacy; GCD can still be started
+                        # explicitly with /gcd.
+                        message = (
+                            "JOVADO • Choose a private research command\n\n"
+                            "Seasonality: /seasonality RELIANCE\n"
+                            "GCD: /gcd RELIANCE"
+                        )
+                        if _record_ephemeral_reply(
+                            db, group, command["sender_id"], update_id, 1,
+                            "GROUP_MODE_REQUIRED", message, client,
+                        ):
+                            counts["replied"] += 1
+                        else:
+                            counts["failed"] += 1
+                        continue
                     else:
                         counts["ignored"] += 1
                         continue
@@ -838,10 +1917,52 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                         counts["replied"] += 1
                     else:
                         counts["failed"] += 1
+                elif command["kind"] == "seasonality_plan":
+                    _seasonality_session(db, command["sender_id"], recipient)
+                    try:
+                        client.send_chat_action(recipient.chat_id)
+                    except TelegramBotError:
+                        pass
+                    sent = 0
+                    for part, message in enumerate(_planner_messages(scope=str(command.get("scope") or "LIQUID")), start=1):
+                        if _record_reply(db, recipient, update_id, "SEASONALITY_PLAN", message, client, part=part):
+                            sent += 1
+                        else:
+                            counts["failed"] += 1
+                    counts["replied"] += sent
+                elif command["kind"] == "seasonality":
+                    _seasonality_session(db, command["sender_id"], recipient)
+                    if not command["symbol"]:
+                        message = _seasonality_mode_message()
+                        category = "SEASONALITY_MODE_STARTED"
+                    else:
+                        try:
+                            client.send_chat_action(recipient.chat_id)
+                        except TelegramBotError:
+                            pass
+                        message, _ = _seasonality_stock_reply(
+                            db, command["symbol"], detail=str(command.get("view") or "quick") == "detail",
+                        )
+                        category = "SEASONALITY_STOCK"
+                    if _record_reply(db, recipient, update_id, category, message, client):
+                        counts["replied"] += 1
+                    else:
+                        counts["failed"] += 1
+                elif command["kind"] == "symbol" and _is_seasonality_mode(db, command["sender_id"], recipient.recipient_id):
+                    _seasonality_session(db, command["sender_id"], recipient)
+                    try:
+                        client.send_chat_action(recipient.chat_id)
+                    except TelegramBotError:
+                        pass
+                    message, _ = _seasonality_stock_reply(db, command["symbol"])
+                    if _record_reply(db, recipient, update_id, "SEASONALITY_STOCK", message, client):
+                        counts["replied"] += 1
+                    else:
+                        counts["failed"] += 1
                 elif command["kind"] == "symbol" and not _is_gcd_mode(db, command["sender_id"]):
                     message = (
                         "JOVADO • Choose a research mode\n\n"
-                        "Start with /gcd, then type one stock symbol, for example RELIANCE. "
+                        "Start with /gcd or /seasonality, then type one stock symbol, for example RELIANCE. "
                         "Use /exit when you are finished."
                     )
                     if _record_reply(db, recipient, update_id, "GCD_MODE_REQUIRED", message, client):

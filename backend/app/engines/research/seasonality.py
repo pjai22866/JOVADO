@@ -46,10 +46,10 @@ def _load_candidate_price_context(symbols: list[str]) -> dict[str, dict]:
         rows = con.execute(
             text(
                 """
-                SELECT symbol, date, open, high, low, close, volume, deliv_pct, name, sector
+                SELECT symbol, date, open, high, low, close, volume, deliv_pct, name, sector, industry
                 FROM (
                     SELECT p.symbol, p.date, p.open, p.high, p.low, p.close, p.volume, p.deliv_pct,
-                           n.name, s.sector,
+                           n.name, s.sector, s.industry,
                            ROW_NUMBER() OVER (PARTITION BY p.symbol ORDER BY p.date DESC) AS rank_desc
                     FROM india.prices p
                     LEFT JOIN india.nse_symbols n ON n.symbol = p.symbol
@@ -82,7 +82,7 @@ def _load_candidate_price_context(symbols: list[str]) -> dict[str, dict]:
     for row in rows:
         symbol = str(row["symbol"])
         grouped.setdefault(symbol, []).append(dict(row))
-        identity[symbol] = {"name": row["name"], "sector": row["sector"]}
+        identity[symbol] = {"name": row["name"], "sector": row["sector"], "industry": row["industry"]}
 
     result: dict[str, dict] = {}
     for symbol, values in grouped.items():
@@ -238,7 +238,7 @@ def get_stock_seasonality(symbol: str) -> list[dict]:
         df = pd.read_sql(
             text(
                 """
-                SELECT month, ret_pct
+                SELECT year, month, ret_pct
                 FROM india.monthly_returns
                 WHERE symbol = :symbol
                   AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
@@ -247,14 +247,103 @@ def get_stock_seasonality(symbol: str) -> list[dict]:
             con, params={"symbol": symbol})
     if len(df) == 0:
         return []
-    summary = df.groupby("month").agg(
+    grouped = df.groupby("month", sort=True)
+    summary = grouped.agg(
         avg_return=("ret_pct", "mean"),
         median_return=("ret_pct", "median"),
         win_rate=("ret_pct", lambda x: float((x > 0).sum()) / len(x) * 100),
         years=("ret_pct", "count"),
+        worst_return=("ret_pct", "min"),
+        best_return=("ret_pct", "max"),
     ).round(2).reset_index()
+
+    # Recent history is deliberately measured from each stock's latest
+    # completed observation.  This keeps a newer listing useful instead of
+    # comparing it against a calendar range it could never have traded in.
+    recent_3y: dict[int, float] = {}
+    recent_5y: dict[int, float] = {}
+    for month, values in grouped:
+        latest_year = int(values["year"].max())
+        recent_3y[int(month)] = float(values.loc[values["year"] >= latest_year - 2, "ret_pct"].mean())
+        recent_5y[int(month)] = float(values.loc[values["year"] >= latest_year - 4, "ret_pct"].mean())
+    summary["recent_3y"] = summary["month"].map(recent_3y).round(2)
+    summary["recent_5y"] = summary["month"].map(recent_5y).round(2)
     summary["month_name"] = summary["month"].apply(lambda m: MONTH_NAMES[m - 1])
     return summary.to_dict("records")
+
+
+def get_monthly_seasonality_universe(month: int, *, min_years: int = 3) -> dict:
+    """Return the complete stored monthly universe for Telegram planning.
+
+    Unlike the interactive workspace this function does not apply a score,
+    delivery, OBV, GCD, liquidity or F&O gate.  Those fields are attached as
+    context only, so a monthly Telegram plan can show every eligible seasonal
+    candidate before the reader decides what deserves closer review.
+    """
+    if month not in range(1, 13):
+        raise ValueError("month must be between 1 and 12")
+    min_years = max(1, min(int(min_years), 50))
+    with engine.connect() as con:
+        rows = con.execute(
+            text(
+                """
+                SELECT symbol,
+                       COUNT(ret_pct)::integer AS years,
+                       ROUND(AVG(ret_pct), 2) AS avg_return,
+                       ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ret_pct)::numeric, 2) AS median_return,
+                       ROUND(100.0 * AVG(CASE WHEN ret_pct > 0 THEN 1 ELSE 0 END), 1) AS win_rate,
+                       ROUND(MIN(ret_pct), 2) AS worst_return,
+                       ROUND(MAX(ret_pct), 2) AS best_return
+                FROM india.monthly_returns
+                WHERE month = :month
+                  AND (year, month) < (
+                    EXTRACT(YEAR FROM CURRENT_DATE)::integer,
+                    EXTRACT(MONTH FROM CURRENT_DATE)::integer
+                  )
+                GROUP BY symbol
+                HAVING COUNT(ret_pct) >= :min_years
+                ORDER BY symbol
+                """
+            ),
+            {"month": month, "min_years": min_years},
+        ).mappings().all()
+
+    candidates: list[dict] = []
+    for record in rows:
+        item = dict(record)
+        item["symbol"] = str(item["symbol"])
+        item["years"] = int(item["years"] or 0)
+        for key in ("avg_return", "median_return", "win_rate", "worst_return", "best_return"):
+            item[key] = float(item[key]) if item.get(key) is not None else None
+        item["evidence_tier"] = _evidence_tier(item["years"])
+        candidates.append(item)
+
+    # Context batching avoids a slow query per stock while retaining the
+    # complete candidate universe.  It is never used to remove a candidate.
+    price_context: dict[str, dict] = {}
+    gcd_context: dict[str, dict] = {}
+    symbols = [item["symbol"] for item in candidates]
+    for start in range(0, len(symbols), 350):
+        chunk = symbols[start:start + 350]
+        price_context.update(_load_candidate_price_context(chunk))
+        gcd_context.update(_load_gcd_context(chunk))
+    for item in candidates:
+        context = price_context.get(item["symbol"], {})
+        item["company_name"] = context.get("name")
+        item["sector"] = context.get("sector")
+        item["industry"] = context.get("industry")
+        item["price"] = context.get("price")
+        item["delivery"] = context.get("delivery")
+        item["fno"] = context.get("fno", {"status": "UNAVAILABLE", "eligible": None, "data_as_of": None})
+        item["gcd"] = gcd_context.get(item["symbol"], {"status": "NO_CYCLE", "data_as_of": None})
+    history_through = get_master_history_through()
+    return {
+        "month": month,
+        "month_name": MONTH_NAMES[month - 1],
+        "min_years": min_years,
+        "history_through": history_through.isoformat() if history_through else None,
+        "matches": candidates,
+    }
 
 
 def get_seasonality_workspace(
@@ -347,6 +436,7 @@ def get_seasonality_workspace(
         row["evidence_tier"] = _evidence_tier(int(row["years"]))
         row["company_name"] = context.get("name")
         row["sector"] = context.get("sector")
+        row["industry"] = context.get("industry")
         row["price"] = context.get("price")
         row["delivery"] = context.get("delivery")
         row["fno"] = context.get("fno", {"status": "UNAVAILABLE", "eligible": None, "data_as_of": None})

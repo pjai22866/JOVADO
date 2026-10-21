@@ -192,15 +192,16 @@ def telegram_status(db: Session = Depends(get_db)):
     deliveries = db.scalars(select(TelegramDelivery).order_by(desc(TelegramDelivery.created_at)).limit(12)).all()
     configured = bool(_token())
     gcd_policy = db.get(TelegramAlertPolicy, GCD_POLICY_KEY)
+    automatic_alerts_enabled = bool(gcd_policy and gcd_policy.enabled)
     return {
         "configured": configured,
-        "mode": "GCD_AUTOMATION" if gcd_policy and gcd_policy.enabled else "MANUAL_TEST_ONLY",
-        "automatic_alerts_enabled": bool(gcd_policy and gcd_policy.enabled),
+        "mode": "GCD_AUTOMATION" if automatic_alerts_enabled else "MANUAL_TEST_ONLY",
+        "automatic_alerts_enabled": automatic_alerts_enabled,
         "gcd_policy": gcd_policy_payload(gcd_policy),
         "routing_policy": {
             "family_group": {
                 "mode": "GCD_RESEARCH_ONLY",
-                "allows": ["GCD research calendar", "GCD confirmation", "delivery / volume / OBV context", "general risk disclaimer"],
+                "allows": ["GCD research calendar", "delivery / volume / OBV context", "general risk disclaimer"],
                 "never_allows": ["portfolio", "quantity", "capital", "actual entries", "position stop loss", "partial exits", "P&L"],
             },
             "personal": {

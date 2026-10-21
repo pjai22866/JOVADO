@@ -39,9 +39,11 @@ def _universe() -> tuple[date | None, list[str]]:
     return latest, symbols
 
 
-def _histories(symbols: list[str]) -> tuple[dict[str, pd.DataFrame], dict[str, str | None]]:
+def _histories(
+    symbols: list[str],
+) -> tuple[dict[str, pd.DataFrame], dict[str, str | None], dict[str, str | None]]:
     if not symbols:
-        return {}, {}
+        return {}, {}, {}
     with engine.connect() as connection:
         rows = connection.execute(
             text(
@@ -60,7 +62,7 @@ def _histories(symbols: list[str]) -> tuple[dict[str, pd.DataFrame], dict[str, s
             {"symbols": symbols, "history_limit": HISTORY_LIMIT},
         ).mappings().all()
         sector_rows = connection.execute(
-            text("SELECT symbol, sector FROM india.sectors WHERE symbol = ANY(:symbols)"),
+            text("SELECT symbol, sector, industry FROM india.sectors WHERE symbol = ANY(:symbols)"),
             {"symbols": symbols},
         ).mappings().all()
 
@@ -74,11 +76,21 @@ def _histories(symbols: list[str]) -> tuple[dict[str, pd.DataFrame], dict[str, s
         for column in ("open", "high", "low", "close", "volume", "deliv_pct"):
             frame[column] = pd.to_numeric(frame[column], errors="coerce")
         frames[symbol] = frame.dropna(subset=["DATE", "open", "high", "low", "close"]).reset_index(drop=True)
-    return frames, {str(row["symbol"]): row["sector"] for row in sector_rows}
+    return (
+        frames,
+        {str(row["symbol"]): row["sector"] for row in sector_rows},
+        {str(row["symbol"]): row["industry"] for row in sector_rows},
+    )
 
 
-def _payload_with_sector(candidate: dict, sector: str | None) -> dict:
-    return {**candidate, "sector": sector}
+def _payload_with_identity(candidate: dict, sector: str | None, industry: str | None) -> dict:
+    """Keep the source classification beside a completed Radar observation.
+
+    Sector and industry remain owned by ``india.sectors``.  The values here are
+    a read-only snapshot so a completed Radar batch can always explain the
+    theme that was present when the batch ran.
+    """
+    return {**candidate, "sector": sector, "industry": industry}
 
 
 def run_gcd_cycle_radar_computation(*, horizon_days: int = RADAR_HORIZON_DAYS) -> dict:
@@ -86,7 +98,12 @@ def run_gcd_cycle_radar_computation(*, horizon_days: int = RADAR_HORIZON_DAYS) -
     # Official index history may have been refreshed immediately before this
     # job. Clear the lightweight in-process cache so every completed Radar
     # batch uses the same fresh benchmark data as the current price batch.
-    _cached_index_series.cache_clear()
+    # Older desktop processes cached this helper; newer ones deliberately
+    # read the just-refreshed local master every time. Support both without
+    # making a completed Radar batch fail during a rolling upgrade.
+    clear_cache = getattr(_cached_index_series, "cache_clear", None)
+    if callable(clear_cache):
+        clear_cache()
     started = time.monotonic()
     as_of_date, symbols = _universe()
     if as_of_date is None:
@@ -107,7 +124,7 @@ def run_gcd_cycle_radar_computation(*, horizon_days: int = RADAR_HORIZON_DAYS) -
     candidates: list[dict] = []
 
     for batch in _chunks(symbols, BATCH_SIZE):
-        histories, sectors = _histories(batch)
+        histories, sectors, industries = _histories(batch)
         for symbol in batch:
             history = histories.get(symbol)
             if history is None or len(history) < 260:
@@ -127,7 +144,10 @@ def run_gcd_cycle_radar_computation(*, horizon_days: int = RADAR_HORIZON_DAYS) -
             if not symbol_candidates:
                 counts["no_window_count"] += 1
                 continue
-            selected_candidates = [_payload_with_sector(candidate, sectors.get(symbol)) for candidate in symbol_candidates]
+            selected_candidates = [
+                _payload_with_identity(candidate, sectors.get(symbol), industries.get(symbol))
+                for candidate in symbol_candidates
+            ]
             candidates.append({"symbol": symbol, "candidates": selected_candidates})
             counts["candidate_count"] += len(selected_candidates)
             for candidate in selected_candidates:

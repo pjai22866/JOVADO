@@ -11,6 +11,7 @@ from app.db.models.fo import FiiDii, FoCandle, FoOi
 from app.db.models.footprint_candle import FootprintCandle
 from app.db.models.footprint_level import FootprintLevel
 from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate, GcdCycleRadarRun
+from app.db.models.gcd_cycle_outcome import GcdCycleOutcome
 from app.db.models.index_constituents import IndexConstituent, IndexMeta
 from app.db.models.index_value_history import IndexValueHistory
 from app.db.models.index_participation_snapshot import IndexParticipationSnapshot
@@ -120,6 +121,7 @@ __all__ = [
     "FootprintLevel",
     "GcdCycleRadarRun",
     "GcdCycleRadarCandidate",
+    "GcdCycleOutcome",
     "ChartDrawing",
     "SetupMonitorState",
     "SetupMonitorEvent",

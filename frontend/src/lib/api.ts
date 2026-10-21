@@ -391,8 +391,14 @@ export function getGcdCycleReport(symbol: string, cycleId?: string, reviewYear?:
   return apiFetch(`/api/research/gcd/${encodeURIComponent(symbol.trim().toUpperCase())}${query ? `?${query}` : ""}`);
 }
 
-export function getGcdCycleRadar(horizonDays = 30, stage: "all" | "ready" | "watch" | "cycle" = "all"): Promise<GcdCycleRadar> {
-  return apiFetch(`/api/research/gcd/radar?horizon_days=${horizonDays}&stage=${stage}`);
+export function getGcdCycleRadar(
+  horizonDays = 30,
+  stage: "all" | "ready" | "watch" | "cycle" = "all",
+  cycleMonth?: number,
+): Promise<GcdCycleRadar> {
+  const query = new URLSearchParams({ horizon_days: String(horizonDays), stage });
+  if (cycleMonth != null) query.set("cycle_month", String(cycleMonth));
+  return apiFetch(`/api/research/gcd/radar?${query.toString()}`);
 }
 
 export function getFoSnapshot(symbol: string): Promise<FoSnapshot> {
@@ -760,22 +766,24 @@ export type TelegramDelivery = {
   created_at: string | null;
 };
 
+export type TelegramResearchPolicy = {
+  policy_key: string;
+  enabled: boolean;
+  personal_enabled: boolean;
+  group_enabled: boolean;
+  monthly_plan_enabled: boolean;
+  upcoming_enabled: boolean;
+  focus_enabled: boolean;
+  active_priority_enabled: boolean;
+  schedule: Record<string, string>;
+  gate: Record<string, string>;
+};
+
 export type TelegramStatus = {
   configured: boolean;
   mode: "MANUAL_TEST_ONLY" | "GCD_AUTOMATION";
   automatic_alerts_enabled: boolean;
-  gcd_policy: {
-    policy_key: string;
-    enabled: boolean;
-    personal_enabled: boolean;
-    group_enabled: boolean;
-    monthly_plan_enabled: boolean;
-    upcoming_enabled: boolean;
-    focus_enabled: boolean;
-    active_priority_enabled: boolean;
-    schedule: Record<string, string>;
-    gate: Record<string, string>;
-  };
+  gcd_policy: TelegramResearchPolicy;
   routing_policy: {
     family_group: { mode: string; allows: string[]; never_allows: string[] };
     personal: { mode: string; allows: string[] };
@@ -789,15 +797,7 @@ export function getTelegramStatus(): Promise<TelegramStatus> {
   return apiFetch("/api/notifications/telegram");
 }
 
-export function updateGcdTelegramPolicy(payload: {
-  enabled: boolean;
-  personal_enabled: boolean;
-  group_enabled: boolean;
-  monthly_plan_enabled: boolean;
-  upcoming_enabled: boolean;
-  focus_enabled: boolean;
-  active_priority_enabled: boolean;
-}): Promise<TelegramStatus["gcd_policy"]> {
+export function updateGcdTelegramPolicy(payload: Omit<TelegramResearchPolicy, "policy_key" | "schedule" | "gate">): Promise<TelegramStatus["gcd_policy"]> {
   return apiFetch("/api/notifications/telegram/gcd-policy", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },

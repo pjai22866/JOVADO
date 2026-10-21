@@ -75,3 +75,16 @@ def test_snapshot_uses_the_same_prior_session_baseline_for_dry_up_and_participat
     assert snapshot["volume"]["dry_up"]["consecutive_days"] == 3
     assert snapshot["participation"]["volume"]["dry_up"] == snapshot["volume"]["dry_up"]
     assert snapshot["participation"]["confidence"]["total"] == 4
+
+
+def test_snapshot_normalises_mixed_numeric_values_before_calculating_obv() -> None:
+    """Telegram reads ORM values that can be Decimal/string object columns."""
+    history = _history([40.0] * 21).astype({"close": "object", "volume": "object"})
+    history.loc[0, "close"] = "101.0"
+    history.loc[1, "close"] = "102.0"
+    history.loc[0, "volume"] = "100000"
+
+    snapshot = build_delivery_snapshot(history)
+
+    assert snapshot["status"] == "READY"
+    assert snapshot["obv"]["trend"] == "RISING"

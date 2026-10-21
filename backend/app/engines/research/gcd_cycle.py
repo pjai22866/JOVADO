@@ -541,9 +541,31 @@ def _cached_index_series(index_name: str) -> pd.Series:
 def _relative_to_index(history: pd.DataFrame, index_name: str) -> dict:
     benchmark = _cached_index_series(index_name)
     stock = pd.Series(history["close"].astype(float).to_list(), index=pd.to_datetime(history["DATE"]), dtype=float)
+    stock_as_of = stock.index[-1].date() if not stock.empty else None
+    benchmark_as_of = benchmark.index[-1].date() if not benchmark.empty else None
+    if benchmark.empty or benchmark_as_of != stock_as_of:
+        return {
+            "status": "UNAVAILABLE",
+            "index_name": index_name,
+            "sessions": 0,
+            "stock_return_pct": None,
+            "index_return_pct": None,
+            "outperformance_pct": None,
+            "data_as_of": benchmark_as_of.isoformat() if benchmark_as_of else None,
+            "reason": (
+                "Official benchmark history has not reached the same completed session as this stock. "
+                f"Stock: {stock_as_of.isoformat() if stock_as_of else 'unavailable'}; "
+                f"benchmark: {benchmark_as_of.isoformat() if benchmark_as_of else 'unavailable'}."
+            ),
+        }
     joined = pd.concat({"stock": stock, "benchmark": benchmark}, axis=1, join="inner").dropna().tail(DECISION_LOOKBACK_SESSIONS + 1)
     if len(joined) < 6:
-        return {"status": "UNAVAILABLE", "index_name": index_name, "sessions": 0, "stock_return_pct": None, "index_return_pct": None, "outperformance_pct": None}
+        return {
+            "status": "UNAVAILABLE", "index_name": index_name, "sessions": 0,
+            "stock_return_pct": None, "index_return_pct": None, "outperformance_pct": None,
+            "data_as_of": benchmark_as_of.isoformat() if benchmark_as_of else None,
+            "reason": "At least six same-date completed stock and benchmark closes are required for relative strength.",
+        }
     stock_return = (joined["stock"].iloc[-1] / joined["stock"].iloc[0] - 1) * 100
     index_return = (joined["benchmark"].iloc[-1] / joined["benchmark"].iloc[0] - 1) * 100
     return {
@@ -553,6 +575,7 @@ def _relative_to_index(history: pd.DataFrame, index_name: str) -> dict:
         "stock_return_pct": _number(stock_return),
         "index_return_pct": _number(index_return),
         "outperformance_pct": _number(stock_return - index_return),
+        "data_as_of": benchmark_as_of.isoformat() if benchmark_as_of else None,
     }
 
 
@@ -597,7 +620,7 @@ def _sector_context(symbol: str, history: pd.DataFrame) -> dict:
     }
 
 
-def _benchmark_regime(index_name: str | None, direction: str) -> dict:
+def _benchmark_regime(index_name: str | None, direction: str, *, expected_as_of: date | None = None) -> dict:
     """Classify the current benchmark state from already-cached closes only."""
     if not index_name:
         return {
@@ -607,6 +630,17 @@ def _benchmark_regime(index_name: str | None, direction: str) -> dict:
         }
     series = _cached_index_series(index_name).dropna()
     observations = int(len(series))
+    data_as_of = series.index[-1].date() if observations else None
+    if expected_as_of and data_as_of != expected_as_of:
+        return {
+            "status": "UNAVAILABLE", "index_name": index_name, "close": None, "ma20": None, "ma50": None,
+            "history_observations": observations, "required_observations": 50,
+            "data_as_of": data_as_of.isoformat() if data_as_of else None,
+            "reason": (
+                "Official benchmark is not yet aligned with the stock's completed session: "
+                f"expected {expected_as_of.isoformat()}, found {data_as_of.isoformat() if data_as_of else 'unavailable'}."
+            ),
+        }
     if len(series) < 50:
         return {
             "status": "UNAVAILABLE", "index_name": index_name, "close": None, "ma20": None, "ma50": None,
@@ -637,9 +671,14 @@ def _benchmark_regime(index_name: str | None, direction: str) -> dict:
 
 def _market_regime(history: pd.DataFrame, direction: str, sector: dict) -> dict:
     """Expose market and sector support without letting them rewrite history."""
-    market = _benchmark_regime("Nifty 50", direction)
+    stock_as_of = pd.Timestamp(history.iloc[-1]["DATE"]).date()
+    market = _benchmark_regime("Nifty 50", direction, expected_as_of=stock_as_of)
     sector_benchmark = (sector.get("sector_relative") or {}).get("index_name")
-    sector_regime = _benchmark_regime(str(sector_benchmark) if sector_benchmark else None, direction)
+    sector_regime = _benchmark_regime(
+        str(sector_benchmark) if sector_benchmark else None,
+        direction,
+        expected_as_of=stock_as_of,
+    )
     statuses = [market["status"], sector_regime["status"]]
     if "AGAINST" in statuses:
         overall = "AGAINST"
@@ -709,7 +748,102 @@ def _decision_plan(cycle: dict, technical: dict) -> dict:
     }
 
 
-def _research_summary(*, plan: dict, technical: dict, validation: dict, market_regime: dict, participation: dict) -> str:
+def _confirmation_scorecard(*, validation: dict, seasonality: dict, technical: dict, market_regime: dict, participation: dict) -> dict:
+    """Expose the independent evidence behind a current GCD review.
+
+    This is deliberately a named-check scorecard, rather than another hidden
+    trading score.  It never changes the calendar cycle's historical ranking;
+    it only makes the current review conditions readable in one place.
+    """
+    checks: list[dict] = []
+
+    validation_status = str(validation.get("status") or "UNPROVEN")
+    checks.append({
+        "key": "historical",
+        "label": "Held-out cycle evidence",
+        "status": "SUPPORTING" if validation_status == "VALIDATED" else "CAUTION" if validation_status == "UNPROVEN" else "CONFLICTING",
+        "detail": "Newest completed years confirmed the cycle." if validation_status == "VALIDATED" else validation.get("reason") or "Independent validation is not available yet.",
+    })
+
+    seasonal_status = str(seasonality.get("status") or "INSUFFICIENT")
+    checks.append({
+        "key": "seasonality",
+        "label": "Independent seasonality",
+        "status": "SUPPORTING" if seasonal_status == "ALIGNED" else "CAUTION" if seasonal_status in {"PARTIAL", "INSUFFICIENT"} else "CONFLICTING",
+        "detail": seasonality.get("summary") or "No separate full-month seasonal audit is available.",
+    })
+
+    daily = str((technical.get("daily") or {}).get("cycle_alignment") or "UNAVAILABLE")
+    weekly = str((technical.get("weekly") or {}).get("cycle_alignment") or "UNAVAILABLE")
+    technical_status = "SUPPORTING" if daily == weekly == "ALIGNED" else "CONFLICTING" if "CONFLICTING" in {daily, weekly} else "CAUTION"
+    checks.append({
+        "key": "technical",
+        "label": "Daily / Weekly structure",
+        "status": technical_status,
+        "detail": f"Daily {daily.lower().replace('_', ' ')} · Weekly {weekly.lower().replace('_', ' ')}.",
+    })
+
+    delivery = participation.get("delivery") or {}
+    pre_cycle = participation.get("pre_cycle_delivery") or {}
+    obv = participation.get("obv") or {}
+    reaction = participation.get("reaction") or {}
+    has_negative_participation = pre_cycle.get("signal") == "FADING" or obv.get("trend") == "FALLING" or reaction.get("label") == "DISTRIBUTION"
+    has_positive_participation = pre_cycle.get("signal") == "BUILDING" or obv.get("trend") == "RISING" or reaction.get("label") == "ACCUMULATION"
+    checks.append({
+        "key": "participation",
+        "label": "Delivery, volume & OBV",
+        "status": "CONFLICTING" if has_negative_participation else "SUPPORTING" if has_positive_participation else "CAUTION",
+        "detail": f"Delivery {str(delivery.get('trend') or 'unavailable').lower()} · pre-cycle {str(pre_cycle.get('signal') or 'unavailable').lower()} · OBV {str(obv.get('trend') or 'unavailable').lower()} · price/volume {str(reaction.get('label') or 'unavailable').lower()}.",
+    })
+
+    regime = str(market_regime.get("overall") or "NEUTRAL")
+    checks.append({
+        "key": "market_regime",
+        "label": "Market & sector regime",
+        "status": "SUPPORTING" if regime == "SUPPORTIVE" else "CONFLICTING" if regime == "AGAINST" else "CAUTION",
+        "detail": (market_regime.get("note") or "Current benchmark context is separate from the historical cycle score."),
+    })
+
+    supporting = sum(check["status"] == "SUPPORTING" for check in checks)
+    conflicting = sum(check["status"] == "CONFLICTING" for check in checks)
+    waiting = sum(check["status"] == "CAUTION" for check in checks)
+    overall = "CONFIRMED" if supporting >= 4 and conflicting == 0 else "BUILDING" if supporting >= 3 and conflicting == 0 else "CAUTION"
+    return {
+        "status": overall,
+        "supporting_checks": supporting,
+        "caution_checks": waiting,
+        "conflicting_checks": conflicting,
+        "checks": checks,
+        "note": "This scorecard is a transparent research checklist. It does not alter the historical GCD score, create an order, or give a price level.",
+    }
+
+
+def _research_summary_snapshot(*, plan: dict, technical: dict, market_regime: dict, seasonality: dict, confirmation: dict, outcome_tracking: dict | None = None) -> dict:
+    """Return the few current checks that matter at a glance.
+
+    This is deliberately a labelled summary, rather than a second ranking
+    system.  The detailed evidence cards remain the source of explanation.
+    """
+    participation_check = next(
+        (check for check in confirmation.get("checks") or [] if check.get("key") == "participation"),
+        {},
+    )
+    current_outcome = (outcome_tracking or {}).get("current") or {}
+    return {
+        "status": confirmation.get("status") or "CAUTION",
+        "supporting_checks": int(confirmation.get("supporting_checks") or 0),
+        "total_checks": len(confirmation.get("checks") or []),
+        "seasonality": seasonality.get("status") or "INSUFFICIENT",
+        "daily_alignment": ((technical.get("daily") or {}).get("cycle_alignment") or "UNAVAILABLE"),
+        "weekly_alignment": ((technical.get("weekly") or {}).get("cycle_alignment") or "UNAVAILABLE"),
+        "participation": participation_check.get("status") or "CAUTION",
+        "market_regime": market_regime.get("overall") or "NEUTRAL",
+        "outcome": current_outcome.get("status") or (outcome_tracking or {}).get("status") or "WAITING",
+        "posture": plan.get("posture") or "PREPARE",
+    }
+
+
+def _research_summary(*, plan: dict, technical: dict, validation: dict, market_regime: dict, participation: dict, seasonality: dict | None = None, confirmation: dict | None = None, outcome_tracking: dict | None = None) -> str:
     """Return one plain-language research line shared by the GCD detail view.
 
     This is a compact orientation aid, not another score.  It deliberately
@@ -768,10 +902,17 @@ def _research_summary(*, plan: dict, technical: dict, validation: dict, market_r
 
     posture = plan.get("posture")
     action_text = "continue a current review" if posture == "ACTIVE_REVIEW" else "prepare a watchlist only"
-    return f"{validation_text}; {regime_text}; {technical_text}; {delivery_text}, while {pre_cycle_text} — {action_text}."
+    scorecard_text = ""
+    if confirmation:
+        total_checks = len(confirmation.get("checks") or [])
+        scorecard_text = f" {confirmation.get('supporting_checks', 0)}/{total_checks or 5} current checks are supporting."
+    seasonality_text = f" Seasonality is {str((seasonality or {}).get('status') or 'insufficient').lower()}." if seasonality is not None else ""
+    outcome = ((outcome_tracking or {}).get("current") or {}).get("status") or (outcome_tracking or {}).get("status")
+    outcome_text = f" Live outcome audit is {str(outcome).lower()}." if outcome else ""
+    return f"{validation_text}; {regime_text}; {technical_text}; {delivery_text}, while {pre_cycle_text} — {action_text}.{scorecard_text}{seasonality_text}{outcome_text}"
 
 
-def _decision_context(symbol: str, history: pd.DataFrame, cycle: dict) -> dict:
+def _decision_context(symbol: str, history: pd.DataFrame, cycle: dict, *, outcome_tracking: dict | None = None) -> dict:
     technical = _technical_context(history, cycle["direction"])
     sector = _sector_context(symbol, history)
     plan = _decision_plan(cycle, technical)
@@ -779,6 +920,14 @@ def _decision_context(symbol: str, history: pd.DataFrame, cycle: dict) -> dict:
     risk_profile = cycle.get("risk_profile") or _risk_profile(cycle.get("annual_results") or [])
     market_regime = _market_regime(history, cycle["direction"], sector)
     participation = _participation_context(history, cycle)
+    seasonality = _seasonality_confirmation(history, cycle)
+    confirmation = _confirmation_scorecard(
+        validation=validation,
+        seasonality=seasonality,
+        technical=technical,
+        market_regime=market_regime,
+        participation=participation,
+    )
     return {
         "summary": _research_summary(
             plan=plan,
@@ -786,6 +935,17 @@ def _decision_context(symbol: str, history: pd.DataFrame, cycle: dict) -> dict:
             validation=validation,
             market_regime=market_regime,
             participation=participation,
+            seasonality=seasonality,
+            confirmation=confirmation,
+            outcome_tracking=outcome_tracking,
+        ),
+        "research_summary": _research_summary_snapshot(
+            plan=plan,
+            technical=technical,
+            market_regime=market_regime,
+            seasonality=seasonality,
+            confirmation=confirmation,
+            outcome_tracking=outcome_tracking,
         ),
         "plan": plan,
         "technical": technical,
@@ -794,6 +954,7 @@ def _decision_context(symbol: str, history: pd.DataFrame, cycle: dict) -> dict:
         "risk_profile": risk_profile,
         "market_regime": market_regime,
         "participation": participation,
+        "confirmation": confirmation,
         "fno": _fo_context(symbol),
     }
 
@@ -824,6 +985,62 @@ def _review_candles(history: pd.DataFrame, annual: dict) -> list[dict]:
             "volume": int(row["volume"]) if pd.notna(row["volume"]) else None,
         })
     return out
+
+
+def _outcome_tracking(symbol: str, cycle_id: str, anchor_date: str) -> dict:
+    """Read persisted live-cycle follow-through without touching price data.
+
+    The tracker table may be absent only while a desktop instance is starting
+    before its migration has run.  In that narrow case the report stays fully
+    usable and honestly labels the audit as waiting instead of failing the
+    entire GCD explorer.
+    """
+    try:
+        anchor_year = date.fromisoformat(anchor_date).year
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    """
+                    SELECT window_year, calendar_anchor, direction, window_sessions, status,
+                           source_as_of, entry_date, exit_date, entry_close, exit_close,
+                           raw_return_pct, directed_return_pct, maximum_adverse_pct, outcome
+                    FROM india.gcd_cycle_outcomes
+                    WHERE symbol=:symbol AND cycle_id=:cycle_id
+                    ORDER BY window_year DESC
+                    LIMIT 6
+                    """
+                ),
+                {"symbol": symbol, "cycle_id": cycle_id},
+            ).mappings().all()
+    except Exception:
+        return {"status": "WAITING", "current": None, "recent": [], "note": "Outcome audit will appear after the next completed after-market refresh."}
+
+    def public(row: dict) -> dict:
+        return {
+            "window_year": int(row["window_year"]),
+            "calendar_anchor": row["calendar_anchor"].isoformat(),
+            "direction": row["direction"],
+            "window_sessions": int(row["window_sessions"]),
+            "status": row["status"],
+            "source_as_of": row["source_as_of"].isoformat(),
+            "entry_date": row["entry_date"].isoformat() if row["entry_date"] else None,
+            "exit_date": row["exit_date"].isoformat() if row["exit_date"] else None,
+            "entry_close": _number(row["entry_close"]),
+            "exit_close": _number(row["exit_close"]),
+            "raw_return_pct": _number(row["raw_return_pct"]),
+            "directed_return_pct": _number(row["directed_return_pct"]),
+            "maximum_adverse_pct": _number(row["maximum_adverse_pct"]),
+            "outcome": row["outcome"],
+        }
+
+    recent = [public(row) for row in rows]
+    current = next((row for row in recent if row["window_year"] == anchor_year), None)
+    return {
+        "status": "READY" if current else "WAITING",
+        "current": current,
+        "recent": recent,
+        "note": "Live follow-through is saved only for windows that entered the GCD review queue. It uses the same canonical daily prices and never changes historical cycle evidence.",
+    }
 
 
 def _cycle_candidates_from_history(history: pd.DataFrame, *, near_horizon_days: int | None = None) -> list[dict]:
@@ -963,6 +1180,13 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         # symbol's historical calculation during a conversation.
         public_cycle = _json_safe(cycle)
         participation = _participation_context(history, cycle)
+        confirmation = _confirmation_scorecard(
+            validation=cycle["validation"],
+            seasonality=seasonality,
+            technical=technical,
+            market_regime=market_regime,
+            participation=participation,
+        )
         rows.append({
             "symbol": symbol,
             "sector": sector.get("sector"),
@@ -992,6 +1216,7 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
             "validation": cycle["validation"],
             "risk_profile": cycle["risk_profile"],
             "market_regime": market_regime,
+            "confirmation": confirmation,
             "participation": {
                 "delivery": participation["delivery"],
                 "pre_cycle_delivery": participation["pre_cycle_delivery"],
@@ -1037,6 +1262,7 @@ def get_gcd_cycle_report(symbol: str, cycle_id: str | None = None, review_year: 
     review = next(item for item in annual if item["year"] == selected_year)
     public_cycles = [{key: value for key, value in item.items() if key not in {"annual_results", "unavailable_years"}} for item in candidates]
     public_annual = [{key: value for key, value in item.items() if not key.startswith("window_") and key not in {"entry_open", "entry_low", "entry_high", "entry_close", "exit_close", "min_low", "max_high"}} for item in annual]
+    outcome_tracking = _outcome_tracking(symbol, selected["cycle_id"], selected["anchor_date"])
     return {
         "symbol": symbol,
         "data_as_of": as_of.isoformat(),
@@ -1066,7 +1292,8 @@ def get_gcd_cycle_report(symbol: str, cycle_id: str | None = None, review_year: 
             "candles": _review_candles(history, review),
         },
         "seasonality_confirmation": _seasonality_confirmation(history, selected),
+        "outcome_tracking": outcome_tracking,
         # Evidence is intentionally returned as separate named sections.  It
         # must not alter ranking or be mistaken for a hidden trading score.
-        "decision_context": _decision_context(symbol, history, selected),
+        "decision_context": _decision_context(symbol, history, selected, outcome_tracking=outcome_tracking),
     }
