@@ -62,11 +62,13 @@ weekly_market_report_runner="$runtime_scripts/run_weekly_market_report.sh"
 monthly_seasonality_runner="$runtime_scripts/run_monthly_seasonality_refresh.sh"
 fno_candle_refresh_runner="$runtime_scripts/run_fno_candle_refresh.sh"
 telegram_command_runner="$runtime_scripts/run_telegram_command_listener.sh"
+morning_market_pulse_runner="$runtime_scripts/run_morning_market_pulse.sh"
 market_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.market-refresh.plist"
 weekly_market_report_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.weekly-market-report.plist"
 monthly_seasonality_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.monthly-seasonality-refresh.plist"
 fno_candle_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.fno-candle-refresh.plist"
 telegram_command_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.telegram-commands.plist"
+morning_market_pulse_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.morning-market-pulse.plist"
 launch_agents_dir="/Users/jaimin/Library/LaunchAgents"
 # The launcher opens the currently active delivery page directly, so the user
 # never has to find an old tab or remember a long local URL after a restart.
@@ -282,7 +284,7 @@ if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$proje
   exit 1
 fi
 mkdir -p "$runtime_scripts"
-if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_daily_database_backup.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$project_dir/scripts/poll_telegram_commands.py" "$project_dir/scripts/run_telegram_command_poll.sh" "$project_dir/scripts/run_telegram_command_listener.sh" "$runtime_scripts/"; then
+if ! rsync -a "$project_dir/scripts/sync_sqlite_daily.py" "$project_dir/scripts/refresh_legacy_market_source.py" "$project_dir/scripts/maybe_run_market_refresh.py" "$project_dir/scripts/run_daily_market_refresh.sh" "$project_dir/scripts/run_daily_database_backup.sh" "$project_dir/scripts/run_weekly_market_report.sh" "$project_dir/scripts/run_monthly_seasonality_refresh.sh" "$project_dir/scripts/run_fno_candle_refresh.sh" "$project_dir/scripts/run_morning_market_pulse.sh" "$project_dir/scripts/poll_telegram_commands.py" "$project_dir/scripts/run_telegram_command_poll.sh" "$project_dir/scripts/run_telegram_command_listener.sh" "$runtime_scripts/"; then
   echo "JOVADO could not prepare its after-market refresh job."
   exit 1
 fi
@@ -292,6 +294,7 @@ chmod 700 "$weekly_market_report_runner"
 chmod 700 "$monthly_seasonality_runner"
 chmod 700 "$fno_candle_refresh_runner"
 chmod 700 "$telegram_command_runner"
+chmod 700 "$morning_market_pulse_runner"
 chmod 700 "$runtime_root"
 if [[ -f "$runtime_backend/.env" ]]; then chmod 600 "$runtime_backend/.env"; fi
 echo "Preparing database migrations..."
@@ -435,6 +438,35 @@ PLIST
   launchctl bootout "gui/$(id -u)" "$market_refresh_launch_agent" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$market_refresh_launch_agent" >/dev/null 2>&1 || \
     echo "JOVADO could not activate the after-market refresh schedule; it will retry on the next launch."
+
+  # One clear before-market planning message. The runner itself checks the
+  # official NSE calendar, so a weekday exchange holiday is skipped rather
+  # than sending an unnecessary notification.
+  cat > "$morning_market_pulse_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaimin.jovado.morning-market-pulse</string>
+  <key>ProgramArguments</key>
+  <array><string>$morning_market_pulse_runner</string></array>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>6</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>45</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/tmp/jovado-morning-market-pulse-launchd.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-morning-market-pulse-launchd.log</string>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$morning_market_pulse_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$morning_market_pulse_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the morning Market Pulse+ schedule; it will retry on the next launch."
 
   cat > "$weekly_market_report_launch_agent" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

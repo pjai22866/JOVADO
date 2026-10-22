@@ -17,6 +17,10 @@ from sqlalchemy.orm import Session
 
 from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate
 from app.db.models.telegram import TelegramAlertPolicy, TelegramDelivery, TelegramRecipient
+from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
+from app.engines.research.sector_stock_action_desk import get_sector_stock_action_desk
+from app.services.market_data_freshness import INDIA_TIME, market_source_freshness
+from app.services.market_reports import latest_market_report
 from app.services.telegram_bot import TelegramBotClient, TelegramBotError
 
 
@@ -34,6 +38,7 @@ class ResearchAlert:
 
 GCD_POLICY_KEY = "GCD_RESEARCH_AUTOMATION"
 SEASONALITY_POLICY_KEY = "SEASONALITY_MONTHLY_PLANNER"
+MARKET_PULSE_POLICY_KEY = "MARKET_PULSE_DAILY"
 
 
 def _telegram_date(value: object | None) -> str:
@@ -115,6 +120,30 @@ def get_or_create_seasonality_policy(db: Session) -> TelegramAlertPolicy:
     if policy is None:
         policy = TelegramAlertPolicy(
             policy_key=SEASONALITY_POLICY_KEY,
+            enabled=True,
+            personal_enabled=True,
+            group_enabled=True,
+            monthly_plan_enabled=True,
+            upcoming_enabled=False,
+            focus_enabled=False,
+            active_priority_enabled=False,
+        )
+        db.add(policy)
+        db.flush()
+    return policy
+
+
+def get_or_create_market_pulse_policy(db: Session) -> TelegramAlertPolicy:
+    """Create the approved daily Market Pulse+ delivery policy.
+
+    This is deliberately separate from GCD and Seasonality.  It carries
+    current market context only; it cannot change a historical GCD or
+    Seasonality result.
+    """
+    policy = db.get(TelegramAlertPolicy, MARKET_PULSE_POLICY_KEY)
+    if policy is None:
+        policy = TelegramAlertPolicy(
+            policy_key=MARKET_PULSE_POLICY_KEY,
             enabled=True,
             personal_enabled=True,
             group_enabled=True,
@@ -441,6 +470,310 @@ def _deliver_event(
     return {"sent": sent, "skipped": skipped, "failed": failed}
 
 
+def _market_sector_label(value: object | None) -> str:
+    """Keep the Telegram sector names short without creating a second map."""
+    label = str(value or "Sector unavailable").strip()
+    return label[6:] if label.lower().startswith("nifty ") else label
+
+
+def _market_pct(value: object | None) -> str:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{numeric:+.2f}%"
+
+
+def _market_row_groups(report: dict, action_desk: dict) -> tuple[list[dict], list[dict]]:
+    """Join report sectors to their existing constituent review rows in memory.
+
+    The report owns sector ranking and the Action Desk owns stock evidence.
+    This avoids persisting the same data twice merely for Telegram.
+    """
+    rows = list(action_desk.get("rows") or []) if isinstance(action_desk, dict) else []
+
+    def groups(side: str, sectors: object) -> list[dict]:
+        selected: list[dict] = []
+        for sector in list(sectors or [])[:3]:
+            if not isinstance(sector, dict):
+                continue
+            index_name = str(sector.get("index_name") or "")
+            stock_rows = [
+                row for row in rows
+                if row.get("side") == side and str(row.get("sector") or "") == index_name
+            ][:2]
+            selected.append({"sector": sector, "stocks": stock_rows})
+        return selected
+
+    return groups("BULLISH", report.get("primary_leaders")), groups("BEARISH", report.get("primary_laggards"))
+
+
+def _market_mood(leaders: list[dict], laggards: list[dict]) -> tuple[str, str]:
+    positive = len([item for item in leaders if float(item.get("sector", {}).get("outperformance_pct") or 0) > 0])
+    negative = len([item for item in laggards if float(item.get("sector", {}).get("outperformance_pct") or 0) < 0])
+    if positive >= 3 and negative <= 1:
+        return "🟢 Constructive", "Leadership is broad enough to prioritise strong sectors for chart review."
+    if positive and negative:
+        return "🟡 Selective", "Strength is concentrated. Review leaders first and keep weak sectors on caution."
+    if negative:
+        return "🔴 Defensive", "Weak-sector pressure is dominant; keep new research selective."
+    return "⚪ Building", "Sector leadership is still building from the completed local data."
+
+
+def _compose_market_pulse_map(
+    report: dict,
+    leaders: list[dict],
+    laggards: list[dict],
+    as_of: date,
+    *,
+    morning_date: date | None = None,
+) -> str:
+    mood, guidance = _market_mood(leaders, laggards)
+    title = "Morning Market Pulse+" if morning_date else "Market Pulse+"
+    title_date = morning_date or as_of
+    lines = [
+        f"📊 JOVADO • {title} · {_telegram_date(title_date)}",
+        "",
+        f"🟢 Data verified: {_telegram_date(as_of)} close · {report.get('basis', {}).get('primary_window_days', 20)}D sector map",
+        f"{mood} MARKET MOOD",
+        guidance,
+        "",
+        "🟢 LEADING SECTORS · vs Nifty",
+    ]
+    if leaders:
+        for rank, group in enumerate(leaders, start=1):
+            sector = group["sector"]
+            names = " · ".join(str(row.get("symbol")) for row in group["stocks"] if row.get("symbol"))
+            line = f"{rank}. {_market_sector_label(sector.get('index_name'))} · {_market_pct(sector.get('outperformance_pct'))}"
+            lines.append(line)
+            lines.append(f"   {names}" if names else "   Stock review list is still building for this sector.")
+    else:
+        lines.append("No positive sector leadership is confirmed in the completed local data.")
+
+    lines.extend(["", "🔴 WEAK SECTORS · vs Nifty"])
+    if laggards:
+        for rank, group in enumerate(laggards, start=1):
+            sector = group["sector"]
+            names = " · ".join(str(row.get("symbol")) for row in group["stocks"] if row.get("symbol"))
+            line = f"{rank}. {_market_sector_label(sector.get('index_name'))} · {_market_pct(sector.get('outperformance_pct'))}"
+            lines.append(line)
+            lines.append(f"   {names}" if names else "   Stock review list is still building for this sector.")
+    else:
+        lines.append("No weak sector is confirmed in the completed local data.")
+
+    lines.extend([
+        "",
+        "Weak-sector names are caution context, not short calls.",
+        "Research context only — review the live chart and your own risk before acting.",
+    ])
+    return "\n".join(lines)
+
+
+def _compose_market_research_queue(
+    leaders: list[dict],
+    laggards: list[dict],
+    as_of: date,
+    *,
+    morning_date: date | None = None,
+) -> str:
+    """Make the second daily message a short stock review queue, never a trade list."""
+    seen = set()
+    def unique_rows(groups, limit):
+        rows = []
+        for group in groups:
+            for row in group['stocks']:
+                if row.get('symbol') not in seen and len(rows) < limit:
+                    seen.add(row.get('symbol'))
+                    rows.append(row)
+        return rows
+    bullish_rows = unique_rows(leaders, 4)
+    bearish_rows = unique_rows(laggards, 2)
+    lines = [
+        f"🎯 JOVADO • Today's Research Queue · {_telegram_date(morning_date or as_of)}",
+        f"Verified close: {_telegram_date(as_of)}",
+        "",
+        "🟢 REVIEW INSIDE LEADING SECTORS",
+    ]
+    if bullish_rows:
+        for rank, row in enumerate(bullish_rows, start=1):
+            lines.extend([
+                f"{rank}. {row.get('symbol', 'SYMBOL')} · {_market_sector_label(row.get('sector'))}",
+                f"   vs Nifty {_market_pct(row.get('vs_nifty_pct'))} · vs sector {_market_pct(row.get('vs_sector_pct'))}",
+            ])
+    else:
+        lines.append("No confirmed leading-sector stock rows are ready yet.")
+
+    lines.extend(["", "🔴 WEAK-SECTOR CAUTION"])
+    if bearish_rows:
+        for row in bearish_rows:
+            lines.append(
+                f"• {row.get('symbol', 'SYMBOL')} · {_market_sector_label(row.get('sector'))} · vs Nifty {_market_pct(row.get('vs_nifty_pct'))}"
+            )
+    else:
+        lines.append("No confirmed weak-sector stock rows are ready yet.")
+
+    lines.extend([
+        "",
+        "Next: open the stock chart/Research page before any decision.",
+        "Flow Watch below shows delivery, OBV, volume and liquidity evidence.",
+        "Research queue only — not an automatic buy, sell or short call.",
+    ])
+    return "\n".join(lines)
+
+
+def _dispatch_market_pulse_for_completed_data(
+    db: Session,
+    token: str,
+    policy: TelegramAlertPolicy,
+    as_of: date,
+    *,
+    event_key_prefix: str,
+    morning_date: date | None = None,
+) -> dict[str, object]:
+    report = latest_market_report("DAILY")
+    if not report or report.get("status") not in {"COMPLETED", "PARTIAL"}:
+        return {"status": "SKIPPED", "reason": "No completed daily market report is available."}
+    try:
+        report_date = date.fromisoformat(str(report.get("market_date") or ""))
+    except ValueError:
+        return {"status": "SKIPPED", "reason": "The latest daily market report has no valid market date."}
+    if report_date != as_of:
+        return {
+            "status": "SKIPPED",
+            "reason": f"The latest market report is for {report_date.isoformat()}, not the fresh {as_of.isoformat()} session.",
+        }
+
+    from app.services.telegram_research_workflow import market_stock_rows
+    action_desk = market_stock_rows(db, report, as_of)
+    leaders, laggards = _market_row_groups(report, action_desk)
+    from app.services.telegram_research_workflow import index_overview, daily_flow_sections
+    overview = _compose_market_pulse_map(report, leaders, laggards, as_of, morning_date=morning_date)
+    overview += "\n\n" + index_overview(db, as_of)
+    queue = _compose_market_research_queue(leaders, laggards, as_of, morning_date=morning_date)
+    queue_names = {r.get('symbol') for group in leaders + laggards for r in group['stocks']}
+    queue += "\n\n" + "\n\n".join(daily_flow_sections(as_of, exclude_symbols=queue_names, max_names=2))
+    events = [
+        ("MARKET_PULSE_MAP", overview),
+        ("MARKET_PULSE_QUEUE", queue),
+    ]
+    outcomes: list[dict[str, object]] = []
+    for part, (category, message) in enumerate(events, start=1):
+        outcome = _deliver_event(
+            db,
+            token,
+            policy,
+            event_key=f"{event_key_prefix}:{part}",
+            category=category,
+            message=message,
+        )
+        outcomes.append({"part": part, "category": category, **outcome})
+    return {
+        "status": "READY",
+        "market_date": report_date.isoformat(),
+        "leaders": len(leaders),
+        "laggards": len(laggards),
+        "events": outcomes,
+    }
+
+
+def dispatch_daily_market_pulse(db: Session, token: str | None, as_of: date) -> dict[str, object]:
+    """Compatibility entry point for a manually requested completed-day Pulse."""
+    policy = get_or_create_market_pulse_policy(db)
+    if not policy.enabled:
+        return {"status": "DISABLED", "reason": "Daily Market Pulse+ is paused."}
+    if not token:
+        return {"status": "SKIPPED", "reason": "Telegram bot token is not configured."}
+    return _dispatch_market_pulse_for_completed_data(
+        db, token, policy, as_of, event_key_prefix=f"market-pulse:{as_of.isoformat()}"
+    )
+
+
+def _is_nse_market_day(day: date) -> bool:
+    try:
+        return build_nse_capital_market_calendar(day.year).session_for(day) is not None
+    except ValueError:
+        # The explicit calendar is always preferred.  Keep the morning
+        # heartbeat usable in a newly started calendar year until its official
+        # manifest is installed, without guessing a holiday-specific session.
+        return day.weekday() < 5
+
+
+def _compose_market_pulse_stale_status(freshness: dict, sent_on: date) -> str:
+    latest = freshness.get("latest_price_date") or "No confirmed local close"
+    expected = freshness.get("expected_market_date") or "Unavailable"
+    reason = freshness.get("reason") or "The latest completed session is not yet verified locally."
+    return "\n".join([
+        f"⚠️ JOVADO • Morning Data Status · {_telegram_date(sent_on)}",
+        "",
+        "No change in confirmed market data.",
+        "",
+        f"Last verified data: {_telegram_date(latest)}",
+        f"Expected completed session: {_telegram_date(expected)}",
+        f"Reason: {reason}",
+        "",
+        "Use the last confirmed Market Pulse as reference. JOVADO will retry the data refresh automatically after market, from 18:45 IST.",
+        "Status message only — no fresh sector or stock list is shown until the source is verified.",
+    ])
+
+
+def dispatch_morning_market_pulse(
+    db: Session,
+    token: str | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, object]:
+    """Deliver the user-approved 8:45 AM Market Pulse+ or an honest stale notice.
+
+    The morning schedule sends exactly one status for a market day: the two
+    fresh-data messages or one short pending-data message.  Event keys are
+    tied to the morning date, so launchd retries can never create duplicates.
+    """
+    local_now = (now or datetime.now(INDIA_TIME)).astimezone(INDIA_TIME)
+    sent_on = local_now.date()
+    if not _is_nse_market_day(sent_on):
+        return {"status": "SKIPPED", "reason": "NSE capital market is closed today."}
+
+    policy = get_or_create_market_pulse_policy(db)
+    if not policy.enabled:
+        return {"status": "DISABLED", "reason": "Daily Market Pulse+ is paused."}
+    if not token:
+        return {"status": "SKIPPED", "reason": "Telegram bot token is not configured."}
+
+    freshness = market_source_freshness(local_now)
+    if not freshness.get("fresh") or not freshness.get("latest_price_date"):
+        outcome = _deliver_event(
+            db,
+            token,
+            policy,
+            event_key=f"market-pulse-morning:{sent_on.isoformat()}:status",
+            category="MARKET_PULSE_STALE_STATUS",
+            message=_compose_market_pulse_stale_status(freshness, sent_on),
+        )
+        return {"status": "STALE_STATUS_SENT", "freshness": freshness, "events": [outcome]}
+
+    as_of = date.fromisoformat(str(freshness["latest_price_date"]))
+    result = _dispatch_market_pulse_for_completed_data(
+        db,
+        token,
+        policy,
+        as_of,
+        event_key_prefix=f"market-pulse-morning:{sent_on.isoformat()}",
+        morning_date=sent_on,
+    )
+    if result.get("status") == "SKIPPED":
+        # A fresh price date alone is insufficient when the derived sector
+        # report is missing. Still send the promised morning status.
+        pending = {**freshness, "reason": result.get("reason")}
+        outcome = _deliver_event(
+            db, token, policy,
+            event_key=f"market-pulse-morning:{sent_on.isoformat()}:status",
+            category="MARKET_PULSE_STALE_STATUS",
+            message=_compose_market_pulse_stale_status(pending, sent_on),
+        )
+        return {"status": "STALE_STATUS_SENT", "freshness": pending, "events": [outcome]}
+    return result
+
+
 def dispatch_gcd_cycle_alerts(db: Session, token: str | None, as_of: date) -> dict[str, object]:
     """Deliver deduplicated, policy-approved GCD research alerts.
 
@@ -536,7 +869,7 @@ def dispatch_seasonality_monthly_plan(db: Session, token: str | None, as_of: dat
     if not token:
         return {"status": "SKIPPED", "reason": "Telegram bot token is not configured."}
     next_month = (as_of.replace(day=28) + timedelta(days=4)).replace(day=1)
-    if (next_month - as_of).days > 7:
+    if as_of.day < 25:
         return {
             "status": "READY",
             "reason": "The monthly planner runs during the final 7 calendar days before the next month.",
@@ -545,9 +878,9 @@ def dispatch_seasonality_monthly_plan(db: Session, token: str | None, as_of: dat
     # Imported here to keep command processing independent from automatic
     # delivery during app startup. The function is pure formatting over the
     # canonical Seasonality engine; it performs no Telegram action itself.
-    from app.services.telegram_gcd_queries import _planner_messages
+    from app.services.telegram_research_workflow import stored_monthly_messages
 
-    messages = _planner_messages(target_month=next_month.month)
+    messages = stored_monthly_messages(db, next_month, as_of)
     outcomes: list[dict[str, object]] = []
     month_key = next_month.strftime("%Y-%m")
     for part, message in enumerate(messages, start=1):

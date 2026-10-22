@@ -7,6 +7,7 @@ can never unexpectedly send a message or place an order.
 from __future__ import annotations
 
 from typing import Any
+import time
 
 import httpx
 
@@ -21,7 +22,7 @@ class TelegramBotClient:
             raise TelegramBotError("Telegram bot token is not configured.")
         self._base_url = f"https://api.telegram.org/bot{token.strip()}"
 
-    def _request(self, endpoint: str, payload: dict[str, Any] | None = None, *, timeout_seconds: float = 12.0) -> Any:
+    def _request(self, endpoint: str, payload: dict[str, Any] | None = None, *, timeout_seconds: float = 12.0, _rate_limit_retry: bool = True) -> Any:
         try:
             with httpx.Client(timeout=timeout_seconds) as client:
                 response = client.post(f"{self._base_url}/{endpoint}", json=payload)
@@ -32,6 +33,11 @@ class TelegramBotClient:
             body = response.json()
         except ValueError as exc:
             raise TelegramBotError("Telegram returned an unreadable response.") from exc
+        if response.status_code == 429 and _rate_limit_retry:
+            delay = (body.get('parameters') or {}).get('retry_after')
+            if isinstance(delay, (int, float)) and 0 <= delay <= 60:
+                time.sleep(delay + 0.1)
+                return self._request(endpoint, payload, timeout_seconds=timeout_seconds, _rate_limit_retry=False)
         if not response.is_success or not body.get("ok"):
             raise TelegramBotError(str(body.get("description") or "Telegram rejected the request."))
         return body.get("result")
@@ -106,7 +112,7 @@ class TelegramBotClient:
                 # to the member who requested it. GCD retains its established
                 # public-command/private-result flow.
                 for command in scoped_commands:
-                    if command.get("command") == "seasonality":
+                    if command.get("command") in {"seasonality", "market", "flow", "research"}:
                         command["is_ephemeral"] = True
             payload: dict[str, Any] = {"commands": scoped_commands}
             if scope is not None:

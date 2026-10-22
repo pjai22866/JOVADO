@@ -145,3 +145,17 @@ def test_research_alert_message_has_research_context_but_no_private_trade_fields
     assert "Research alert only" in message
     assert "quantity" not in message.lower()
     assert "p&l" not in message.lower()
+
+
+def test_telegram_rate_limit_retries_once_using_provider_delay(monkeypatch):
+    calls = []
+    responses = iter([
+        httpx.Response(429, json={'ok': False, 'parameters': {'retry_after': 1}}),
+        httpx.Response(200, json={'ok': True, 'result': {'message_id': 80}}),
+    ])
+    monkeypatch.setattr(telegram_bot.httpx, 'Client', lambda **kwargs: FakeClient(responses, calls))
+    slept = []
+    monkeypatch.setattr(telegram_bot.time, 'sleep', slept.append)
+    assert TelegramBotClient('test:fixture').send_message('12345', 'Dated research') == '80'
+    assert len(calls) == 2
+    assert slept == [1.1]

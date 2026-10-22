@@ -58,7 +58,12 @@ def _ranking_for_window(days: int) -> dict:
     }
 
 
-def build_market_report(report_kind: str, *, generated_at: datetime | None = None) -> dict:
+def build_market_report(
+    report_kind: str,
+    *,
+    generated_at: datetime | None = None,
+    market_date: date | None = None,
+) -> dict:
     normalized_kind = report_kind.upper()
     if normalized_kind not in _WINDOWS_BY_KIND:
         raise ValueError("report_kind must be DAILY or WEEKLY")
@@ -69,7 +74,10 @@ def build_market_report(report_kind: str, *, generated_at: datetime | None = Non
     primary = next((window for window in windows if window["days"] == primary_days), windows[0])
     return {
         "report_kind": normalized_kind,
-        "market_date": now.date().isoformat(),
+        # A weekend/catch-up run can be generated after the market session it
+        # describes. Keep the report tied to the confirmed source date rather
+        # than silently labelling Friday's closes as Sunday's market data.
+        "market_date": (market_date or now.date()).isoformat(),
         "generated_at": now.isoformat(),
         "status": "COMPLETED" if len(available) == len(windows) else "PARTIAL" if available else "UNAVAILABLE",
         "basis": {
@@ -82,8 +90,13 @@ def build_market_report(report_kind: str, *, generated_at: datetime | None = Non
     }
 
 
-def generate_market_report(report_kind: str, *, source_refresh_run_id: str | None = None) -> dict:
-    report = build_market_report(report_kind)
+def generate_market_report(
+    report_kind: str,
+    *,
+    source_refresh_run_id: str | None = None,
+    market_date: date | None = None,
+) -> dict:
+    report = build_market_report(report_kind, market_date=market_date)
     report_id = str(uuid4())
     generated_at = datetime.now(_INDIA_TIME)
     with SessionLocal() as db:

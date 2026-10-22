@@ -3,13 +3,22 @@
 The bot token deliberately does not live in this database.  It remains in
 the local ``backend/.env`` file and is only read by the backend process.
 """
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, Date, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+
+
+class TelegramWatchlistState(Base):
+    """Last reviewed evidence, not a second copy of historical prices."""
+    __tablename__ = 'telegram_watchlist_state'
+    __table_args__ = {'schema': 'india'}
+    symbol: Mapped[str] = mapped_column(ForeignKey('india.manual_watchlist_items.symbol', ondelete='CASCADE'), primary_key=True)
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
 
 
 class TelegramRecipient(Base):

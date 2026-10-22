@@ -198,6 +198,14 @@ def telegram_status(db: Session = Depends(get_db)):
         "mode": "GCD_AUTOMATION" if automatic_alerts_enabled else "MANUAL_TEST_ONLY",
         "automatic_alerts_enabled": automatic_alerts_enabled,
         "gcd_policy": gcd_policy_payload(gcd_policy),
+        "research_schedule": {
+            "timezone": "Asia/Kolkata",
+            "market_pulse": "NSE market days 08:45; fresh overview + queue, or a dated pending-data status",
+            "gcd_weekend": "Saturday 09:00; next 14 calendar days",
+            "seasonality": "Once from the 25th through month-end, after verified daily refresh",
+            "watchlist": "After verified daily refresh; changes only, personal recipients only",
+            "support_resistance": "Excluded pending module review",
+        },
         "routing_policy": {
             "family_group": {
                 "mode": "GCD_RESEARCH_ONLY",

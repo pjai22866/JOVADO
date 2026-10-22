@@ -180,6 +180,7 @@ def _load_seasonal_window(symbols: list[str], month: int) -> dict[str, list[dict
                 """
                 SELECT symbol, month, COUNT(ret_pct)::integer AS years,
                        ROUND(AVG(ret_pct), 2) AS avg_return,
+                       ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ret_pct)::numeric, 2) AS median_return,
                        ROUND(100.0 * AVG(CASE WHEN ret_pct > 0 THEN 1 ELSE 0 END), 1) AS win_rate
                 FROM india.monthly_returns
                 WHERE symbol = ANY(:symbols)
@@ -200,6 +201,7 @@ def _load_seasonal_window(symbols: list[str], month: int) -> dict[str, list[dict
                 "month_name": MONTH_NAMES[item_month - 1],
                 "years": int(row["years"]) if row else 0,
                 "avg_return": float(row["avg_return"]) if row and row["avg_return"] is not None else None,
+                "median_return": float(row["median_return"]) if row and row["median_return"] is not None else None,
                 "win_rate": float(row["win_rate"]) if row and row["win_rate"] is not None else None,
             })
     return result

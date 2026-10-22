@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from app.services import market_reports
@@ -44,3 +44,15 @@ def test_report_is_honest_when_a_window_is_unavailable(monkeypatch):
     assert report["status"] == "PARTIAL"
     assert fifteen_day["available"] is False
     assert fifteen_day["leaders"] == []
+
+
+def test_report_can_keep_the_confirmed_source_date_on_a_later_catch_up_run(monkeypatch):
+    monkeypatch.setattr(market_reports, "get_sector_relative_strength", _rows)
+
+    report = market_reports.build_market_report(
+        "daily",
+        generated_at=datetime(2026, 10, 19, 18, 45, tzinfo=ZoneInfo("Asia/Kolkata")),
+        market_date=date(2026, 10, 16),
+    )
+
+    assert report["market_date"] == "2026-10-16"

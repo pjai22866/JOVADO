@@ -51,6 +51,8 @@ def _make_pipeline_fast(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _PIPELINE_STEPS:
         monkeypatch.setattr(daily_pipeline, name, lambda *_args, **_kwargs: {"ok": True})
     monkeypatch.setattr(daily_pipeline, "generate_market_report", lambda *_args, **_kwargs: {"status": "COMPLETED"})
+    monkeypatch.setattr(daily_pipeline, "dispatch_gcd_cycle_alerts", lambda *_args, **_kwargs: {"status": "READY"})
+    monkeypatch.setattr(daily_pipeline, "dispatch_seasonality_monthly_plan", lambda *_args, **_kwargs: {"status": "READY"})
     monkeypatch.setattr(
         daily_pipeline,
         "_market_source_freshness",
@@ -83,6 +85,7 @@ def test_daily_pipeline_records_a_completed_fresh_run(monkeypatch: pytest.Monkey
     assert finished.call_args.kwargs["summary"]["monthly_returns"] == {"ok": True}
     assert finished.call_args.kwargs["summary"]["nse_symbols"]["accepted_rows"] == 2691
     assert finished.call_args.kwargs["summary"]["daily_market_report"]["status"] == "COMPLETED"
+    assert finished.call_args.kwargs["summary"]["market_pulse_telegram_alerts"]["status"] == "QUEUED_FOR_MORNING"
 
 
 def test_daily_pipeline_marks_stale_source_without_discarding_existing_data(monkeypatch: pytest.MonkeyPatch):
@@ -118,6 +121,7 @@ def test_daily_pipeline_skips_expensive_scans_when_cash_source_is_not_fresh(monk
 
     assert summary["gcd_cycle_radar"]["status"] == "SKIPPED"
     assert summary["gcd_telegram_alerts"]["status"] == "SKIPPED"
+    assert summary["market_pulse_telegram_alerts"]["status"] == "SKIPPED"
     assert finished.call_args.kwargs["status"] == "COMPLETED_WITH_STALE_SOURCE"
 
 

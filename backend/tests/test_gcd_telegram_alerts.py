@@ -1,6 +1,9 @@
 from datetime import date
 
 from app.services.telegram_alerts import (
+    _compose_market_pulse_map,
+    _compose_market_research_queue,
+    _market_row_groups,
     _compose_active_priority,
     _compose_gcd_digest,
     _core_gcd,
@@ -90,3 +93,38 @@ def test_gcd_policy_defaults_to_paused_and_describes_calendar_schedule():
     assert "final 7 calendar days" in payload["schedule"]["monthly_plan"]
     assert "5 years" in payload["gate"]["historical_evidence"]
     assert "held-out validation" in payload["gate"]["historical_evidence"]
+
+
+def test_market_pulse_keeps_sector_rankings_and_stock_evidence_in_two_short_messages():
+    report = {
+        "basis": {"primary_window_days": 20},
+        "primary_leaders": [
+            {"index_name": "Nifty Energy", "outperformance_pct": 2.1},
+            {"index_name": "Nifty IT", "outperformance_pct": 1.2},
+        ],
+        "primary_laggards": [
+            {"index_name": "Nifty FMCG", "outperformance_pct": -1.5},
+        ],
+    }
+    action_desk = {
+        "rows": [
+            {"side": "BULLISH", "sector": "Nifty Energy", "symbol": "RELIANCE", "vs_nifty_pct": 4.3, "vs_sector_pct": 2.2},
+            {"side": "BULLISH", "sector": "Nifty Energy", "symbol": "ONGC", "vs_nifty_pct": 3.1, "vs_sector_pct": 1.3},
+            {"side": "BULLISH", "sector": "Nifty IT", "symbol": "INFY", "vs_nifty_pct": 2.2, "vs_sector_pct": 0.9},
+            {"side": "BEARISH", "sector": "Nifty FMCG", "symbol": "DABUR", "vs_nifty_pct": -3.3, "vs_sector_pct": -1.0},
+        ]
+    }
+
+    leaders, laggards = _market_row_groups(report, action_desk)
+    overview = _compose_market_pulse_map(report, leaders, laggards, date(2026, 10, 21))
+    queue = _compose_market_research_queue(leaders, laggards, date(2026, 10, 21))
+
+    assert "Market Pulse+ · 21-10-26" in overview
+    assert "Energy · +2.10%" in overview
+    assert "RELIANCE · ONGC" in overview
+    assert "FMCG · -1.50%" in overview
+    assert "DABUR" in overview
+    assert "Today's Research Queue · 21-10-26" in queue
+    assert "RELIANCE · Energy" in queue
+    assert "vs Nifty +4.30% · vs sector +2.20%" in queue
+    assert "automatic buy" in queue

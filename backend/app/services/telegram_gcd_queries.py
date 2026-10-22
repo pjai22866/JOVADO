@@ -48,6 +48,9 @@ logger = logging.getLogger(__name__)
 # This is intentionally a real menu, not a list of future promises.  New
 # commands join only once their backend logic and privacy rules exist.
 TELEGRAM_COMMANDS = [
+    {"command": "market", "description": "Latest verified market overview"},
+    {"command": "flow", "description": "Delivery, volume and OBV for a stock"},
+    {"command": "research", "description": "Combined dated stock research"},
     {"command": "gcd", "description": "Start GCD mode or check a symbol"},
     {"command": "seasonality", "description": "Check monthly history for a stock"},
     {"command": "menu", "description": "Show available JOVADO research modes"},
@@ -171,6 +174,10 @@ def suggest_symbols(query: str, symbols: list[str]) -> list[str]:
 def _help_message() -> str:
     return "\n".join([
         "JOVADO • Research menu",
+        "",
+        "Market: /market — verified indices and Flow Watch.",
+        "Flow: /flow — then symbols; Delivery, OBV and structure.",
+        "Combined: /research — then symbols; Flow + Seasonality + GCD.",
         "",
         "GCD",
         "• /gcd — then send symbols until /exit.",
@@ -1017,6 +1024,16 @@ def _planner_messages(*, target_month: int | None = None, scope: str = "LIQUID")
     remain explicitly available through plain Telegram commands.
     """
     scope = str(scope or "LIQUID").upper()
+    if scope == 'ALL':
+        from app.services.telegram_research_workflow import monthly_messages
+        from app.services.market_data_freshness import market_source_freshness
+        raw_date = market_source_freshness().get('latest_price_date')
+        if not raw_date:
+            return ['JOVADO • Seasonality Planner\nData as of: unavailable\nVerified price data is pending.']
+        today = datetime.now().date()
+        next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
+        target = next_month.replace(month=target_month) if target_month else next_month
+        return monthly_messages(target, date.fromisoformat(raw_date))
     if scope not in _PLANNER_SCOPES:
         scope = "LIQUID"
     planned_month = target_month or ((date.today().month % 12) + 1)
@@ -1730,6 +1747,9 @@ def _request_from_update(update: dict) -> dict | None:
         return None
     text = str(message.get("text") or "").strip()
     base = {"chat_id": str(chat["id"]), "chat_type": str(chat.get("type") or "private"), "sender_id": str(sender["id"]), "callback_id": None}
+    research_match = re.fullmatch(r"/(market|flow|research)(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z0-9&._-]{1,32}))?", text, re.IGNORECASE)
+    if research_match:
+        return {**base, "kind": research_match.group(1).lower(), "symbol": _normalise_symbol(research_match.group(2) or ""), "view": "quick", "exit": False}
     if _EXIT_COMMAND.fullmatch(text):
         return {**base, "kind": "exit", "symbol": "", "view": None, "exit": True}
     if _HELP_COMMAND.fullmatch(text):
@@ -1760,6 +1780,42 @@ def _request_from_update(update: dict) -> dict | None:
     if _SYMBOL.fullmatch(text):
         return {**base, "kind": "symbol", "symbol": _normalise_symbol(text), "view": "quick", "exit": False}
     return None
+
+
+def _extended_research_messages(db: Session, kind: str, symbol: str) -> list[str]:
+    from app.services.telegram_research_workflow import stock_snapshot, flow_card, index_overview, daily_flow_sections, split_messages
+    from app.services.market_data_freshness import market_source_freshness
+    freshness = market_source_freshness()
+    if kind == 'market':
+        raw_date = freshness.get('latest_price_date')
+        if not raw_date:
+            return ['📊 JOVADO • Market overview\nData as of: unavailable\nVerified data is pending.']
+        as_of = date.fromisoformat(raw_date)
+        sections = [index_overview(db, as_of)]
+        if freshness.get('fresh'):
+            from app.services.market_reports import latest_market_report
+            from app.services.telegram_research_workflow import market_stock_rows
+            from app.services.telegram_alerts import _market_row_groups, _compose_market_pulse_map, _compose_market_research_queue
+            report = latest_market_report('DAILY')
+            if report and report.get('market_date') == raw_date:
+                leaders, laggards = _market_row_groups(report, market_stock_rows(db, report, as_of))
+                sections.insert(0, _compose_market_pulse_map(report, leaders, laggards, as_of))
+                sections.append(_compose_market_research_queue(leaders, laggards, as_of))
+            sections.extend(daily_flow_sections(as_of))
+        else:
+            sections.insert(0, '⚠️ Historical view — ' + str(freshness.get('reason')))
+        return split_messages('📊 JOVADO • Market overview', sections, as_of)
+    if not symbol:
+        return [f'JOVADO • {kind.title()} mode ready\n\nType a stock symbol, for example RELIANCE. Keep sending symbols until /exit.\nEvery result shows its source date.']
+    snapshot = stock_snapshot(symbol)
+    if not snapshot.get('as_of'):
+        return [f'JOVADO • {symbol}\nData as of: unavailable\nNo exact stored symbol found. Check the NSE symbol spelling.']
+    sections = [flow_card(snapshot)]
+    if kind == 'research':
+        seasonality, _ = _seasonality_stock_reply(db, symbol)
+        _, gcd, _ = _reply_for_symbol(db, symbol, 'quick')
+        sections.extend([seasonality, gcd])
+    return split_messages(f'🔎 JOVADO • {symbol} {kind.title()}', sections, snapshot['as_of'])
 
 
 def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict[str, int]:
@@ -1808,6 +1864,31 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                 # GCD, enters a symbol, then opens only their own result via a
                 # Telegram callback alert.  No private-chat binding is needed.
                 group = _authorised_group_recipient(db, command["chat_id"]) if command["chat_type"] != "private" else None
+                # New research modes use the existing member-only group
+                # transport, with no public research or personal watchlist data.
+                active_session = db.get(TelegramGroupCommandSession, {"telegram_user_id": command["sender_id"], "group_chat_id": command["chat_id"]}) if group else db.get(TelegramCommandSession, command["sender_id"])
+                mode_kind = str(active_session.mode or '').lower() if active_session else ''
+                research_kind = command['kind'] if command['kind'] in {'market', 'flow', 'research'} else mode_kind if command['kind'] == 'symbol' and mode_kind in {'flow', 'research'} else None
+                if research_kind:
+                    recipient = group or _authorised_personal_recipient(db, command['sender_id'], command['chat_id'], command['chat_type'])
+                    if not recipient:
+                        counts['ignored'] += 1
+                        continue
+                    if research_kind in {'flow', 'research'}:
+                        if group:
+                            _set_group_research_mode(db, command['sender_id'], command['chat_id'], research_kind.upper())
+                        else:
+                            session = _seasonality_session(db, command['sender_id'], recipient)
+                            session.mode = research_kind.upper()
+                    try:
+                        client.send_chat_action(command['chat_id'])
+                    except TelegramBotError:
+                        pass
+                    messages = _extended_research_messages(db, research_kind, command['symbol'])
+                    for part, message in enumerate(messages, 1):
+                        success = _record_ephemeral_reply(db, group, command['sender_id'], update_id, part, 'RESEARCH_' + research_kind.upper(), message, client) if group else _record_reply(db, recipient, update_id, 'RESEARCH_' + research_kind.upper(), message, client, part=part)
+                        counts['replied' if success else 'failed'] += 1
+                    continue
                 if group:
                     if command["kind"] in {"seasonality", "seasonality_plan"}:
                         _set_group_research_mode(db, command["sender_id"], command["chat_id"], "SEASONALITY")

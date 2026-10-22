@@ -44,6 +44,7 @@ from app.db.models.telegram import (
     TelegramGroupCommandSession,
     TelegramPrivateResearchQuery,
     TelegramRecipient,
+    TelegramWatchlistState,
 )
 from app.db.models.symbol_heat import SymbolHeat
 from app.db.models.upstox_backfill_job import UpstoxBackfillJob
@@ -148,4 +149,5 @@ __all__ = [
     "TelegramAlertPolicy",
     "TelegramBotCursor",
     "TelegramCommandSession",
+    "TelegramWatchlistState",
 ]

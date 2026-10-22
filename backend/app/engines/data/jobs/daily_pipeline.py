@@ -242,6 +242,7 @@ def run_daily_pipeline() -> dict:
                 "gcd_outcome_tracking": {"status": "SKIPPED", "reason": stale_reason},
                 "gcd_telegram_alerts": {"status": "SKIPPED", "reason": stale_reason},
                 "seasonality_telegram_alerts": {"status": "SKIPPED", "reason": stale_reason},
+                "market_pulse_telegram_alerts": {"status": "SKIPPED", "reason": stale_reason},
                 "daily_market_report": {"status": "SKIPPED", "issue": stale_reason},
                 "user_formula_scanners": {"status": "SKIPPED", "reason": stale_reason},
             }
@@ -366,6 +367,27 @@ def run_daily_pipeline() -> dict:
                 "reason": "Outcome tracking requires a fresh source and a completed GCD Radar batch.",
             }
         formula_scanner_summary = run_user_formula_scanners()
+        # The Market Pulse reads the same completed market report that the
+        # Indices page exposes.  Generate it before Telegram delivery so the
+        # message cannot accidentally use yesterday's sector hierarchy.
+        if sync_ok and source_freshness["fresh"]:
+            try:
+                daily_market_report_summary = generate_market_report(
+                    "DAILY",
+                    source_refresh_run_id=run_id,
+                    market_date=date.fromisoformat(latest_price_date) if latest_price_date else None,
+                )
+            except Exception as report_error:
+                logger.exception("daily pipeline: daily market report generation failed")
+                daily_market_report_summary = {
+                    "status": "UNAVAILABLE",
+                    "issue": str(report_error),
+                }
+        else:
+            daily_market_report_summary = {
+                "status": "SKIPPED",
+                "issue": source_freshness["reason"] or "The source refresh did not complete, so no new daily report was generated.",
+            }
         # GCD messages are evaluated only from the completed, persisted
         # after-market Radar batch.  A screen refresh or manual scanner click
         # cannot create an alert, and a stale source cannot produce one.
@@ -376,22 +398,39 @@ def run_daily_pipeline() -> dict:
                     gcd_telegram_summary = dispatch_gcd_cycle_alerts(
                         db, token, date.fromisoformat(gcd_cycle_radar_summary["as_of_date"])
                     )
-                    seasonality_telegram_summary = dispatch_seasonality_monthly_plan(
-                        db, token, date.fromisoformat(gcd_cycle_radar_summary["as_of_date"])
-                    )
             except Exception as telegram_error:
                 logger.exception("daily pipeline: research Telegram dispatch failed")
                 gcd_telegram_summary = {"status": "FAILED", "reason": f"{type(telegram_error).__name__}: {telegram_error}"}
-                seasonality_telegram_summary = {"status": "FAILED", "reason": f"{type(telegram_error).__name__}: {telegram_error}"}
         else:
             gcd_telegram_summary = {
                 "status": "SKIPPED",
                 "reason": "GCD alerts require a fresh source and a completed GCD Radar batch.",
             }
-            seasonality_telegram_summary = {
-                "status": "SKIPPED",
-                "reason": "Seasonality planner requires a fresh source and a completed after-market batch.",
-            }
+        # Monthly historical planning is independent of GCD availability.
+        # Its cards explicitly date whichever GCD context is available.
+        try:
+            token = settings.telegram_bot_token.get_secret_value() if settings.telegram_bot_token else None
+            with SessionLocal() as db:
+                seasonality_telegram_summary = dispatch_seasonality_monthly_plan(db, token, date.fromisoformat(latest_price_date))
+        except Exception as seasonal_error:
+            logger.exception("daily pipeline: monthly Telegram planner failed")
+            seasonality_telegram_summary = {"status": "FAILED", "reason": str(seasonal_error)}
+        # Market Pulse+ is intentionally delivered the following market-day
+        # morning, not during the evening refresh. That gives the user one
+        # clear daily planning message and lets a stale source produce an
+        # honest status notice instead of an old sector list.
+        market_pulse_telegram_summary = {
+            "status": "QUEUED_FOR_MORNING",
+            "reason": "The verified Market Pulse+ will be delivered by the 08:45 IST market-day schedule.",
+        }
+        try:
+            from app.services.telegram_research_workflow import watchlist_changes
+            token = settings.telegram_bot_token.get_secret_value() if settings.telegram_bot_token else None
+            with SessionLocal() as db:
+                watchlist_telegram_summary = watchlist_changes(db, token, date.fromisoformat(latest_price_date))
+        except Exception as watchlist_error:
+            logger.exception("daily pipeline: watchlist change alerts failed")
+            watchlist_telegram_summary = {"status": "FAILED", "reason": str(watchlist_error)}
 
         summary = {
             "sync_ok": sync_ok,
@@ -432,29 +471,13 @@ def run_daily_pipeline() -> dict:
             "scan_hub_context": scan_hub_context_summary,
             "gcd_cycle_radar": gcd_cycle_radar_summary,
             "seasonality_telegram_alerts": seasonality_telegram_summary,
+            "market_pulse_telegram_alerts": market_pulse_telegram_summary,
+            "watchlist_telegram_alerts": watchlist_telegram_summary,
             "gcd_outcome_tracking": gcd_outcome_tracking_summary,
             "gcd_telegram_alerts": gcd_telegram_summary,
             "user_formula_scanners": formula_scanner_summary,
         }
-        if sync_ok and source_freshness["fresh"]:
-            try:
-                summary["daily_market_report"] = generate_market_report(
-                    "DAILY", source_refresh_run_id=run_id
-                )
-            except Exception as report_error:
-                # The refresh itself remains valid even if one report source
-                # is temporarily unavailable.  The report screen will show a
-                # clear missing/partial state instead of stale invented data.
-                logger.exception("daily pipeline: daily market report generation failed")
-                summary["daily_market_report"] = {
-                    "status": "UNAVAILABLE",
-                    "issue": str(report_error),
-                }
-        else:
-            summary["daily_market_report"] = {
-                "status": "SKIPPED",
-                "issue": source_freshness["reason"] or "The source refresh did not complete, so no new daily report was generated.",
-            }
+        summary["daily_market_report"] = daily_market_report_summary
         final_status = "COMPLETED" if sync_ok and source_freshness["fresh"] else "COMPLETED_WITH_STALE_SOURCE"
         _record_refresh_finish(run_id, status=final_status, summary=summary)
         logger.info("daily pipeline complete: %s", summary)
