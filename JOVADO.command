@@ -62,6 +62,8 @@ weekly_market_report_runner="$runtime_scripts/run_weekly_market_report.sh"
 monthly_seasonality_runner="$runtime_scripts/run_monthly_seasonality_refresh.sh"
 fno_candle_refresh_runner="$runtime_scripts/run_fno_candle_refresh.sh"
 telegram_command_runner="$runtime_scripts/run_telegram_command_listener.sh"
+intraday_monitor_runner="$runtime_scripts/run_telegram_intraday_monitor.sh"
+intraday_monitor_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.intraday-monitor.plist"
 morning_market_pulse_runner="$runtime_scripts/run_morning_market_pulse.sh"
 market_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.market-refresh.plist"
 weekly_market_report_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.weekly-market-report.plist"
@@ -294,6 +296,8 @@ chmod 700 "$weekly_market_report_runner"
 chmod 700 "$monthly_seasonality_runner"
 chmod 700 "$fno_candle_refresh_runner"
 chmod 700 "$telegram_command_runner"
+rsync -a "$project_dir/scripts/run_telegram_intraday_monitor.sh" "$runtime_scripts/"
+chmod 700 "$intraday_monitor_runner"
 chmod 700 "$morning_market_pulse_runner"
 chmod 700 "$runtime_root"
 if [[ -f "$runtime_backend/.env" ]]; then chmod 600 "$runtime_backend/.env"; fi
@@ -536,6 +540,22 @@ PLIST
   launchctl bootout "gui/$(id -u)" "$fno_candle_refresh_launch_agent" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$fno_candle_refresh_launch_agent" >/dev/null 2>&1 || \
     echo "JOVADO could not activate the F&O candle schedule; it will retry on the next launch."
+
+  cat > "$intraday_monitor_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jaimin.jovado.intraday-monitor</string>
+  <key>ProgramArguments</key><array><string>$intraday_monitor_runner</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardOutPath</key><string>/tmp/jovado-intraday-monitor-launchd.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-intraday-monitor-launchd.log</string>
+</dict></plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$intraday_monitor_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$intraday_monitor_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the intraday observer; it will retry on the next launch."
 
   # Telegram commands use one small long-poll process while JOVADO is open.
   # Telegram holds the wait, so the Mac stays idle between messages. The

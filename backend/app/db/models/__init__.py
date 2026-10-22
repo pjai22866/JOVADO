@@ -1,4 +1,5 @@
 from app.db.models.big_movers_alert import BigMoversAlert
+from app.db.models.telegram_monitor_state import TelegramMonitorState
 from app.db.models.bullish_swing_alert import BullishSwingAlert
 from app.db.models.chart_drawing import ChartDrawing
 from app.db.models.consolidation_21d_alert import Consolidation21dAlert

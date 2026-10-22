@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 # This is intentionally a real menu, not a list of future promises.  New
 # commands join only once their backend logic and privacy rules exist.
 TELEGRAM_COMMANDS = [
+    {"command": "live", "description": "Fresh intraday sector rotation vs Nifty"},
     {"command": "market", "description": "Latest verified market overview"},
     {"command": "flow", "description": "Delivery, volume and OBV for a stock"},
     {"command": "research", "description": "Combined dated stock research"},
@@ -176,6 +177,7 @@ def _help_message() -> str:
         "JOVADO • Research menu",
         "",
         "Market: /market — verified indices and Flow Watch.",
+        "Live: /live — fresh sector rotation vs Nifty during market hours.",
         "Flow: /flow — then symbols; Delivery, OBV and structure.",
         "Combined: /research — then symbols; Flow + Seasonality + GCD.",
         "",
@@ -1747,7 +1749,7 @@ def _request_from_update(update: dict) -> dict | None:
         return None
     text = str(message.get("text") or "").strip()
     base = {"chat_id": str(chat["id"]), "chat_type": str(chat.get("type") or "private"), "sender_id": str(sender["id"]), "callback_id": None}
-    research_match = re.fullmatch(r"/(market|flow|research)(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z0-9&._-]{1,32}))?", text, re.IGNORECASE)
+    research_match = re.fullmatch(r"/(live|market|flow|research)(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z0-9&._-]{1,32}))?", text, re.IGNORECASE)
     if research_match:
         return {**base, "kind": research_match.group(1).lower(), "symbol": _normalise_symbol(research_match.group(2) or ""), "view": "quick", "exit": False}
     if _EXIT_COMMAND.fullmatch(text):
@@ -1783,6 +1785,10 @@ def _request_from_update(update: dict) -> dict | None:
 
 
 def _extended_research_messages(db: Session, kind: str, symbol: str) -> list[str]:
+    if kind == 'live':
+        from app.services.telegram_intraday_monitor import live_snapshot, render_live
+        from app.services.market_data_freshness import INDIA_TIME
+        return [render_live(live_snapshot(db, datetime.now(INDIA_TIME)))]
     from app.services.telegram_research_workflow import stock_snapshot, flow_card, index_overview, daily_flow_sections, split_messages
     from app.services.market_data_freshness import market_source_freshness
     freshness = market_source_freshness()
@@ -1868,7 +1874,7 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                 # transport, with no public research or personal watchlist data.
                 active_session = db.get(TelegramGroupCommandSession, {"telegram_user_id": command["sender_id"], "group_chat_id": command["chat_id"]}) if group else db.get(TelegramCommandSession, command["sender_id"])
                 mode_kind = str(active_session.mode or '').lower() if active_session else ''
-                research_kind = command['kind'] if command['kind'] in {'market', 'flow', 'research'} else mode_kind if command['kind'] == 'symbol' and mode_kind in {'flow', 'research'} else None
+                research_kind = command['kind'] if command['kind'] in {'live', 'market', 'flow', 'research'} else mode_kind if command['kind'] == 'symbol' and mode_kind in {'flow', 'research'} else None
                 if research_kind:
                     recipient = group or _authorised_personal_recipient(db, command['sender_id'], command['chat_id'], command['chat_type'])
                     if not recipient:

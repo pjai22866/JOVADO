@@ -78,11 +78,20 @@ def fetch_quotes(db: Session, instrument_keys: list[str]) -> dict[str, dict]:
 
     # Re-key by the exact instrument_key we requested with -- the response
     # uses "NSE_INDEX:Nifty 50" (colon), not "NSE_INDEX|Nifty 50" (pipe).
-    by_colon_key = {k.replace(":", "|", 1): v for k, v in raw.items()}
+    # Equity response keys are trading symbols (NSE_EQ:INFY), whereas the
+    # request uses ISIN keys. The provider's instrument_token is authoritative.
+    # Index responses can also be matched by their exact colon-form key.
+    by_instrument_key = {}
+    duplicate_keys = set()
+    for response_key, record in raw.items():
+        exact_key = record.get("instrument_token") or response_key.replace(":", "|", 1)
+        if exact_key in by_instrument_key:
+            duplicate_keys.add(exact_key)
+        by_instrument_key[exact_key] = record
 
     result: dict[str, dict] = {}
     for key in instrument_keys:
-        rec = by_colon_key.get(key)
+        rec = None if key in duplicate_keys else by_instrument_key.get(key)
         if rec is None:
             continue
         last_price = rec.get("last_price")
