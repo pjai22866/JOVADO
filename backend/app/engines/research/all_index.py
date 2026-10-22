@@ -7,17 +7,18 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import SessionLocal, engine
-from app.db.models.index_value_history import IndexValueHistory
 from app.db.models.symbol_heat import SymbolHeat
 from app.engines.data.upstox.candles import NotConnectedError
 from app.engines.data.upstox.quotes import fetch_quotes
+from app.engines.data.upstox.quotes import quote_timestamp
+from app.services.market_data_freshness import latest_completed_market_date
 from app.engines.indicators.obv import obv as _obv
 from app.engines.indicators.rsi import rsi as _wilder_rsi
 from app.engines.research.index_participation import get_index_participation_snapshot
@@ -25,7 +26,7 @@ from app.engines.research.index_participation import get_index_participation_sna
 logger = logging.getLogger(__name__)
 
 _INDEX_VALUE_CACHE: dict = {"data": None, "time": None}
-_INDEX_VALUE_TTL_SEC = 900  # 15 min, matches the original's st.cache_data ttl
+_INDEX_VALUE_TTL_SEC = 30  # Quote snapshots must not look live for fifteen minutes.
 _INDEX_VALUE_LOCK = threading.Lock()
 
 _STOCK_TABLE_CACHE: dict[str, dict] = {}
@@ -63,21 +64,17 @@ def _get_all_indices_meta() -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def _cache_index_rows(index_name: str, rows: list[tuple]) -> None:
-    """Upsert (date, value) pairs into india.index_value_history -- same
-    ON CONFLICT DO UPDATE convention as pattern_alerts.py/
-    staircase_alerts.py. Called with every row a fetch actually returns
-    (not just the latest), so a ticker that later degrades to a 1-row
-    response already has a trailing history to diff against."""
+def _cache_index_rows(index_name: str, rows: list[tuple], metadata: dict | None = None) -> None:
+    """Keep fallback quotes separate: only official reports write daily closes."""
     if not rows:
         return
     with engine.begin() as con:
-        for d, v in rows:
-            stmt = pg_insert(IndexValueHistory).values(index_name=index_name, date=d, value=v)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["index_name", "date"], set_={"value": stmt.excluded.value}
-            )
-            con.execute(stmt)
+        import json
+        d, v = rows[-1]
+        con.execute(text('''INSERT INTO india.index_quote_latest(index_name,payload,fetched_at)
+            VALUES (:name,CAST(:payload AS jsonb),CURRENT_TIMESTAMP)
+            ON CONFLICT(index_name) DO UPDATE SET payload=EXCLUDED.payload,fetched_at=EXCLUDED.fetched_at'''),
+            {"name": index_name, "payload": json.dumps({"as_of": str(d), "value": float(v), "source": "YAHOO_DELAYED", **(metadata or {})})})
 
 
 def _last_cached_value(index_name: str, before=None):
@@ -85,7 +82,7 @@ def _last_cached_value(index_name: str, before=None):
     index -- optionally strictly before a given date (used to find a
     same-day-earlier comparison point) or otherwise the newest row at
     any age (used as the last-resort fallback)."""
-    q = "SELECT date, value FROM india.index_value_history WHERE index_name=:n"
+    q = "SELECT date, value FROM india.index_value_history WHERE index_name=:n AND source='NIFTY_INDICES_OFFICIAL'"
     params: dict = {"n": index_name}
     if before is not None:
         q += " AND date < :before"
@@ -106,10 +103,8 @@ def _fetch_upstox_indices(indices: list[dict]) -> tuple[list[dict], set[str]]:
     mapped key, or that specific instrument missing from the batch
     response all fall through the same way.
 
-    Upstox-sourced values are written into the same
-    india.index_value_history table the yfinance path uses, so the
-    fallback pool stays maximally fresh regardless of which source
-    actually produced a given day's value."""
+    Live quotes never write to the official completed-close history.
+    Provider timestamps are retained; a missing timestamp is not live."""
     keyed = [idx for idx in indices if idx.get("upstox_instrument_key")]
     if not keyed:
         return [], set()
@@ -134,11 +129,14 @@ def _fetch_upstox_indices(indices: list[dict]) -> tuple[list[dict], set[str]]:
             continue
         last_price, prev_close = q["last_price"], q["prev_close"]
         chg_pct = round((last_price - prev_close) / prev_close * 100, 2) if prev_close else None
-        _cache_index_rows(idx["index_name"], [(today, last_price)])
+        _cache_index_rows(idx["index_name"], [(today, last_price)], {"source": "UPSTOX", **q})
         records.append({
             "index_name": idx["index_name"], "category": idx["category"],
             "ticker": idx["ticker"], "ok": True, "value": round(last_price, 2),
-            "chg_pct": chg_pct, "stale": False, "as_of": today.isoformat(),
+            "chg_pct": chg_pct, "stale": not q.get("fresh", False),
+            "as_of": q.get("quote_time") or today.isoformat(),
+            "source": "UPSTOX", "quote_time": q.get("quote_time"),
+            "fetched_at": q.get("fetched_at"),
         })
         covered.add(idx["index_name"])
     return records, covered
@@ -174,7 +172,7 @@ def _fetch_index_value(idx: dict) -> dict:
     import yfinance as yf
     rec = {"index_name": idx["index_name"], "category": idx["category"],
            "ticker": idx["ticker"], "ok": False, "value": None, "chg_pct": None,
-           "stale": False, "as_of": None}
+           "stale": True, "as_of": None, "source": "YAHOO_DELAYED"}
     if not idx["ticker"]:
         return rec
 
@@ -241,12 +239,13 @@ def _get_breadth_and_heat() -> dict[str, dict]:
     advancing_pct uses chg_pct's own sign (today's price move) -- a
     different signal from heat_dots' OBV/RSI color, not the same data
     read twice."""
+    source_date, _ = latest_completed_market_date()
     with engine.connect() as con:
         rows = con.execute(text(
             "SELECT ic.index_name, sh.symbol, sh.chg_pct, sh.heat "
             "FROM india.index_constituents ic "
-            "JOIN india.symbol_heat sh ON sh.symbol = ic.symbol"
-        )).fetchall()
+            "JOIN india.symbol_heat sh ON sh.symbol = ic.symbol WHERE sh.date=:source_date"
+        ), {"source_date": source_date}).fetchall()
 
     by_index: dict[str, list] = {}
     for index_name, symbol, chg_pct, heat in rows:
@@ -275,7 +274,7 @@ def _get_breadth_and_heat() -> dict[str, dict]:
 
 
 def get_live_index_values() -> list[dict]:
-    """Index name -> live value/chg%, cached 15 min. Upstox is the
+    """Index name -> timestamped quote/chg%, cached thirty seconds. Upstox is the
     primary source (one batched live-quote call, see
     _fetch_upstox_indices) when connected and an index has a mapped
     upstox_instrument_key -- covers 52/53 indices, including three
@@ -317,6 +316,9 @@ def get_live_index_values() -> list[dict]:
             rec["advancing_count"] = extra["advancing_count"] if extra else None
             rec["constituent_count"] = extra["constituent_count"] if extra else None
             rec["heat_dots"] = extra["heat_dots"] if extra else None
+            source_date, _ = latest_completed_market_date()
+            rec["breadth_as_of"] = str(source_date) if extra else None
+            rec["breadth_source"] = "COMPLETED_DAILY_STOCKS"
 
         _INDEX_VALUE_CACHE["data"] = results
         _INDEX_VALUE_CACHE["time"] = now
@@ -351,6 +353,20 @@ def _relative_move_label(relative_move_pct: float | None) -> str:
     if relative_move_pct <= -0.35:
         return "Lagging Nifty today"
     return "In line with Nifty today"
+
+
+def aligned_live_quotes(sector: dict, benchmark: dict) -> bool:
+    """Only compare provider-verified fresh quotes within one minute."""
+    left = quote_timestamp(sector.get("quote_time"))
+    right = quote_timestamp(benchmark.get("quote_time"))
+    now = datetime.now(timezone.utc)
+    return bool(
+        sector.get("source") == benchmark.get("source") == "UPSTOX"
+        and not sector.get("stale", True) and not benchmark.get("stale", True)
+        and left and right and abs((left - right).total_seconds()) <= 60
+        and -5 <= (now - left).total_seconds() <= 120
+        and -5 <= (now - right).total_seconds() <= 120
+    )
 
 
 def _sector_rotation_labels(
@@ -429,7 +445,9 @@ def get_sector_rotation_radar() -> dict:
             return cached["data"]
 
         live_by_name = {row["index_name"]: row for row in get_live_index_values()}
-        benchmark_change = live_by_name.get("Nifty 50", {}).get("chg_pct")
+        benchmark = live_by_name.get("Nifty 50", {})
+        benchmark_change = benchmark.get("chg_pct")
+        source_date, _ = latest_completed_market_date()
         sector_meta = [row for row in _get_all_indices_meta() if row.get("category") == "Sector"]
         sector_names = [row["index_name"] for row in sector_meta]
         sector_symbols: dict[str, list[str]] = {name: [] for name in sector_names}
@@ -468,7 +486,7 @@ def get_sector_rotation_radar() -> dict:
         snapshots_by_symbol = {
             symbol: snapshot
             for symbol, rows in prices_by_symbol.items()
-            if (snapshot := compute_symbol_snapshot(rows)) is not None
+            if rows and rows[0][0] == source_date and (snapshot := compute_symbol_snapshot(rows)) is not None
         }
         sectors: list[dict] = []
 
@@ -486,7 +504,7 @@ def get_sector_rotation_radar() -> dict:
             change_pct = live.get("chg_pct")
             relative_move = (
                 round(float(change_pct) - float(benchmark_change), 2)
-                if change_pct is not None and benchmark_change is not None
+                if change_pct is not None and benchmark_change is not None and aligned_live_quotes(live, benchmark)
                 else None
             )
             participation, participation_detail, flow, flow_detail, state, state_detail = _sector_rotation_labels(
@@ -512,6 +530,10 @@ def get_sector_rotation_radar() -> dict:
                 "change_pct": change_pct,
                 "relative_move_pct": relative_move,
                 "relative_move_label": _relative_move_label(relative_move),
+                "live_comparison_ready": aligned_live_quotes(live, benchmark),
+                "quote_as_of": live.get("quote_time"),
+                "participation_as_of": str(source_date),
+                "participation_source": "COMPLETED_DAILY_STOCKS",
                 "constituent_count": len(symbols),
                 "coverage_count": coverage,
                 "participation": {
@@ -693,7 +715,6 @@ def run_symbol_heat_computation() -> dict:
         symbols = [r[0] for r in con.execute(
             text("SELECT DISTINCT symbol FROM india.index_constituents")).fetchall()]
 
-    today = datetime.now().date()
     ok, skipped, failed = 0, 0, 0
     t0 = time.time()
 
@@ -711,7 +732,7 @@ def run_symbol_heat_computation() -> dict:
 
             heat = _classify_heat(snapshot["obv_trend"], snapshot["rsi"])
             stmt = pg_insert(SymbolHeat).values(
-                symbol=sym, date=today, chg_pct=snapshot["chg_pct"], heat=heat
+                symbol=sym, date=price_rows[0][0], chg_pct=snapshot["chg_pct"], heat=heat
             )
             stmt = stmt.on_conflict_do_update(
                 index_elements=["symbol"],

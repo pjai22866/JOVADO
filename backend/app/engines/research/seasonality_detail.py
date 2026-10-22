@@ -90,6 +90,7 @@ def _raw_monthly_returns(symbol: str) -> pd.DataFrame:
                 SELECT year, month, ret_pct
                 FROM india.monthly_returns
                 WHERE symbol = :symbol
+                  AND ret_pct IS NOT NULL
                   AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
                 ORDER BY year, month
                 """
@@ -98,6 +99,7 @@ def _raw_monthly_returns(symbol: str) -> pd.DataFrame:
 
 
 def _aggregate(raw: pd.DataFrame) -> pd.DataFrame:
+    raw = raw.dropna(subset=["ret_pct"])
     summary = raw.groupby("month").agg(
         avg_return=("ret_pct", "mean"),
         median_return=("ret_pct", "median"),
@@ -193,6 +195,7 @@ def _nifty_relative(symbol_raw: pd.DataFrame) -> dict:
                 SELECT year, month, ret_pct
                 FROM india.monthly_returns
                 WHERE symbol = 'NIFTY 50'
+                  AND ret_pct IS NOT NULL
                   AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
                 ORDER BY year, month
                 """

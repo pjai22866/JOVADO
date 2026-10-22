@@ -18,6 +18,7 @@ from app.db.base import SessionLocal
 from app.db.models.fo import FoCandle
 from app.db.models.gcd_cycle_radar import GcdCycleRadarRun
 from app.db.models.index_value_history import IndexValueHistory
+from app.db.models.index_data_audit import IndexDataRecoveryAudit
 from app.db.models.market_refresh_run import MarketRefreshRun
 from app.db.models.monthly_returns import MonthlyReturn
 from app.db.models.nse_symbols import NseSymbol
@@ -272,6 +273,10 @@ def get_data_health() -> dict[str, Any]:
                 .order_by(MarketRefreshRun.started_at.desc())
                 .limit(MAX_RUN_HISTORY)
             ).scalars().all()
+            recovery_audits = db.execute(select(IndexDataRecoveryAudit).where(
+                IndexDataRecoveryAudit.scope.in_(["current_index_gaps", "missing-seasonality-history", "monthly-gap-fill", "price-calendar-repair", "official-month-end-reconciliation"])
+            )).scalars().all()
+            recovery_details = {row.scope: {"updated_at": row.updated_at.isoformat(), **row.payload} for row in recovery_audits}
     except SQLAlchemyError as exc:
         return {
             "status": "UNAVAILABLE",
@@ -495,6 +500,7 @@ def get_data_health() -> dict[str, Any]:
         "gcd_history": gcd_history,
         "output_readiness": output_readiness,
         "acquisition_plan": acquisition_plan,
+        "data_recovery": recovery_details,
     }
 
 

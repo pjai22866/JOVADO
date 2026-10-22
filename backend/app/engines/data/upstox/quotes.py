@@ -33,12 +33,25 @@ tested live (v3 doesn't cover market-quote/quotes at time of writing).
 from __future__ import annotations
 
 import httpx
+from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.engines.data.upstox.auth import get_active_token
 from app.engines.data.upstox.candles import NotConnectedError
 
 QUOTES_URL = "https://api.upstox.com/v2/market-quote/quotes"
+
+
+def quote_timestamp(value) -> datetime | None:
+    """Provider time, never substituted with the time we downloaded a quote."""
+    try:
+        if isinstance(value, (int, float)) or str(value).isdigit():
+            number = float(value)
+            return datetime.fromtimestamp(number / 1000 if number > 1e11 else number, timezone.utc)
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 def fetch_quotes(db: Session, instrument_keys: list[str]) -> dict[str, dict]:
@@ -76,9 +89,14 @@ def fetch_quotes(db: Session, instrument_keys: list[str]) -> dict[str, dict]:
         net_change = rec.get("net_change")
         if last_price is None or net_change is None:
             continue
+        fetched = datetime.now(timezone.utc)
+        quoted = quote_timestamp(rec.get("timestamp"))
         result[key] = {
             "last_price": float(last_price),
             "net_change": float(net_change),
             "prev_close": float(last_price) - float(net_change),
+            "quote_time": quoted.isoformat() if quoted else None,
+            "fetched_at": fetched.isoformat(),
+            "fresh": quoted is not None and -5 <= (fetched - quoted).total_seconds() <= 120,
         }
     return result

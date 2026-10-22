@@ -184,6 +184,7 @@ def _load_seasonal_window(symbols: list[str], month: int) -> dict[str, list[dict
                        ROUND(100.0 * AVG(CASE WHEN ret_pct > 0 THEN 1 ELSE 0 END), 1) AS win_rate
                 FROM india.monthly_returns
                 WHERE symbol = ANY(:symbols)
+                  AND ret_pct IS NOT NULL
                   AND month = ANY(:months)
                   AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
                 GROUP BY symbol, month
@@ -221,7 +222,7 @@ def get_master_history_through() -> date | None:
                 """
                 SELECT MAX(MAKE_DATE(year, month, 1)) AS latest_month
                 FROM india.monthly_returns
-                WHERE (year, month) < (
+                WHERE ret_pct IS NOT NULL AND (year, month) < (
                     EXTRACT(YEAR FROM CURRENT_DATE)::integer,
                     EXTRACT(MONTH FROM CURRENT_DATE)::integer
                 )
@@ -243,6 +244,7 @@ def get_stock_seasonality(symbol: str) -> list[dict]:
                 SELECT year, month, ret_pct
                 FROM india.monthly_returns
                 WHERE symbol = :symbol
+                  AND ret_pct IS NOT NULL
                   AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
                 """
             ),
@@ -298,6 +300,7 @@ def get_monthly_seasonality_universe(month: int, *, min_years: int = 3) -> dict:
                        ROUND(MAX(ret_pct), 2) AS best_return
                 FROM india.monthly_returns
                 WHERE month = :month
+                  AND ret_pct IS NOT NULL
                   AND (year, month) < (
                     EXTRACT(YEAR FROM CURRENT_DATE)::integer,
                     EXTRACT(MONTH FROM CURRENT_DATE)::integer
@@ -383,7 +386,7 @@ def get_seasonality_workspace(
                        MIN(year) AS first_year,
                        MAX(year) AS last_year
                 FROM india.monthly_returns
-                WHERE (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
+                WHERE ret_pct IS NOT NULL AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
                 """
             )
         ).mappings().one()
@@ -400,6 +403,7 @@ def get_seasonality_workspace(
                        ROUND(STDDEV_POP(ret_pct), 2) AS volatility
                 FROM india.monthly_returns
                 WHERE month = :month
+                  AND ret_pct IS NOT NULL
                   AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)
                 GROUP BY symbol
                 HAVING COUNT(ret_pct) >= :min_years

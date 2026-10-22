@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -188,13 +189,16 @@ def _fetch_report(index_name: str, calendar_days: int, *, end_date: date | None 
 def _store(index_name: str, rows: list[tuple[date, float]]) -> None:
     if not rows:
         return
+    from app.services.index_data_integrity import valid_completed_date
     with engine.begin() as connection:
         for item_date, value in rows:
-            stmt = pg_insert(IndexValueHistory).values(index_name=index_name, date=item_date, value=value)
+            if not valid_completed_date(item_date) or not math.isfinite(value) or value <= 0:
+                continue
+            stmt = pg_insert(IndexValueHistory).values(index_name=index_name, date=item_date, value=value, source='NIFTY_INDICES_OFFICIAL', verified_at=datetime.now(timezone.utc))
             connection.execute(
                 stmt.on_conflict_do_update(
                     index_elements=["index_name", "date"],
-                    set_={"value": stmt.excluded.value},
+                    set_={"value": stmt.excluded.value, "source": stmt.excluded.source, "verified_at": stmt.excluded.verified_at},
                 )
             )
 
@@ -203,7 +207,7 @@ def _stored_series(index_name: str) -> pd.Series:
     """Read the sole local official-index master for one benchmark."""
     with engine.connect() as connection:
         rows = connection.execute(
-            text("SELECT date, value FROM india.index_value_history WHERE index_name=:index_name ORDER BY date"),
+            text("SELECT date, value FROM india.index_value_history WHERE index_name=:index_name AND source='NIFTY_INDICES_OFFICIAL' ORDER BY date"),
             {"index_name": index_name},
         ).fetchall()
     if not rows:

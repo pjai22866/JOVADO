@@ -66,12 +66,17 @@ _MONTH_ROWS_SQL = text(
             SELECT p.close
             FROM india.prices AS p
             WHERE p.symbol = e.symbol
-              AND p.date < e.date
+              AND p.date < :month_start
               AND p.close IS NOT NULL
             ORDER BY p.date DESC
             LIMIT 1
         ) AS prior ON TRUE
         WHERE prior.close <> 0
+          AND e.date = (SELECT MAX(date) FROM india.prices WHERE date >= :month_start AND date < :next_month_start)
+          AND EXISTS (
+              SELECT 1 FROM india.prices p WHERE p.symbol=e.symbol
+                AND p.date=(SELECT MAX(date) FROM india.prices WHERE date < :month_start)
+          )
     )
     SELECT c.symbol, c.year, c.month, c.ret_pct
     FROM completed AS c

@@ -13,7 +13,7 @@ def test_every_supported_nifty_group_has_a_formal_history_name():
     # 15 broad + 17 sector + 16 thematic + 4 strategy groups.  F&O is a
     # synthetic stock watchlist rather than an exchange index, so it is not
     # part of the Nifty-relative comparison universe.
-    assert len(history._OFFICIAL_NAME) == 52
+    assert len(set(history._OFFICIAL_NAME.values())) == 52
     assert all(name.startswith("NIFTY") for name in history._OFFICIAL_NAME.values())
 
 

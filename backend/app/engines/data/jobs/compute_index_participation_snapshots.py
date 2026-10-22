@@ -46,7 +46,7 @@ def _load_memberships() -> dict[str, list[str]]:
     return dict(result)
 
 
-def _load_histories(symbols: list[str]) -> dict[str, pd.DataFrame]:
+def _load_histories(symbols: list[str], source_through: date) -> dict[str, pd.DataFrame]:
     if not symbols:
         return {}
     with engine.connect() as connection:
@@ -58,13 +58,13 @@ def _load_histories(symbols: list[str]) -> dict[str, pd.DataFrame]:
                     SELECT symbol, date, open, high, low, close, volume, deliv_pct,
                            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS row_number
                     FROM india.prices
-                    WHERE symbol = ANY(:symbols)
-                ) AS trailing
+                    WHERE symbol = ANY(:symbols) AND date <= :source_through
+                ) AS recent_rows
                 WHERE row_number <= :sessions
                 ORDER BY symbol, date
                 """
             ),
-            {"symbols": symbols, "sessions": HISTORY_SESSIONS},
+            {"symbols": symbols, "sessions": HISTORY_SESSIONS, "source_through": source_through},
         ).mappings().all()
     grouped: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
@@ -142,6 +142,8 @@ def summarize_index_participation(
         context = symbol_context.get(symbol)
         if not context or not context.get("has_price"):
             continue
+        if context.get('price_date') is not None and context['price_date'] != source_through.isoformat():
+            continue
         price_coverage += 1
         snapshot = context.get("snapshot")
         if not snapshot:
@@ -188,10 +190,10 @@ def run_index_participation_snapshot_computation(*, source_through: date) -> dic
     """Compute and idempotently persist every real index's daily evidence row."""
     memberships = _load_memberships()
     symbols = sorted({symbol for constituents in memberships.values() for symbol in constituents})
-    histories = _load_histories(symbols)
+    histories = _load_histories(symbols, source_through)
     seasonality = _load_current_month_seasonality(symbols, source_through)
     symbol_context = {
-        symbol: _symbol_context(history, symbol)
+        symbol: {**_symbol_context(history, symbol), 'price_date': pd.Timestamp(history['DATE'].iloc[-1]).date().isoformat()}
         for symbol, history in histories.items()
     }
     rows = [

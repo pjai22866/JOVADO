@@ -40,3 +40,14 @@ def test_index_summary_never_invents_breadth_for_an_index_without_constituents()
 
     assert result["status"] == "UNAVAILABLE"
     assert result["constituent_count"] == 0
+
+
+def test_stale_stock_is_not_current_price_or_flow_coverage():
+    result = summarize_index_participation(
+        index_name="Test", constituents=["OLD"],
+        symbol_context={"OLD": {"has_price": True, "price_date": "2026-10-19", "snapshot": _snapshot()}},
+        seasonality={}, source_through=date(2026, 10, 21),
+    )
+    assert result["price_coverage_count"] == 0
+    assert result["delivery_coverage_count"] == 0
+    assert result["obv_rising_count"] == 0

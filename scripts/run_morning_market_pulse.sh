@@ -53,12 +53,12 @@ if docker ps -a --format '{{.Names}}' | grep -qx "$postgres_container"; then
 fi
 
 for attempt in {1..60}; do
-  status=$(docker inspect --format='{{.State.Health.Status}}' "$postgres_container" 2>/dev/null || true)
-  [[ "$status" == "healthy" ]] && break
+  jovado_db_health=$(docker inspect --format='{{.State.Health.Status}}' "$postgres_container" 2>/dev/null || true)
+  [[ "$jovado_db_health" == "healthy" ]] && break
   sleep 1
 done
 
-if [[ "${status:-}" != "healthy" ]]; then
+if [[ "${jovado_db_health:-}" != "healthy" ]]; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') morning pulse failed: JOVADO database is not ready" >> "$pulse_log"
   exit 1
 fi

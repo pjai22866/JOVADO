@@ -9,6 +9,8 @@ from app.engines.data.jobs import daily_pipeline
 
 
 _PIPELINE_STEPS = (
+    "recover_unseasoned_price_history",
+    "refresh_official_memberships",
     "refresh_monthly_returns",
     "refresh_official_index_history",
     "run_index_participation_snapshot_computation",
@@ -82,7 +84,7 @@ def test_daily_pipeline_records_a_completed_fresh_run(monkeypatch: pytest.Monkey
     assert summary["sync_ok"] is True
     assert finished.call_args.kwargs["status"] == "COMPLETED"
     assert finished.call_args.kwargs["summary"]["user_formula_scanners"] == {"ok": True}
-    assert finished.call_args.kwargs["summary"]["monthly_returns"] == {"ok": True}
+    assert finished.call_args.kwargs["summary"]["monthly_returns"] == {"ok": True, "daily_history_recovery": {"ok": True}}
     assert finished.call_args.kwargs["summary"]["nse_symbols"]["accepted_rows"] == 2691
     assert finished.call_args.kwargs["summary"]["daily_market_report"]["status"] == "COMPLETED"
     assert finished.call_args.kwargs["summary"]["market_pulse_telegram_alerts"]["status"] == "QUEUED_FOR_MORNING"

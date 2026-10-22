@@ -75,6 +75,8 @@ from app.engines.data.jobs.compute_scan_hub_context import run_scan_hub_context_
 from app.engines.data.jobs.compute_gcd_cycle_radar import run_gcd_cycle_radar_computation
 from app.engines.data.jobs.track_gcd_cycle_outcomes import run_gcd_cycle_outcome_tracking
 from app.engines.data.jobs.refresh_monthly_returns import refresh_monthly_returns
+from app.engines.data.jobs.repair_index_data_gaps import recover_unseasoned_price_history
+from app.engines.research.nse_index_membership import refresh_official_memberships
 from app.engines.data.jobs.refresh_official_index_history import refresh_official_index_history
 from app.engines.data.jobs.refresh_nse_eod_prices import refresh_nse_eod_prices
 from app.engines.data.jobs.refresh_nse_symbols import refresh_nse_symbols
@@ -203,9 +205,9 @@ def run_daily_pipeline() -> dict:
         # separate F&O/FII history but cannot overwrite cash prices or the
         # derived monthly seasonality master.  If NSE validation failed, it
         # remains the cash fallback exactly as before.
-        sync_command = [sys.executable, _SYNC_SCRIPT, "--verify"]
+        sync_command = [sys.executable, _SYNC_SCRIPT, "--verify", "--skip-monthly-returns"]
         if nse_primary_ok:
-            sync_command.extend(["--skip-prices", "--skip-monthly-returns"])
+            sync_command.append("--skip-prices")
         result = subprocess.run(sync_command, capture_output=True, text=True)
         legacy_sync_ok = result.returncode == 0
         # A healthy official cash batch must not be marked stale merely
@@ -255,9 +257,15 @@ def run_daily_pipeline() -> dict:
         latest_price_date = source_freshness.get("latest_price_date")
         if sync_ok and source_freshness.get("fresh") and latest_price_date:
             try:
+                try:
+                    daily_history_recovery = recover_unseasoned_price_history(date.fromisoformat(latest_price_date))
+                except Exception as recovery_error:
+                    logger.exception("daily pipeline: missing history recovery failed; retaining current data")
+                    daily_history_recovery = {"status": "FAILED", "reason": str(recovery_error)}
                 monthly_returns_summary = refresh_monthly_returns(
                     source_through=date.fromisoformat(latest_price_date)
                 )
+                monthly_returns_summary["daily_history_recovery"] = daily_history_recovery
             except Exception as monthly_returns_error:
                 logger.exception("daily pipeline: monthly return refresh failed")
                 monthly_returns_summary = {
@@ -295,6 +303,11 @@ def run_daily_pipeline() -> dict:
         # each page rebuilding a slightly different aggregate.
         if sync_ok and source_freshness.get("fresh") and latest_price_date:
             try:
+                try:
+                    official_index_history_summary["membership_sync"] = refresh_official_memberships()
+                except Exception as membership_error:
+                    logger.exception("daily pipeline: membership sync failed; retaining stored lists")
+                    official_index_history_summary["membership_sync"] = {"status": "FAILED", "reason": str(membership_error)}
                 index_participation_summary = run_index_participation_snapshot_computation(
                     source_through=date.fromisoformat(latest_price_date)
                 )

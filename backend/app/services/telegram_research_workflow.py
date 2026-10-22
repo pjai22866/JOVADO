@@ -141,7 +141,7 @@ def index_overview(db, as_of: date) -> str:
         WITH ranked AS (
           SELECT h.index_name, h.date, h.value,
                  row_number() OVER (PARTITION BY h.index_name ORDER BY h.date DESC) rn
-          FROM india.index_value_history h WHERE h.date <= :day
+          FROM india.index_value_history h WHERE h.date <= :day AND h.source='NIFTY_INDICES_OFFICIAL'
         ), endpoints AS (
           SELECT max(date) FILTER (WHERE rn=2) prior_date,
                  max(date) FILTER (WHERE rn=21) base_date
@@ -184,7 +184,7 @@ def market_stock_rows(db, report: dict, as_of: date) -> dict:
     Keep the Telegram morning path local: the interactive Action Desk also
     hydrates live UI context, which is unnecessary for a completed-close plan.
     """
-    dates = db.execute(text('SELECT date FROM india.index_value_history WHERE index_name=:name AND date<=:day ORDER BY date DESC LIMIT 21'), {'name': 'Nifty 50', 'day': as_of}).scalars().all()
+    dates = db.execute(text("SELECT date FROM india.index_value_history WHERE index_name=:name AND date<=:day AND source='NIFTY_INDICES_OFFICIAL' ORDER BY date DESC LIMIT 21"), {'name': 'Nifty 50', 'day': as_of}).scalars().all()
     if len(dates) < 21 or dates[0] != as_of:
         return {'rows': []}
     rows = db.execute(text('''
@@ -199,6 +199,8 @@ def market_stock_rows(db, report: dict, as_of: date) -> dict:
         JOIN india.index_value_history n ON n.index_name='Nifty 50' AND n.date=:day
         JOIN india.index_value_history nprior ON nprior.index_name='Nifty 50' AND nprior.date=:prior
         WHERE ic.index_name=ANY(:indices)
+          AND idx.source='NIFTY_INDICES_OFFICIAL' AND idxprior.source='NIFTY_INDICES_OFFICIAL'
+          AND n.source='NIFTY_INDICES_OFFICIAL' AND nprior.source='NIFTY_INDICES_OFFICIAL'
     '''), {'day': as_of, 'prior': dates[-1], 'indices': [r['index_name'] for r in (report.get('primary_leaders') or [])[:3] + (report.get('primary_laggards') or [])[:3]]}).mappings().all()
     leaders = {r['index_name'] for r in report.get('primary_leaders', [])}
     result = []

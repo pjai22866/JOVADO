@@ -28,8 +28,9 @@ from app.db.base import SessionLocal
 from app.db.models.fo import FoCandle
 from app.db.models.market_refresh_run import MarketRefreshRun
 from app.engines.data.upstox.auth import get_active_token
-from app.engines.data.upstox.candles import NotConnectedError, fetch_intraday_candles
+from app.engines.data.upstox.candles import NotConnectedError, fetch_intraday_candles, fetch_historical_candles
 from app.engines.data.upstox.instruments import fetch_nse_fno_underlying_instrument_keys
+from app.services.market_data_freshness import latest_completed_market_date
 
 
 logger = logging.getLogger(__name__)
@@ -151,9 +152,11 @@ def _stored_count(symbol: str, timeframe: str, market_date: date) -> int:
         )
 
 
-def _fetch_with_retry(db, instrument_key: str, unit: str, interval: str) -> list[dict]:
+def _fetch_with_retry(db, instrument_key: str, unit: str, interval: str, *, historical_date: date | None = None) -> list[dict]:
     for attempt in range(MAX_RETRIES):
         try:
+            if historical_date is not None:
+                return fetch_historical_candles(db, instrument_key, unit, interval, historical_date, historical_date)
             return fetch_intraday_candles(db, instrument_key, unit, interval)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 429 and attempt < MAX_RETRIES - 1:
@@ -166,7 +169,10 @@ def _fetch_with_retry(db, instrument_key: str, unit: str, interval: str) -> list
 def run_fno_candle_refresh(*, now: datetime | None = None, force: bool = False) -> dict:
     """Refresh 15m and 1h candles for every current F&O equity underlying."""
     now = now or datetime.now(IST)
-    market_date = _target_session_date(now)
+    market_date, note = latest_completed_market_date(now)
+    if market_date is None:
+        return {"status": "WAITING_FOR_COMPLETED_SESSION", "reason": note}
+    historical_date = market_date if market_date < now.astimezone(IST).date() else None
     if not force and _already_completed(market_date):
         return {
             "status": "ALREADY_FRESH",
@@ -206,7 +212,7 @@ def run_fno_candle_refresh(*, now: datetime | None = None, force: bool = False) 
 
     summary: dict = {
         "market_date": market_date.isoformat(),
-        "source": "upstox_v3_intraday",
+        "source": "upstox_v3_historical" if historical_date else "upstox_v3_intraday",
         "expected_symbols": len(instruments),
         "timeframes": [item[0] for item in TIMEFRAMES],
         "stored_rows": 0,
@@ -219,7 +225,7 @@ def run_fno_candle_refresh(*, now: datetime | None = None, force: bool = False) 
             for timeframe, unit, interval in TIMEFRAMES:
                 try:
                     bars = _current_session_bars(
-                        _fetch_with_retry(fetch_db, instrument_key, unit, interval), market_date
+                        _fetch_with_retry(fetch_db, instrument_key, unit, interval, historical_date=historical_date), market_date
                     )
                     if not bars:
                         summary["empty_pairs"] += 1

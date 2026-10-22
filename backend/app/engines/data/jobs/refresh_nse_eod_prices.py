@@ -35,7 +35,7 @@ PROVIDER = "nse_full_bhavcopy"
 DEFAULT_URL_TEMPLATE = "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ddmmyyyy}.csv"
 MINIMUM_ACCEPTED_ROWS = 200
 MINIMUM_COVERAGE_RATIO = 0.80
-_CASH_SERIES = {"EQ", "BE", "BZ", "SM", "ST", "IV"}
+_CASH_SERIES = {"EQ", "BE", "BZ", "SM", "ST", "IV", "RR"}  # RR: listed REIT units, present in index constituents.
 
 
 def _archive_root() -> Path:

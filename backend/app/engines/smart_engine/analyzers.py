@@ -1704,7 +1704,7 @@ def _check_seasonality(symbol):
         with engine.connect() as con:
             df = pd.read_sql(
                 text("SELECT ret_pct FROM india.monthly_returns "
-                     "WHERE symbol=:symbol AND month=:month "
+                     "WHERE symbol=:symbol AND month=:month AND ret_pct IS NOT NULL "
                      "AND (year, month) < (EXTRACT(YEAR FROM CURRENT_DATE)::integer, EXTRACT(MONTH FROM CURRENT_DATE)::integer)"),
                 con, params={"symbol": symbol, "month": cur_month})
         if len(df) == 0:

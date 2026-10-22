@@ -453,14 +453,14 @@ def _pre_cycle_delivery_context(cycle: dict | None, snapshot: dict) -> dict:
     }
 
 
-def _participation_context(history: pd.DataFrame, cycle: dict | None = None) -> dict:
+def _participation_context(history: pd.DataFrame, cycle: dict | None = None, *, snapshot: dict | None = None) -> dict:
     """Delivery, volume and liquidity from the imported daily NSE rows.
 
     A stock's delivery percentage is compared with its own normal rather
     than a cross-stock threshold.  Liquidity is reported as turnover, not a
     subjective liquid/illiquid rating.
     """
-    snapshot = build_delivery_snapshot(history)
+    snapshot = snapshot if snapshot is not None else build_delivery_snapshot(history)
     current_volume = snapshot["volume"]["today"]
     avg_volume = snapshot["volume"]["avg_20d"]
     volume_ratio = snapshot["volume"]["vs_own_20d"]
@@ -524,7 +524,7 @@ def _cached_index_series(index_name: str) -> pd.Series:
     try:
         with engine.connect() as connection:
             rows = connection.execute(
-                text("SELECT date, value FROM india.index_value_history WHERE index_name=:index_name ORDER BY date"),
+                text("SELECT date, value FROM india.index_value_history WHERE index_name=:index_name AND source='NIFTY_INDICES_OFFICIAL' ORDER BY date"),
                 {"index_name": index_name},
             ).fetchall()
     except Exception:
@@ -1147,6 +1147,9 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         direction: _market_regime(history, direction, sector)
         for direction in technical_by_direction
     }
+    # Delivery/OBV describe this stock's same history, not its calendar month.
+    # Reuse the exact snapshot across windows; only pre-cycle timing varies.
+    participation_snapshot = build_delivery_snapshot(history)
     for cycle in selected.values():
         seasonality = _seasonality_confirmation(history, cycle)
         technical = technical_by_direction[cycle["direction"]]
@@ -1179,7 +1182,7 @@ def build_gcd_cycle_radar_candidates(symbol: str, history: pd.DataFrame, *, hori
         # Telegram detail request can be immediate and never needs to rerun a
         # symbol's historical calculation during a conversation.
         public_cycle = _json_safe(cycle)
-        participation = _participation_context(history, cycle)
+        participation = _participation_context(history, cycle, snapshot=participation_snapshot)
         confirmation = _confirmation_scorecard(
             validation=cycle["validation"],
             seasonality=seasonality,
