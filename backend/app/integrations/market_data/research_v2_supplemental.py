@@ -443,6 +443,11 @@ def _build_fno(
 
 
 class PostgresSupplementalResearchService:
+    @property
+    def context_session(self):
+        """Shared read boundary for optional sector/breadth context."""
+        return self._db
+
     def __init__(
         self,
         db: Session,

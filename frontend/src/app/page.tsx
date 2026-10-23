@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { DailyDesk } from "@/components/DailyDesk";
 
 export default function RootPage() {
-  redirect("/research/stock-profile/RELIANCE");
+  return <DailyDesk />;
 }

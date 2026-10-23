@@ -22,13 +22,6 @@ runtime_backend="${runtime_root}/backend"
 python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/python"
 postgres_container="jovado_postgres"
 pulse_log="/tmp/jovado-morning-market-pulse.log"
-lock_dir="/tmp/jovado-morning-market-pulse.lock"
-
-if ! mkdir "$lock_dir" 2>/dev/null; then
-  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') morning pulse skipped: another run is active" >> "$pulse_log"
-  exit 0
-fi
-trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
 
 if [[ ! -x "$python_bin" || ! -f "$runtime_backend/app/services/market_pulse_morning.py" ]]; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') morning pulse skipped: JOVADO runtime is not ready" >> "$pulse_log"
@@ -64,5 +57,5 @@ if [[ "${jovado_db_health:-}" != "healthy" ]]; then
 fi
 
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') morning pulse started" >> "$pulse_log"
-(cd /tmp && PYTHONPATH="$runtime_backend" "$python_bin" -m app.services.market_pulse_morning) >> "$pulse_log" 2>&1
+(cd /tmp && PYTHONPATH="$runtime_backend" "$python_bin" -m app.services.scheduled_worker morning) >> "$pulse_log" 2>&1
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') morning pulse finished" >> "$pulse_log"

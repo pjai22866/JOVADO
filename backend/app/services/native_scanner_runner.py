@@ -97,6 +97,12 @@ def run_native_scanners(
         except Exception as exc:  # Continue with independent scanners.
             execution[scanner_id] = {"status": "FAILED", "reason": f"{type(exc).__name__}: {exc}"}
 
+    return persist_native_results(target_date, execution, specs)
+
+
+def persist_native_results(target_date, execution, specs=None):
+    """Index completed engine outputs without running an engine a second time."""
+    specs = specs if specs is not None else tuple(s for s in NATIVE_SCANNER_SPECS if s[0] in execution)
     summaries: list[dict[str, object]] = []
     with SessionLocal() as db:
         for scanner_id, label, model, _runner in specs:

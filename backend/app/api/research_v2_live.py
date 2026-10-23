@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 
 from app.api.chart_intelligence import _access_token_source, _nse_equity_instruments
 from app.engines.data.upstox.instruments import fetch_nse_fno_underlying_symbols, fetch_nse_index_instruments
@@ -226,6 +227,9 @@ def get_research_snapshot_service(
             instruments.update(_index_instruments())
         except Exception:
             pass  # Target-stock analysis remains available without index catalogue.
+        for row in db.execute(text("SELECT index_name,upstox_instrument_key FROM india.indices WHERE upstox_instrument_key IS NOT NULL")).mappings():
+            if row['upstox_instrument_key'].startswith('NSE_INDEX|'):
+                instruments[row['index_name'].upper()] = row['upstox_instrument_key']
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -290,11 +294,30 @@ def _build_symbol_research(
         except Exception as exc:
             context_sources.append({"name": index_symbol, "status": "UNAVAILABLE", "reason": f"Provider acquisition failed ({type(exc).__name__})."})
     market_snapshot = index_snapshots.get("NIFTY")
+    from app.services.research_sector_context import sector_memberships, completed_market_breadth
+    sector_snapshot = None
+    breadth = None
+    db = getattr(supplemental_service, 'context_session', None)
+    memberships = sector_memberships(db, value.symbol) if db is not None else []
+    sector_reason = 'No shared sector-index membership is available.'
+    if market_snapshot and memberships:
+        try:
+            companion = service.acquire(symbol=memberships[0].upper(), as_of=acquisition.snapshot.as_of, calendar=calendar)
+            if not companion.snapshot.instrument.instrument_id.startswith('NSE_INDEX|'):
+                raise ValueError('Sector did not resolve to an index')
+            sector_snapshot = companion.snapshot
+            sector_reason = None
+        except Exception as exc:
+            sector_reason = f'Sector acquisition unavailable ({type(exc).__name__}).'
+    if market_snapshot and db is not None:
+        breadth = completed_market_breadth(db, market_snapshot)
     official_events = acquire_official_events(acquisition.snapshot)
     context_sources.extend([
         {"name": "Official NSE filings", "status": official_events.status.value, "reason": official_events.reason},
-        {"name": "Sector benchmark", "status": "UNAVAILABLE", "reason": "Verified stock-to-sector-index mapping not supplied."},
-        {"name": "Market breadth", "status": "UNAVAILABLE", "reason": "Synchronized constituent breadth not supplied."},
+        {"name": "Sector benchmark", "status": "ACQUIRED" if sector_snapshot else "UNAVAILABLE", "reason": sector_reason,
+         "selected_index": memberships[0] if memberships else None, "candidate_memberships": memberships,
+         "selection_rule": "Same sorted membership rule as GCD and stock profile; current membership, not a historical universe."},
+        {"name": "Market breadth", "status": breadth.status.value if breadth else "UNAVAILABLE", "reason": breadth.reason if breadth else "Market snapshot unavailable."},
     ])
     report = build_canonical_research_report(
         ResearchOrchestrationRequest(
@@ -304,6 +327,8 @@ def _build_symbol_research(
             derivatives=supplemental.derivatives,
             seasonality_history=supplemental.seasonality,
             market_benchmark=BenchmarkSnapshot(kind=BenchmarkKind.MARKET, snapshot=market_snapshot) if market_snapshot else None,
+            sector_benchmark=BenchmarkSnapshot(kind=BenchmarkKind.SECTOR, snapshot=sector_snapshot) if sector_snapshot else None,
+            market_breadth=breadth,
             market_snapshot=market_snapshot,
             india_vix_snapshot=index_snapshots.get("INDIA VIX") if market_snapshot else None,
             exchange_calendar=calendar,

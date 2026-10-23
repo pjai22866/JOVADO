@@ -116,7 +116,7 @@ function formatApiDetail(value: unknown, fallback: string): string {
   return fallback;
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
     headers: { Accept: "application/json", ...init?.headers },
@@ -982,6 +982,13 @@ export interface PortfolioOverview {
 }
 
 function portfolioHeaders(token: string) { return { "Content-Type": "application/json", "x-jovado-portfolio-session": token }; }
+
+export function getPortfolioTelegramSharing(id: string, token: string): Promise<{enabled:boolean; recipient_id:string|null}> {
+  return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(id)}/telegram-sharing`, {headers:portfolioHeaders(token)});
+}
+export function savePortfolioTelegramSharing(id:string, token:string, payload:{enabled:boolean;recipient_id:string|null}): Promise<{enabled:boolean;recipient_id:string|null}> {
+  return scannerWorkspaceFetch(`/portfolios/${encodeURIComponent(id)}/telegram-sharing`, {method:"PUT",headers:portfolioHeaders(token),body:JSON.stringify(payload)});
+}
 
 export function getPortfolios(): Promise<{ portfolios: PortfolioProfile[] }> {
   return scannerWorkspaceFetch("/portfolios");

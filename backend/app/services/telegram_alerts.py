@@ -424,9 +424,12 @@ def _eligible_recipients(db: Session, policy: TelegramAlertPolicy) -> list[Teleg
 
 
 def _deliver_event(
-    db: Session, token: str, policy: TelegramAlertPolicy, *, event_key: str, category: str, message: str
+    db: Session, token: str, policy: TelegramAlertPolicy, *, event_key: str, category: str, message: str,
+    recipient_ids: set[str] | None = None,
 ) -> dict[str, int]:
     recipients = _eligible_recipients(db, policy)
+    if recipient_ids is not None:
+        recipients = [r for r in recipients if r.recipient_id in recipient_ids]
     if not recipients:
         return {"sent": 0, "skipped": 0, "failed": 0}
     client = TelegramBotClient(token)

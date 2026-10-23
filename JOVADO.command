@@ -222,7 +222,7 @@ prepare_port() {
     return 1
   }
 
-  process_ids=$(lsof -ti:"$port" 2>/dev/null || true)
+  process_ids=$(lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)
   if [[ -z "$process_ids" ]]; then return 0; fi
   if curl -sf -o /dev/null --max-time 2 "$health_url"; then
     if [[ "$restart_if_stale" == "1" ]]; then
@@ -618,7 +618,7 @@ if (( start_web )); then
     NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
     API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
     JOVADO_FRONTEND_STAMP="$frontend_source_stamp" \
-    nohup npm run start -- --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 & print -r -- "$!" > "$frontend_pid_file")
+    nohup node node_modules/next/dist/bin/next start --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 & print -r -- "$!" > "$frontend_pid_file")
 fi
 
 echo -n "Waiting for web"

@@ -133,6 +133,10 @@ def test_morning_baseline_requires_sent_delivery(monkeypatch):
 
 
 def setup_pass(monkeypatch, state=None, snapshot=None):
+    from app.services import watchlist_research_monitor
+    monkeypatch.setattr(watchlist_research_monitor, 'refresh_watchlist_batch', lambda *args: {})
+    from app.services import telegram_daily_review
+    monkeypatch.setattr(telegram_daily_review, 'watchlist_setup_changes', lambda *args: {})
     states = {'live:2026-10-22':state or {}}
     monkeypatch.setattr(monitor, 'load_state', lambda db, scope: monitor.deepcopy(states.get(scope, {})))
     monkeypatch.setattr(monitor, 'save_state', lambda db, scope, value: states.update({scope:monitor.deepcopy(value)}))

@@ -203,11 +203,20 @@ def _backup_status() -> dict[str, Any]:
     except OSError as exc:
         return {"status": "UNAVAILABLE", "latest": None, "count": 0, "reason": f"{type(exc).__name__}: {exc}"}
     latest = backups[0] if backups else None
+    restore_test = None
+    try:
+        with SessionLocal() as db:
+            proof = db.get(IndexDataRecoveryAudit, 'database_restore_verification')
+            if proof:
+                restore_test = {**proof.payload, 'checked_at': proof.updated_at.isoformat()}
+    except SQLAlchemyError:
+        pass  # Missing proof is not a successful restore.
     return {
         "status": "READY" if latest else "PENDING",
         "latest": latest.name if latest else None,
         "latest_at": latest.stat().st_mtime if latest else None,
         "count": len(backups),
+        "restore_test": restore_test,
         "last_known_good": (root / "last-known-good.dump").is_symlink(),
         "reason": None if latest else "No verified database backup exists yet.",
     }

@@ -965,6 +965,28 @@ def portfolio_overview(portfolio_id: str, request: Request, db: Session = Depend
     }
 
 
+class PortfolioTelegramConsentRequest(BaseModel):
+    enabled: bool
+    recipient_id: str | None = None
+
+
+@router.get('/portfolios/{portfolio_id}/telegram-sharing')
+def get_portfolio_telegram_sharing(portfolio_id: str, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db,request,portfolio_id)
+    from app.services.telegram_portfolio_review import portfolio_consent
+    return portfolio_consent(db,portfolio_id)
+
+
+@router.put('/portfolios/{portfolio_id}/telegram-sharing')
+def save_portfolio_telegram_sharing(portfolio_id: str, payload: PortfolioTelegramConsentRequest, request: Request, db: Session = Depends(get_db)):
+    _portfolio_session(db,request,portfolio_id)
+    from app.services.telegram_portfolio_review import portfolio_consent
+    try:
+        return portfolio_consent(db,portfolio_id,recipient_id=payload.recipient_id,enabled=payload.enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=422,detail=str(exc)) from exc
+
+
 @router.post("/portfolios/{portfolio_id}/positions", status_code=status.HTTP_201_CREATED)
 def create_portfolio_position(portfolio_id: str, payload: PositionRecordRequest, request: Request, db: Session = Depends(get_db)):
     _portfolio_session(db, request, portfolio_id)

@@ -21,13 +21,6 @@ runtime_backend="${runtime_root}/backend"
 python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/python"
 postgres_container="jovado_postgres"
 refresh_log="/tmp/jovado-fno-candle-refresh.log"
-lock_dir="/tmp/jovado-fno-candle-refresh.lock"
-
-if ! mkdir "$lock_dir" 2>/dev/null; then
-  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') F&O candle refresh skipped: another run is active" >> "$refresh_log"
-  exit 0
-fi
-trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
 
 if [[ ! -x "$python_bin" || ! -f "$runtime_backend/app/engines/data/jobs/upstox_fno_candles.py" ]]; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') F&O candle refresh skipped: JOVADO runtime is not ready" >> "$refresh_log"
@@ -64,5 +57,5 @@ fi
 
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') F&O candle refresh started" >> "$refresh_log"
 cd /tmp
-PYTHONPATH="$runtime_backend" "$python_bin" -m app.engines.data.jobs.upstox_fno_candles >> "$refresh_log" 2>&1
+PYTHONPATH="$runtime_backend" "$python_bin" -m app.services.scheduled_worker fno >> "$refresh_log" 2>&1
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') F&O candle refresh finished" >> "$refresh_log"

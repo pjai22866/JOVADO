@@ -294,7 +294,12 @@ def monitor_once(db, token: str, now: datetime) -> dict:
     if now.timestamp()-state.get('last_check',0)<CHECK_SECONDS:
         return {'status':'NOT_DUE'}
     state['last_check']=now.timestamp()
+    preparation_started=time.monotonic()
     refresh_stock_mapping(db, now)
+    from app.services.market_pulse_morning import maybe_morning_catchup
+    maybe_morning_catchup(db,now)
+    now=now+timedelta(seconds=time.monotonic()-preparation_started)
+    local=now.astimezone(INDIA_TIME)
     snapshot=live_snapshot(db,now)
     if snapshot.get('morning_plan'):
         save_state(db,f'morning:{local.date()}',snapshot['morning_plan'])
@@ -337,6 +342,12 @@ def monitor_once(db, token: str, now: datetime) -> dict:
         save_state(db,'health',health)
         health_sent=deliver_pending(db,token,personal,health,now) or health_sent
     save_state(db,'health',health)
+    # Deliver fresh sector evidence before slower stock research acquisition.
+    if snapshot['status']=='READY':
+        from app.services.watchlist_research_monitor import refresh_watchlist_batch
+        refresh_watchlist_batch(db,now)
+        from app.services.telegram_daily_review import watchlist_setup_changes
+        watchlist_setup_changes(db,token,datetime.now(INDIA_TIME))
     # Reuse the existing once-per-completed-day private watchlist dispatcher.
     watchlist={'status':'WAITING_FOR_DAILY_REFRESH'}
     if local.hour>=20:
@@ -345,6 +356,10 @@ def monitor_once(db, token: str, now: datetime) -> dict:
         if run=='COMPLETED':
             from app.services.telegram_research_workflow import watchlist_changes
             watchlist=watchlist_changes(db,token,completed)
+            from app.services.telegram_daily_review import daily_review
+            daily_review(db,token,completed)
+            from app.services.telegram_official_events import official_watchlist_events
+            official_watchlist_events(db,token,now)
     return {'status':'READY','live_status':snapshot['status'],'rotation_sent':sent,'health_sent':health_sent,'watchlist':watchlist}
 
 

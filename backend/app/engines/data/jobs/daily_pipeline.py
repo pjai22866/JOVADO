@@ -350,6 +350,11 @@ def run_daily_pipeline() -> dict:
         consolidation_21d_summary = run_consolidation_21d_scan()
         vcp_weekly_summary = run_vcp_weekly_scan()
         vcp_daily_summary = run_vcp_daily_scan()
+        from app.services.native_scanner_runner import persist_native_results
+        persist_native_results(date.fromisoformat(latest_price_date), {
+            'native_08_daily_breakout': {'status':'COMPLETE'},
+            'native_03_vcp_daily': {'status':'COMPLETE'},
+        })
         tight_close_3w_summary = run_tight_close_3w_scan()
         ppc_summary = run_ppc_scan()
         bullish_swing_summary = run_bullish_swing_scan()
@@ -493,6 +498,15 @@ def run_daily_pipeline() -> dict:
         summary["daily_market_report"] = daily_market_report_summary
         final_status = "COMPLETED" if sync_ok and source_freshness["fresh"] else "COMPLETED_WITH_STALE_SOURCE"
         _record_refresh_finish(run_id, status=final_status, summary=summary)
+        if final_status == 'COMPLETED':
+            try:
+                from app.services.telegram_daily_review import daily_review
+                with SessionLocal() as db:
+                    daily_review(db, settings.telegram_bot_token.get_secret_value() if settings.telegram_bot_token else None, date.fromisoformat(latest_price_date))
+                    from app.services.telegram_official_events import official_watchlist_events
+                    official_watchlist_events(db, settings.telegram_bot_token.get_secret_value() if settings.telegram_bot_token else None)
+            except Exception as review_error:
+                logger.warning('Daily Telegram review deferred (%s)', type(review_error).__name__)
         logger.info("daily pipeline complete: %s", summary)
         return summary
     except Exception as exc:

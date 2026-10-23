@@ -103,7 +103,7 @@ export interface DataHealthResponse {
   reconciliation: { status: "PASS" | "REVIEW" | "UNAVAILABLE"; checks: DataHealthCheck[] };
   audit: {
     raw_file: { status: "READY" | "UNAVAILABLE"; path?: string | null; sha256?: string | null; bytes?: number | null; reason?: string | null };
-    backup: { status: "READY" | "PENDING" | "UNAVAILABLE"; latest: string | null; latest_at?: number | null; count: number; last_known_good?: boolean; reason?: string | null };
+    backup: { status: "READY" | "PENDING" | "UNAVAILABLE"; latest: string | null; latest_at?: number | null; count: number; last_known_good?: boolean; reason?: string | null; restore_test?: {status:string;price_rows:number;sha256:string;checked_at:string}|null };
   };
   history_coverage: DataHistoryCoverage[];
   history_bands?: Record<"under_1y" | "1_to_3y" | "3_to_5y" | "5_to_7y" | "7y_plus", number>;

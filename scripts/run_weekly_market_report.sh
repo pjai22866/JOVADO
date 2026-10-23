@@ -21,13 +21,6 @@ runtime_backend="${runtime_root}/backend"
 python_bin="/Users/jaimin/Downloads/JAIMIN PYTHON/quantora/backend/.venv/bin/python"
 postgres_container="jovado_postgres"
 report_log="/tmp/jovado-weekly-market-report.log"
-lock_dir="/tmp/jovado-weekly-market-report.lock"
-
-if ! mkdir "$lock_dir" 2>/dev/null; then
-  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') weekly report skipped: another run is active" >> "$report_log"
-  exit 0
-fi
-trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
 
 if [[ ! -x "$python_bin" || ! -f "$runtime_backend/app/services/market_reports.py" ]]; then
   print -r -- "$(date '+%Y-%m-%d %H:%M:%S') weekly report skipped: JOVADO runtime is not ready" >> "$report_log"
@@ -64,5 +57,5 @@ fi
 
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') weekly report started" >> "$report_log"
 cd /tmp
-PYTHONPATH="$runtime_backend" "$python_bin" -m app.services.market_reports --kind weekly >> "$report_log" 2>&1
+PYTHONPATH="$runtime_backend" "$python_bin" -m app.services.scheduled_worker weekly --kind weekly >> "$report_log" 2>&1
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') weekly report finished" >> "$report_log"

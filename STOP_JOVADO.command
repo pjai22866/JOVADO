@@ -14,18 +14,35 @@ refresh_stop_file="/tmp/jovado-market-refresh.lock/stop-requested"
 telegram_command_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.telegram-commands.plist"
 intraday_monitor_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.intraday-monitor.plist"
 runtime_root="${JOVADO_RUNTIME_ROOT:-/Users/jaimin/Library/Application Support/JOVADO/runtime}"
+project_dir="${0:A:h}"
 
 stop_port() {
   local port="$1"
   local name="$2"
-  local process_ids
-  process_ids=$(lsof -ti:"$port" 2>/dev/null || true)
-  if [[ -z "$process_ids" ]]; then
+  local -a process_ids
+  local pid process_cwd attempt
+  process_ids=("${(@f)$(lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)}")
+  if [[ -z "${process_ids[*]}" ]]; then
     echo "$name is not running."
     return 0
   fi
   echo "Stopping $name..."
-  kill $process_ids 2>/dev/null || true
+  for pid in "${process_ids[@]}"; do
+    process_cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+    case "$process_cwd" in
+      "$project_dir/frontend"|"$project_dir/backend"|"$runtime_root/backend") ;;
+      *) echo "Refusing to stop unverified process $pid on port $port ($process_cwd)."; return 1 ;;
+    esac
+    kill "$pid" 2>/dev/null || true
+    for attempt in {1..40}; do
+      if ! lsof -a -p "$pid" -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then break; fi
+      sleep 0.25
+    done
+    if lsof -a -p "$pid" -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+      echo "$name has not stopped; keeping its identity record."
+      return 1
+    fi
+  done
 }
 
 stop_port "$frontend_port" "JOVADO web"

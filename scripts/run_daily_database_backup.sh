@@ -39,6 +39,14 @@ if [[ ! -s "$temporary_file" ]]; then
   exit 1
 fi
 
+# Validate the archive directory before promoting it. This is NOT a full
+# restore test; scripts/verify_database_restore.sh performs that separately.
+if ! docker exec -i "$postgres_container" pg_restore --list < "$temporary_file" >/dev/null; then
+  rm -f "$temporary_file"
+  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') backup failed: invalid PostgreSQL archive" >> "$backup_log"
+  exit 1
+fi
+
 mv "$temporary_file" "$final_file"
 ln -sfn "${final_file:t}" "$jovado_backup_dir/last-known-good.dump"
 

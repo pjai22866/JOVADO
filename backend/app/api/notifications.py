@@ -208,8 +208,8 @@ def telegram_status(db: Session = Depends(get_db)):
         },
         "routing_policy": {
             "family_group": {
-                "mode": "GCD_RESEARCH_ONLY",
-                "allows": ["GCD research calendar", "delivery / volume / OBV context", "general risk disclaimer"],
+                "mode": "GENERAL_RESEARCH_ONLY",
+                "allows": ["Market overview and sector rotation", "GCD and Seasonality research", "completed-day scanner review", "delivery / volume / OBV context"],
                 "never_allows": ["portfolio", "quantity", "capital", "actual entries", "position stop loss", "partial exits", "P&L"],
             },
             "personal": {
@@ -225,6 +225,18 @@ def telegram_status(db: Session = Depends(get_db)):
             else "Use a test message for each recipient, then enable the reviewed GCD automation only when you are ready."
         ),
     }
+
+
+@router.get('/telegram/control-center')
+def telegram_control_center(db: Session = Depends(get_db)):
+    from app.services.telegram_control_center import control_center
+    return control_center(db)
+
+
+@router.get('/daily-desk')
+def get_daily_desk(db: Session = Depends(get_db)):
+    from app.services.daily_desk import daily_desk
+    return daily_desk(db)
 
 
 @router.put("/telegram/gcd-policy")

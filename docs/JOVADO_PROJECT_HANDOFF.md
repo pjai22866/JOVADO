@@ -1,6 +1,6 @@
 # JOVADO project handoff
 
-**Last reviewed:** 08-10-2026 (Asia/Kolkata)  
+**Last reviewed:** 23-10-2026 (Asia/Kolkata)
 **Project root:** `/Users/jaimin/Documents/Codex/2026-09-04/jovado`  
 **Git remote:** private `pjai22866/JOVADO` repository
 
@@ -8,6 +8,18 @@ This is the durable project memory. A future chat should read it before
 proposing or changing anything. It records user-approved intent, operating
 boundaries, built work, and the safest remaining order. It deliberately
 contains no credentials, tokens, account values, or private market data.
+
+## Current status superseding older milestone notes
+
+Read `docs/DAILY_WORKFLOW_2026-10-23.md` and
+`docs/TELEGRAM_INTRADAY_MONITOR_2026-10-22.md` first. Telegram GCD, Seasonality,
+Market Pulse, private watchlist and sector rotation are implemented; automatic
+sector delivery to personal/group was verified on 22 October. Older milestone
+wording below about Telegram not being active is historical, not current policy.
+New 23 October source features still require normal runtime restart and actual
+delivery verification. Portfolio sharing requires explicit unlocked-owner opt-in.
+The proposed new tab is not specified; do not invent it. Support/resistance
+Telegram work remains excluded.
 
 ## Product purpose
 
