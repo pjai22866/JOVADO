@@ -48,7 +48,7 @@ from __future__ import annotations
 import itertools
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 
 import pandas as pd
 from sqlalchemy import text
@@ -160,6 +160,9 @@ def compute_scan_hub_context() -> dict:
         alerts.append(
             {
                 "symbol": sym,
+                # Row date is the actual latest candle consumed, not the day
+                # a catch-up/weekend job happened to run.
+                "data_as_of": price_rows[0][0],
                 "ltp": snapshot["ltp"],
                 "chg_pct": snapshot["chg_pct"],
                 "rsi": snapshot["rsi"],
@@ -178,7 +181,7 @@ def compute_scan_hub_context() -> dict:
 def upsert_scan_hub_context(alert: dict) -> None:
     stmt = pg_insert(ScanHubSymbolContext).values(
         symbol=alert["symbol"],
-        date=datetime.now(timezone.utc).date(),
+        date=alert["data_as_of"],
         ltp=alert["ltp"],
         chg_pct=alert["chg_pct"],
         rsi=alert["rsi"],

@@ -74,7 +74,7 @@ morning_market_pulse_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin
 launch_agents_dir="/Users/jaimin/Library/LaunchAgents"
 # The launcher opens the currently active delivery page directly, so the user
 # never has to find an old tab or remember a long local URL after a restart.
-dashboard_url="http://localhost:3010/indices"
+dashboard_url="http://localhost:3010"
 
 cd "$project_dir"
 

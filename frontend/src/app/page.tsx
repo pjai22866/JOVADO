@@ -1,5 +1,5 @@
-import { DailyDesk } from "@/components/DailyDesk";
+import { TwinPulseHome } from "@/components/TwinPulseHome";
 
 export default function RootPage() {
-  return <DailyDesk />;
+  return <TwinPulseHome />;
 }

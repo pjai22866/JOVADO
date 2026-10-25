@@ -133,6 +133,9 @@ def test_morning_baseline_requires_sent_delivery(monkeypatch):
 
 
 def setup_pass(monkeypatch, state=None, snapshot=None):
+    # monitor_once accounts for real preparation duration. Fixed NOW tests
+    # at the exact 900-second cooldown boundary must not depend on CPU jitter.
+    monkeypatch.setattr(monitor.time, 'monotonic', lambda: 1000.0)
     from app.services import watchlist_research_monitor
     monkeypatch.setattr(watchlist_research_monitor, 'refresh_watchlist_batch', lambda *args: {})
     from app.services import telegram_daily_review
