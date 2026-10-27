@@ -1,15 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { buildMarketBrief } from "@/lib/home-summary";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { buildLiveMarketBrief } from "@/lib/home-summary";
+import { assessMarketMood, liveMoodInput } from "@/lib/home-mood";
+import { feedHealth, type HomeQuote } from "@/lib/home-health";
+import { usableBreadth } from "@/lib/home-breadth";
+import { usableHomeLive, type HomeLive, type CurrentIndex, type CurrentStock, type FnoLive } from "@/lib/home-live";
+import { HomeBreadthGauge } from "./HomeBreadthGauge";
 import { apiFetch } from "@/lib/api";
 import { formatDisplayDate } from "@/lib/date-format";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
 import s from "./TwinPulseHome.module.css";
 
-type Quote = { name: string; price: number | null; change_pct: number | null; status: string; as_of?: string; unit?: string; provider?: string; reason?: string; contract?: string; series?: number[]; day_high?: number; day_low?: number; history_provider?: string; history_status?: string; history_as_of?: string; reference_check?: { status: string; date?: string; usdinr?: number; difference_pct?: number; scope: string } };
-type Index = Quote & { series: number[] };
+type Quote = HomeQuote;
+type Index = CurrentIndex;
 type Flow = { date: string; fii_buy: number; fii_sell: number; fii_net: number; dii_buy: number; dii_sell: number; dii_net: number };
 type Context = { price?: { data_as_of?: string }; delivery?: { baseline_trend?: string; data_as_of?: string; obv?: { trend?: string } } };
 type Stock = { symbol: string; close?: number; change_pct?: number; chg_pct?: number; sector?: string; obv_trend?: string; deliv_state?: string; context_as_of?: string; seasonality_return?: number; seasonality_years?: number; current_context?: Context; vs_nifty_pp?: number | null; gcd?: { state?: string; data_as_of?: string; start_date?: string } };
@@ -27,7 +32,7 @@ type Overview = {
   recent_alerts: { category: string; status: string; delivered_at: string | null }[];
   market: { market_date: string; payload: { primary_leaders: { index_name: string; outperformance_pct: number }[]; primary_laggards: { index_name: string; outperformance_pct: number }[] } } | null;
 };
-type Markets = { cache_status: string; refreshing: boolean; checked_at: string | null; global: Quote[]; india?: Quote[]; fno?: Fo[]; futures: Quote[]; commodities: Quote[]; issues: string[]; news?: { headlines: { title: string; url: string; published_at: string; source: string }[]; events: { title: string; starts_at: string; source: string; url?: string }[]; issues: string[]; scope: string } };
+type Markets = { cache_status: string; refreshing: boolean; checked_at: string | null; global: Quote[]; india?: Quote[]; volatility?: Quote[]; fno?: Fo[]; futures: Quote[]; commodities: Quote[]; issues: string[]; news?: { headlines: { title: string; url: string; published_at: string; source: string }[]; events: { title: string; starts_at: string; source: string; url?: string }[]; issues: string[]; scope: string } };
 const n = (value: unknown) => value === null || value === undefined || !Number.isFinite(Number(value)) ? null : Number(value);
 const num = (v: unknown, digits = 2) => n(v) === null ? "—" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: digits, minimumFractionDigits: digits });
 const pct = (v: unknown) => n(v) === null ? "—" : `${Number(v) > 0 ? "+" : ""}${num(v)}%`;
@@ -36,13 +41,14 @@ const day = (v?: string | null) => v ? formatDisplayDate(v.slice(0, 10)) : "Unav
 const time = (v?: string | null) => v ? new Date(v).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) + " IST" : "Unavailable";
 const month = (v: number) => new Date(2026, v - 1).toLocaleString("en", { month: "short" });
 const profile = (symbol: string) => `/research/stock-profile/${encodeURIComponent(symbol)}`;
-function Panel({ title, eyebrow, meta, children, href }: { title: string; eyebrow?: string; meta?: string; children: ReactNode; href?: string }) {
+const clockTime = (v?: string | null) => v ? new Date(v).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour12: false }) + " IST" : "Awaiting quote";
+function Panel({ title, eyebrow, meta, children, href, ribbon = false }: { title: string; eyebrow?: string; meta?: string; children: ReactNode; href?: string; ribbon?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
-  return <section className={`${s.panel} ${expanded ? s.expanded : ""}`} data-home-panel={title}>
+  return <section className={`${s.panel} ${expanded ? s.expanded : ""} ${ribbon ? s.ribbonPanel : ""}`} data-home-panel={title}>
     <header className={s.sectionHead}><div>{eyebrow && <p className={s.eyebrow}>{eyebrow}</p>}<h2>{title}</h2>{meta && <p className={s.meta}>{meta}</p>}</div></header>
     <div id={id} className={s.panelBody} tabIndex={0} role="region" aria-label={`${title} content`}>{children}</div>
-    <div className={s.panelFoot}><button className={s.expandButton} aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(v => !v)}>{expanded ? "Collapse section ↑" : "Expand section ↓"}</button>{href && <Link className={s.textLink} href={href}>Open workspace ↗</Link>}</div>
+    {!ribbon && <div className={s.panelFoot}><button className={s.expandButton} aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(v => !v)}>{expanded ? "Collapse section ↑" : "Expand section ↓"}</button>{href && <Link className={s.textLink} href={href}>Open workspace ↗</Link>}</div>}
   </section>;
 }
 function Spark({ values, label }: { values?: number[]; label: string }) {
@@ -50,94 +56,143 @@ function Spark({ values, label }: { values?: number[]; label: string }) {
   const low = Math.min(...values), span = Math.max(...values) - low || 1;
   return <svg className={`${s.spark} ${tone(values[values.length - 1] - values[0])}`} viewBox="0 0 240 50" role="img" aria-label={`${label}: ${values.length} daily closes, first ${num(values[0])}, last ${num(values.at(-1))}`}><polyline fill="none" stroke="currentColor" strokeWidth="2" points={values.map((v, i) => `${i / (values.length - 1) * 238 + 1},${46 - (v - low) / span * 42}`).join(" ")} /></svg>;
 }
-function QuoteCard({ row }: { row: Quote }) {
-  return <article className={s.quote}><div className={s.quoteName}>{row.name}</div><div className={s.quoteValue}><strong className={s.quotePrice}>{num(row.price)}</strong><span className={tone(row.change_pct)}>{pct(row.change_pct)}</span></div><Spark values={row.series} label={`${row.name} · ${row.history_provider || row.provider}`} />{!row.series?.length && row.day_low !== undefined && row.day_high !== undefined && <p className={s.range}>Day range {num(row.day_low)} – {num(row.day_high)}</p>}<div className={s.unit}>{row.unit || "Index points"} <span className={s.badge}>{row.status.replaceAll("_", " ")}</span></div><p className={s.quoteTime}>{time(row.as_of)}</p>{row.status === "UNAVAILABLE" && <p className={s.caution}>{row.reason}</p>}<details className={s.source}><summary>Source & chart details</summary><p>{row.provider || "Source unavailable"} · {row.contract || "Provider index / spot series"}</p><p>{row.reason || "Official completed daily closes; no live tick claim."}</p><p>Chart: {row.history_provider || (row.series?.length ? row.provider : "Daily history not supplied for this instrument; quote remains available")} {row.history_as_of ? `· ${day(row.history_as_of)}` : ""}</p>{row.history_status && <p>{row.history_status}</p>}{row.reference_check && <><p>ECB daily reference {num(row.reference_check.usdinr)} · {day(row.reference_check.date)} · Difference {pct(row.reference_check.difference_pct)}</p><p>{row.reference_check.status} · {row.reference_check.scope}</p></>}</details></article>;
+function HealthDot({ row, failed = false }: { row: Quote; failed?: boolean }) {
+  const h = feedHealth(row, failed);
+  return <span className={`${s.healthDot} ${s[`health${h.colour}`]}`} role="img" aria-label={`${row.name}: ${h.label}. ${h.detail}`} title={`${h.label}: ${h.detail}`} />;
+}
+function QuoteCard({ row, failed = false, caption }: { row: Quote; failed?: boolean; caption?: string }) {
+  return <article className={s.quote}><div className={s.quoteHeading}><span className={s.quoteName}>{row.name}</span><HealthDot row={row} failed={failed} /></div><div className={s.quoteValue}><strong className={s.quotePrice}>{num(row.price)}</strong><span className={tone(row.change_pct)}>{pct(row.change_pct)}</span></div><Spark values={row.series} label={row.name} />{row.unit && !/index|points/i.test(row.unit) && <div className={s.unit}>{row.unit}</div>}{caption && <small className={s.unit}>{caption}</small>}<small className={s.unit}>{row.as_of ? time(row.as_of) : "Awaiting quote"}</small></article>;
 }
 const FO_GROUPS = ["LONG_BUILDUP", "SHORT_BUILDUP", "SHORT_COVERING", "LONG_UNWINDING", "MIXED", "NO_MATERIAL_CHANGE", "UNAVAILABLE"];
+const fnoStyle = (group: string) => ({"--fno-colour": group === "LONG_BUILDUP" ? "var(--color-positive)" : group === "SHORT_COVERING" ? "var(--color-info)" : group === "SHORT_BUILDUP" ? "var(--color-negative)" : group === "LONG_UNWINDING" ? "var(--color-warning)" : "var(--color-text-muted)"} as CSSProperties);
 
 export function TwinPulseHome() {
   const [data, setData] = useState<Overview | null>(null), [markets, setMarkets] = useState<Markets | null>(null);
   const [error, setError] = useState(""), [marketError, setMarketError] = useState("");
+  const [liveBreadth,setLiveBreadth] = useState<HomeLive|null>(null), [breadthError,setBreadthError] = useState(false);
+  const [fnoLive, setFnoLive] = useState<FnoLive|null>(null), [fnoError,setFnoError] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [foGroup, setFoGroup] = useState("LONG_BUILDUP");
-  const [foMode, setFoMode] = useState("completed");
-  const [index, setIndex] = useState<Index | null>(null), [members, setMembers] = useState<Stock[]>([]), [memberState, setMemberState] = useState("");
+  const initialFoSelected = useRef(false);
+  const [index, setIndex] = useState<Index | null>(null), [members, setMembers] = useState<CurrentStock[]>([]), [memberState, setMemberState] = useState("");
+  const [memberCoverage, setMemberCoverage] = useState("");
+  const [allFo, setAllFo] = useState(false);
   const memberController = useRef<AbortController | null>(null);
   const drillRef = useRef<HTMLDivElement | null>(null);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const c = new AbortController();
-    const overview = () => apiFetch<Overview>("/api/home/overview", { signal: c.signal }).then(v => { setData(v); setError(""); }).catch(() => { if (!c.signal.aborted) setError("Master data could not be read. Check Data Health or retry."); });
-    const sources = () => apiFetch<Markets>("/api/home/markets", { signal: c.signal }).then(v => { setMarkets(v); setMarketError(""); }).catch(() => { if (!c.signal.aborted) setMarketError("External feed unavailable. Last displayed snapshot is not current."); });
-    void overview(); void sources();
-    const a = setInterval(() => { if (!document.hidden) void sources(); }, 15000);
+    const busy = new Set<string>();
+    async function read<T>(key: string, path: string, accept: (v:T) => void, fail: () => void) {
+      if (busy.has(key) || c.signal.aborted) return;
+      busy.add(key);
+      try { const v = await apiFetch<T>(path, {signal:c.signal}); if (!c.signal.aborted) accept(v); }
+      catch { if (!c.signal.aborted) fail(); } finally { busy.delete(key); }
+    }
+    const overview = () => read<Overview>("overview", "/api/home/overview", v => {setData(v);setError("");}, () => setError("Saved research could not be read. Current quotes are checked separately."));
+    const sources = () => read<Markets>("markets", "/api/home/markets", v => {setMarkets(v);setMarketError("");}, () => setMarketError("External feed refresh failed; retained values need review."));
+    const current = () => {
+      setNow(Date.now());
+      void read<HomeLive>("live", "/api/home/live", v => {setLiveBreadth(v);setBreadthError(false);}, () => setBreadthError(true));
+      void read<FnoLive>("fno", "/api/home/fno-live", v => {setFnoLive(v);setFnoError(false);if (!initialFoSelected.current && v.usable && v.rows.length) {initialFoSelected.current=true;setFoGroup(FO_GROUPS.find(group=>v.rows.some(row=>row.group===group)) || "UNAVAILABLE");}}, () => setFnoError(true));
+    };
+    void overview(); void sources(); current();
+    const a = setInterval(() => { setNow(Date.now()); if (!document.hidden) current(); }, 5000);
     const b = setInterval(() => { if (!document.hidden) void overview(); }, 180000);
-    return () => { c.abort(); clearInterval(a); clearInterval(b); };
+    const d = setInterval(() => { if (!document.hidden) void sources(); }, 15000);
+    const visible = () => { if (!document.hidden) {current();void sources();} };
+    document.addEventListener("visibilitychange", visible);
+    return () => { c.abort(); clearInterval(a); clearInterval(b); clearInterval(d); document.removeEventListener("visibilitychange", visible); };
   }, [revision]);
-  useEffect(() => () => memberController.current?.abort(), []);
-  useEffect(() => { if (index) drillRef.current?.scrollIntoView({block:"nearest"}); }, [index, members]);
-  async function openIndex(row: Index) {
+  const selectedIndexName = index?.name;
+  useEffect(() => {
+    if (!selectedIndexName) return;
     memberController.current?.abort(); const c = new AbortController(); memberController.current = c;
-    setIndex(row); setMembers([]); setMemberState("Reading members and dated confirmations…");
-    try {
-      const result = await apiFetch<{ stocks: Stock[] }>(`/api/home/index-members?index_name=${encodeURIComponent(row.name)}`, { signal: c.signal });
-      if (!c.signal.aborted) { setMembers(result.stocks || []); setMemberState(result.stocks?.length ? "" : "No locally mapped members are available for this index."); }
-    } catch { if (!c.signal.aborted) setMemberState("Members could not be read. Select this index to retry."); }
+    void apiFetch<{ stocks: CurrentStock[]; covered: number; constituent_count: number; as_of?: string; reason?: string }>(`/api/home/index-members-live?index_name=${encodeURIComponent(selectedIndexName)}`, { signal:c.signal }).then(result => {
+      if (!c.signal.aborted) {setMembers(result.stocks || []);setMemberState(result.stocks?.length ? "" : result.reason || "Current member quotes unavailable.");setMemberCoverage(`${result.covered}/${result.constituent_count} stored members · ${clockTime(result.as_of)}`);}
+    }).catch(() => {if (!c.signal.aborted) {setMembers([]);setMemberState("Current members could not be read. Close and select the index to retry.");}});
+    return () => c.abort();
+  }, [selectedIndexName,liveBreadth?.checked_at,revision]);
+  useEffect(() => { if (index) drillRef.current?.scrollIntoView({block:"nearest"}); }, [index]);
+  function openIndex(row: Index) {
+    if (index?.name === row.name) return;
+    memberController.current?.abort();
+    setIndex(row); setMembers([]); setMemberCoverage(""); setMemberState("Reading current member quotes…");
   }
   const primary = ["Nifty 50", "Nifty Bank", "Nifty Midcap 100", "Nifty Smallcap 250", "India VIX"];
-  const indices = data?.indices || [];
-  const india = primary.map(name => markets?.india?.find(r => r.name === name && r.price !== null) || indices.find(r => r.name === name)).filter((r): r is Index => !!r);
-  const breadth = data?.breadth;
-  const bullish = breadth && breadth.advances > breadth.declines;
+  const currentReady = usableHomeLive(liveBreadth, breadthError, now);
+  const indices = currentReady ? liveBreadth?.indices || [] : [];
+  const waiting = !markets || markets.cache_status === "WARMING";
+  const india = primary.map(name => indices.find(r => r.name === name) || {name,price:null,change_pct:null,status:!liveBreadth || liveBreadth.refreshing ? "PENDING" : "UNAVAILABLE"});
+  const usVix = markets?.volatility?.find(r => r.name === "US VIX") || {name:"US VIX",price:null,change_pct:null,status:waiting ? "PENDING" : "UNAVAILABLE"};
+  const currentBreadth = currentReady && usableBreadth(liveBreadth,breadthError,now) ? liveBreadth : null;
+  const moodInput = liveMoodInput(liveBreadth,breadthError);
+  const mood = assessMarketMood(moodInput, now);
   const flow = data?.fii_dii[0];
-  const brief = buildMarketBrief(data, marketError ? null : markets);
-  const foRows = foMode === "quotes" ? markets?.fno || [] : data?.fno || [];
-  const selectedFo = foRows.filter(r => r.group === foGroup);
-  const sortedMembers = [...members].sort((a, b) => ((a.chg_pct ?? 0) - (b.chg_pct ?? 0)) * ((index?.change_pct ?? 0) < 0 ? 1 : -1));
+  const brief = buildLiveMarketBrief(mood,moodInput,marketError ? null : markets,now);
+  const foRows = usableHomeLive(fnoLive,fnoError,now) ? fnoLive?.rows || [] : [];
+  const selectedFo = foRows.filter(r => r.group === foGroup).sort((a,b) => (a.priority?.sort_order ?? 99) - (b.priority?.sort_order ?? 99) || a.symbol.localeCompare(b.symbol));
+  const sectors = currentReady ? liveBreadth?.sectors : null;
+  const breadthReason = breadthError ? "Current acquisition failed. Check Upstox / Data Health." : liveBreadth?.reason || (!liveBreadth ? "Checking current-session data…" : "Current breadth is not ready.");
+  const moodTone = mood.state === "STRONG" ? s.up : mood.state === "WEAK" ? s.down : mood.state === "MIXED" ? s.caution : s.neutral;
+  const selectedIndexChange = indices.find(r=>r.name===index?.name)?.change_pct;
+  const sortedMembers = [...members].filter(r=>r.as_of && now-Date.parse(r.as_of)>=0 && now-Date.parse(r.as_of)<=300000).sort((a, b) => ((a.chg_pct ?? 0) - (b.chg_pct ?? 0)) * ((selectedIndexChange ?? 0) < 0 ? 1 : -1));
   return <div className={s.home}>
     <header className={s.homeHead}><div><p className={s.eyebrow}>JOVADO / Home</p><h1>Market overview</h1><p className={s.meta}>India & global markets · Dated evidence, one place.</p></div><div className={s.search}><SymbolSearch showLabel /><button className={s.button} onClick={() => setRevision(v => v + 1)}>Check data</button></div></header>
     {error && <p role="alert" className={s.warning}>{error}</p>}
     {!data && !error && <p className={s.loading} role="status">Reading the shared JOVADO master…</p>}
-    {brief.length > 0 && <section className={s.brief} aria-label="Market summary"><div className={s.briefLabel}>MARKET BRIEF {data?.price_as_of && <span className={s.meta}>· Cash as of {day(data.price_as_of)} · Global/commodity dates on cards</span>}</div><p>{brief.join(" ")}</p><details className={s.source}><summary>Observation dates & coverage</summary><p>Cash {day(data?.price_as_of)} · Global/commodity dates are shown on their cards. Different sessions are not one synchronised signal. {markets?.refreshing ? "Feed refresh in progress." : ""}</p><p>Missing/stale feeds are excluded from this brief. No automatic trade instruction.</p></details></section>}
-    <div className={s.twins}><Panel eyebrow="01 / India pulse" title={data ? bullish ? "Broader participation is positive" : "Broader participation is weak" : "India pulse"} meta={`Completed master ${day(data?.price_as_of)} · ${data?.fresh ? "Aligned with expected session" : "Freshness not confirmed"}`}>
-      <div className={s.breadthNumbers}><strong className={s.up}>{breadth?.advances ?? "—"}<small>Advances</small></strong><strong className={s.down}>{breadth?.declines ?? "—"}<small>Declines</small></strong><strong>{breadth?.unchanged ?? "—"}<small>Unchanged</small></strong></div>
-      {breadth && <><div className={s.breadthBar} role="img" aria-label={`${breadth.advances} advancing, ${breadth.declines} declining, ${breadth.unchanged} unchanged`}><span style={{ width: `${breadth.advances / (breadth.covered || 1) * 100}%`, background: "var(--color-positive)" }} /><span style={{ width: `${breadth.declines / (breadth.covered || 1) * 100}%`, background: "var(--color-negative)" }} /></div><p className={s.meta}>{breadth.covered}/{breadth.universe} comparable stored stocks. Not exchange-wide live breadth.</p></>}
-      <div className={s.miniGrid}>{india.map(r => <div key={r.name} className={s.mini}><span>{r.name}</span><strong>{num(r.price)}</strong><b className={tone(r.change_pct)}>{pct(r.change_pct)}</b><small>{r.status} · {day(r.as_of)}</small></div>)}</div>
-    </Panel><Panel eyebrow="02 / Global pulse" title="Global futures & sentiment" meta="Source-labelled snapshots · Trading breaks and weekend closures apply">
+    <div className={s.healthLegend} aria-label="Data status legend"><span><i className={s.healthGREEN} />Updated</span><span><i className={s.healthYELLOW} />Updating / review</span><span><i className={s.healthRED} />Missing</span><Link href="/data-health#market-feeds">Dates & sources ↗</Link><small>Data status, not price direction or a LIVE guarantee.</small></div>
+    <section className={`${s.moodCard} ${moodTone}`} aria-label="Current market mood">
+      <div className={s.moodHeading}><div><p className={s.eyebrow}>Market mood</p><h2>{mood.label}</h2><p className={s.meta}>{mood.state === "UNKNOWN" ? mood.reason || breadthReason : `As of ${time(mood.as_of)} · ${mood.coverage.covered}/${mood.coverage.universe} stored stocks covered`}</p></div><span className={s.moodBadge}>{mood.state === "UNKNOWN" ? "Waiting" : mood.state === "MIXED" ? "Selective" : mood.state === "STRONG" ? "Positive" : "Defensive"}</span></div>
+      {brief.length > 0 ? <p className={s.moodBrief}>{brief.join(" ")}</p> : <p className={s.moodBrief}>{mood.reason || "Waiting for sufficient current-session observations."}</p>}
+      <div className={s.moodChecks}><span>Stocks <b>{mood.breadth_direction?.toLowerCase() || "Waiting"}</b></span><span>Nifty <b>{mood.nifty_direction?.toLowerCase() || "Waiting"}</b></span><span>Sectors <b>{mood.sector_direction?.toLowerCase() || "Waiting"}</b></span>{mood.volatility && <span>Volatility <b>{mood.volatility.toLowerCase()}</b></span>}</div>
+      <details className={s.source}><summary>Evidence & how mood is read</summary>{mood.evidence.map(line => <p key={line}>{line}</p>)}<p>{mood.methodology}</p><p>{mood.scope}</p></details>
+    </section>
+    <Panel ribbon eyebrow="India pulse" title="India market pulse" meta={currentReady ? `Quotes as of ${time(liveBreadth?.as_of)} · Auto-check 5s / acquisition 15s` : breadthReason}>
+      <div className={s.indiaRibbon}><HomeBreadthGauge snapshot={currentBreadth} history={currentBreadth?.history} reason={breadthReason} />{india.map(r=><QuoteCard row={r} key={r.name} failed={breadthError} caption={r.name==="India VIX" ? "Expected volatility" : "Current-session change"} />)}</div>
+    </Panel><Panel ribbon eyebrow="Global pulse" title="Global futures & volatility" meta="Provider snapshots · A yellow feed marker means delay or review, not that trading is closed">
       {(marketError || markets?.cache_status === "STALE") && <p role="status" className={s.warning}>{marketError || "Cached feed is old; do not treat it as current."}</p>}
       {!markets?.futures.length && <p role="status">{!markets || markets.refreshing || markets.cache_status === "WARMING" ? "Fetching global feeds. This may take a minute…" : "Global futures unavailable; check provider status below."}</p>}
-      <div className={s.quoteGrid}>{markets?.futures.map(r => <QuoteCard row={r} key={r.name} />)}</div>
-      <p className={s.meta}>Rolling series, not a dated exchange contract. Yahoo fallback is delayed/unverified, never labelled LIVE.</p>
-    </Panel></div>
-    <Panel title="World market ribbon" meta="Cash indices and provider global indicators are separate from the futures above"><div className={s.worldGrid}>{markets?.global.map(r => <QuoteCard row={r} key={r.name} />)}</div>{!markets?.global.length && <p role="status">{!markets || markets.refreshing || markets.cache_status === "WARMING" ? "Loading global quote snapshots…" : "Global quotes could not be read. See provider status in Data trust below."}</p>}</Panel>
-    <Panel title="Commodities & currencies" eyebrow="Cross-market context" meta="MCX rates are futures quotes — not retail bullion rates. Units and contract shown on every card."><div className={s.commodityGrid}>{markets?.commodities.map(r => <QuoteCard row={r} key={r.name} />)}</div></Panel>
-    <div className={s.atlas}><Panel title="Indices heatmap" eyebrow="Market atlas" meta={`Official closes through ${day(data?.price_as_of)} · Tap an index to inspect leaders or draggers`} href="/indices">
-      <div className={s.indexGrid}>{indices.map(r => <button key={r.name} className={`${s.heatTile} ${tone(r.change_pct)}`} aria-pressed={index?.name === r.name} onClick={() => void openIndex(r)}><span>{r.name}</span><strong>{pct(r.change_pct)}</strong><small>{day(r.as_of)} · {r.status}</small></button>)}</div>
-      <p className={s.meta}>+ positive / − negative daily move. Every tile uses its own date; stale tiles are marked.</p>
+      <div className={s.globalRibbon}>{markets?.futures.map(r => <QuoteCard row={r} failed={!!marketError} key={r.name} caption={r.status === "DELAYED_SNAPSHOT" ? "Delayed feed · Session not verified" : "Snapshot · Session not verified"} />)}<QuoteCard row={usVix} failed={!!marketError} caption="Expected volatility, not direction" /></div>
+    </Panel>
+    <Panel title="World market ribbon" meta="Cash indices and global indicators"><div className={s.worldGrid}>{markets?.global.map(r => <QuoteCard row={r} failed={!!marketError} key={r.name} />)}</div>{!markets?.global.length && <p role="status">{!markets || markets.refreshing || markets.cache_status === "WARMING" ? "Loading global quote snapshots…" : "Global quotes could not be read. See Data Health."}</p>}</Panel>
+    <Panel title="Commodities & currencies" eyebrow="Cross-market context" meta="MCX gold/silver: futures rates, not retail bullion prices."><div className={s.commodityGrid}>{markets?.commodities.map(r => <QuoteCard row={r} failed={!!marketError} key={r.name} />)}</div></Panel>
+    <div className={s.atlas}><Panel title="Indices heatmap" eyebrow="Current market atlas" meta={`Current-session price moves · ${currentReady ? time(liveBreadth?.as_of) : "Waiting for fresh quotes"} · Tap to inspect members`} href="/indices">
+      <div className={s.indexGrid}>{indices.map(r => <button key={r.name} className={`${s.heatTile} ${tone(r.change_pct)}`} aria-pressed={index?.name === r.name} onClick={() => void openIndex(r)}><span className={s.quoteHeading}>{r.name}<HealthDot row={r} failed={breadthError} /></span><strong>{pct(r.change_pct)}</strong></button>)}</div>
+      {!indices.length && <p role="status">{breadthReason}</p>}
+      <p className={s.meta}>+ / − versus provider previous close · No completed-day substitution.</p>
       {index && <div className={s.drill} ref={drillRef}>
-        <div className={s.sectionHead}><h3>{index.name}: {(index.change_pct ?? 0) < 0 ? "dragging" : "leading"} stocks</h3><button className={s.button} onClick={() => { memberController.current?.abort(); setIndex(null); }}>Close details</button></div>
-        <p className={s.meta}>Price ranking, not weighted index contribution. Flow and GCD dates are separate; missing confirmation is not a pass.</p>
+        <div className={s.sectionHead}><h3>{index.name}: {selectedIndexChange === null || selectedIndexChange === undefined ? "" : selectedIndexChange < 0 ? "weakest " : "strongest "}member moves</h3><button className={s.button} onClick={() => { memberController.current?.abort(); setIndex(null); }}>Close details</button></div>
+        <p className={s.meta}>{memberCoverage} · Price ranking, not weighted index contribution. Open a stock for dated Delivery, OBV, Seasonality and GCD research.</p>
         {memberState && <p role="status">{memberState}</p>}
-        <div className={s.memberGrid}>{sortedMembers.slice(0, 12).map(r => {
-          const delivery = r.current_context?.delivery?.baseline_trend || "Unavailable";
-          const obv = r.current_context?.delivery?.obv?.trend || r.obv_trend || "Unavailable";
-          const confirmedFlow = delivery.toUpperCase() === "RISING" && obv.toUpperCase() === "RISING";
-          return <Link href={profile(r.symbol)} className={s.member} key={r.symbol}>
+        <div className={s.memberGrid}>{(currentReady ? sortedMembers : []).map(r => {
+          const aligned = n(r.vs_nifty_pp) !== null && n(r.vs_sector_pp) !== null && Number(r.vs_nifty_pp) > 0 && Number(r.vs_sector_pp) > 0 && r.above_vwap === true;
+          return <Link href={profile(r.symbol)} className={`${s.member} ${aligned ? s.evidenceHighlight : ""}`} key={r.symbol}>
             <strong>{r.symbol} <span className={tone(r.chg_pct)}>{pct(r.chg_pct)}</span></strong>
-            <span className={confirmedFlow ? s.up : undefined}>Delivery {delivery} · OBV {obv}{confirmedFlow ? " · Both rising" : ""}</span>
+            {aligned && <span className={s.up}>Leading Nifty + mapped sector · Above VWAP</span>}
             <span className={tone(r.vs_nifty_pp)}>vs Nifty {n(r.vs_nifty_pp) === null ? "Unavailable" : `${num(r.vs_nifty_pp)}pp`}</span>
-            <small>Flow {day(r.current_context?.price?.data_as_of)} · Seasonality <b className={tone(r.seasonality_return)}>{pct(r.seasonality_return)}</b> / {r.seasonality_years ?? "—"}Y</small>
-            <small>GCD {r.gcd?.state || "Unavailable"} · batch {day(r.gcd?.data_as_of)}</small>
+            <small>₹{num(r.price)} · {clockTime(r.as_of)} · Open stock research ↗</small>
           </Link>;
         })}</div><Link className={s.textLink} href="/indices">Full member coverage in Indices ↗</Link>
       </div>}
-    </Panel><Panel title="Sector rotation" meta={`20-session relative performance vs Nifty · ${day(data?.market?.market_date)}`} href="/heatmaps">
-      {([['Leading Nifty', 'primary_leaders'], ['Weak vs Nifty', 'primary_laggards']] as const).map(([title, key]) => <div className={s.rotation} key={key}><h3>{title}</h3>{data?.market?.payload[key]?.slice(0, 4).map(r => <div key={r.index_name}><span>{r.index_name}</span><strong className={tone(r.outperformance_pct)}>{num(r.outperformance_pct)}pp</strong><div className={s.rankBar} style={{ width: `${Math.min(100, Math.abs(Number(r.outperformance_pct)) * 6)}%`, background: Number(r.outperformance_pct) >= 0 ? "var(--color-positive)" : "var(--color-negative)" }} /></div>)}</div>)}{!data?.market && <p>Completed sector report unavailable.</p>}
+    </Panel><Panel title="Sector rotation" meta={`Today’s sector return minus today’s Nifty return · ${currentReady ? clockTime(liveBreadth?.as_of) : "Awaiting current data"}`} href="/heatmaps">
+      {([['Leading Nifty', 'leaders'], ['Weak vs Nifty', 'laggards']] as const).map(([title, key]) => <div className={s.rotation} key={key}><h3>{title}</h3>{sectors?.[key]?.map(r => <div key={r.index_name}><button className={s.sectorButton} onClick={() => { const quote = indices.find(q => q.name === r.index_name); if (quote) void openIndex(quote); }}>{r.index_name} ↗</button><strong className={tone(r.relative_move_pct)}>{num(r.relative_move_pct)}pp</strong><div className={s.rankBar} style={{ width: `${Math.max(2,Math.min(100,Math.abs(r.relative_move_pct) / Math.max(...(sectors.all.map(v => Math.abs(v.relative_move_pct))),1) * 100))}%`, background: r.relative_move_pct >= 0 ? "var(--color-positive)" : "var(--color-negative)" }} /><small className={s.sectorMembers}>{(r.change_pct < 0 ? r.draggers : r.leaders).slice(0,2).map(v => `${v.symbol} ${pct(v.change_pct)}`).join(" · ") || "Member quotes unavailable"}</small></div>)}</div>)}{!sectors?.all.length && <p role="status">Current sector comparison needs aligned Nifty and sector quotes.</p>}<p className={s.meta}>Relative performance in percentage points, not a 20-session score. Member price ranks are not weighted contributions.</p>
     </Panel></div>
-    <Panel title="Stock market heatmap" meta={`36 highest current-session-turnover stored stocks · ${day(data?.price_as_of)} · Tiles open stock research`} href="/heatmaps"><div className={s.stockGrid}>{data?.heatmap.map(r => <Link className={`${s.heatTile} ${tone(r.change_pct)}`} href={profile(r.symbol)} key={r.symbol}><span>{r.symbol}</span><strong>{pct(r.change_pct)}</strong><small>₹{num(r.close)}</small></Link>)}</div></Panel>
-    <Panel title="F&O positioning map" eyebrow="Price × open interest" meta={data?.fno_basis} href="/research/market-maps">
-      <div className={s.search}><button className={s.button} aria-pressed={foMode === "completed"} onClick={() => setFoMode("completed")}>Completed sessions</button><button className={s.button} aria-pressed={foMode === "quotes"} onClick={() => setFoMode("quotes")}>Upstox quote snapshots</button></div>
-      <p className={s.meta}>{foMode === "completed" ? "Official stored session comparison" : "Provider price/OI snapshots versus a matching prior-session contract baseline; inspect each timestamp. Not tick-synchronised or a guaranteed live feed."}</p>
-      <div className={s.foTabs}>{FO_GROUPS.map(g => <button key={g} aria-pressed={foGroup === g} className={s.foTab} onClick={() => setFoGroup(g)}>{g.replaceAll("_", " ")}<strong>{foRows.filter(r => r.group === g).length}</strong></button>)}</div><div className={s.memberGrid}>{selectedFo.slice(0, 18).map(r => <Link key={r.symbol} className={s.member} href={profile(r.symbol)}><strong>{r.symbol}</strong><span>Price {pct(r.price_change_pct)} · OI {pct(r.oi_change_pct)}</span><small>{day(r.as_of)} vs {day(r.previous_session)} · Expiry {day(r.expiry)}</small>{r.quote_as_of && <small>Last trade {time(r.quote_as_of)}</small>}{r.group === "UNAVAILABLE" && <small>{r.reason}</small>}{r.rollover_window && <small className={s.caution}>Near expiry: rollover can distort OI</small>}</Link>)}</div><p className={s.meta}>{selectedFo.length} in this group · First 18 shown · {foRows.length} source-covered contracts. Options are not mixed in.</p>
+    <Panel title="Stock market heatmap" meta={`Current-session quotes · Top 36 by price × cumulative volume proxy · ${currentReady ? time(liveBreadth?.as_of) : "Waiting for fresh data"}`} href="/heatmaps"><div className={s.stockGrid}>{(currentReady ? liveBreadth?.heatmap : [])?.map(r => <Link className={`${s.heatTile} ${tone(r.change_pct)}`} href={profile(r.symbol)} key={r.symbol}><span>{r.symbol}</span><strong>{pct(r.change_pct)}</strong><small>₹{num(r.price)} · {clockTime(r.as_of)}</small></Link>)}</div>{!currentReady && <p role="status">{breadthReason}</p>}<p className={s.meta}>Estimated traded value is a ranking proxy. Tiles open full stock research.</p></Panel>
+    <Panel title="F&O positioning map" eyebrow="Current price × open interest" meta={`Current quotes · Same-contract reference checked separately · ${foRows.length ? time(fnoLive?.as_of) : "Awaiting current data"}`} href="/research/market-maps">
+      <p className={s.meta}>Colour identifies the group; stronger emphasis means more review checks passed. Review priority is not a success probability.</p>
+      <p className={s.meta}>Daily positioning groups need the exact previous completed-session reference. Changes below use each card’s stated baseline.</p>
+      <div className={s.foTabs}>{FO_GROUPS.map(g => <button key={g} aria-pressed={foGroup === g} className={s.foTab} style={fnoStyle(g)} onClick={() => {initialFoSelected.current=true;setFoGroup(g);setAllFo(false);}}>{g.replaceAll("_", " ")}<strong>{foRows.filter(r => r.group === g).length}</strong></button>)}</div>
+      {!foRows.length && <p role="status" className={s.meta}>{fnoError ? "Current futures refresh failed. No old contracts substituted." : fnoLive?.reason || "Checking current futures quotes…"}</p>}
+      {!!foRows.length && !selectedFo.length && <p role="status" className={s.meta}>No current matches in this group. Choose another group above.</p>}
+      <div className={s.priorityLegend}><span>◆ Review first</span><span>◇ Watch</span><span>! Caution / unverified</span></div>
+      <div className={s.memberGrid}>{selectedFo.slice(0,allFo ? undefined : 18).map(r => <article key={r.symbol} className={`${s.member} ${s.fnoMember} ${r.priority?.level === "REVIEW_FIRST" ? s.priorityFirst : r.priority?.level === "WATCH" ? s.priorityWatch : s.priorityCaution}`} style={fnoStyle(r.group)}>
+        <Link href={profile(r.symbol)}><strong>{r.symbol} ↗ <span className={s.priorityBadge}>{r.priority?.level === "REVIEW_FIRST" ? "◆" : r.priority?.level === "WATCH" ? "◇" : "!"} {r.priority?.label || "Unverified"}</span></strong></Link>
+        <span>Price {pct(r.price_change_pct)} · OI {pct(r.oi_change_pct)}</span><small>Baseline {day(r.previous_session)} · Expiry {day(r.expiry)}</small>{r.quote_as_of && <small>Quote {clockTime(r.quote_as_of)}</small>}
+        {r.group === "UNAVAILABLE" && r.reason && <span className={s.caution}>{r.reason}</span>}
+        {r.rollover_window && <span className={s.caution}>Near expiry / rollover caution</span>}
+        <details className={s.priorityDetails}><summary>Why this priority?</summary>{(r.priority?.reasons || [r.reason || "Current confirmation incomplete."]).map(v => <p key={v}>{v}</p>)}{r.priority?.checks?.map(v=><p key={v.name}>{v.name}: {v.state?.toLowerCase()} · {v.detail}</p>)}{r.priority?.thresholds?.min_current_session_turnover_proxy_inr && <p>Review liquidity gate: ₹{num(r.priority.thresholds.min_current_session_turnover_proxy_inr/10000000)} Cr estimated current-session turnover.</p>}<p>{r.priority?.scope}</p></details>
+      </article>)}</div>{selectedFo.length>18 && <button className={s.button} onClick={() => setAllFo(v=>!v)}>{allFo ? "Show first 18" : `Show all ${selectedFo.length}`}</button>}<p className={s.meta}>{selectedFo.length} in this group · {foRows.length} current source-covered stock-futures contracts. Missing VWAP, relative strength or a matching baseline is not a passed check.</p>
     </Panel>
     <div className={s.twins}><Panel title="Institutional cash flow" eyebrow="FII / DII" meta={`₹ crore · Report ${day(flow?.date)} · Not live institutional orders`}>
       {flow ? <><div className={s.flowCards}>{([['FII', 'fii'], ['DII', 'dii']] as const).map(([label, key]) => <div key={key}><h3>{label}</h3><strong className={tone(flow[`${key}_net`])}>{num(flow[`${key}_net`])}</strong><small>Buy {num(flow[`${key}_buy`])} · Sell {num(flow[`${key}_sell`])}</small></div>)}</div><div className={s.flowChart} role="img" aria-label="Last 20 reports: paired FII and DII net flows, positive above zero and negative below"><div className={s.zeroLine} />{[...data!.fii_dii.slice(0, 20)].reverse().map(r => { const max = Math.max(...data!.fii_dii.slice(0, 20).flatMap(v => [Math.abs(Number(v.fii_net)), Math.abs(Number(v.dii_net))]), 1); return <div className={s.flowPair} key={r.date} title={`${day(r.date)}: FII ${num(r.fii_net)}, DII ${num(r.dii_net)} crore`}>{[r.fii_net, r.dii_net].map((v, i) => <span key={i} style={{ height: `${Math.abs(Number(v)) / max * 46}%`, top: Number(v) >= 0 ? `${50 - Math.abs(Number(v)) / max * 46}%` : "50%", background: i === 0 ? "var(--color-info)" : "var(--color-positive)" }} />)}</div>; })}</div><p className={s.meta}>Blue: FII · Teal: DII · Above/below centre = net buy/sell · 20 reported sessions</p><div className={s.miniGrid}>{Object.entries(data!.flow_totals).map(([label, r]) => <div className={s.mini} key={label}><b>{label} · {r.sessions} sessions</b><span>FII <em className={tone(r.fii_net)}>{num(r.fii_net)}</em></span><span>DII <em className={tone(r.dii_net)}>{num(r.dii_net)}</em></span></div>)}</div><details className={s.source}><summary>Exact daily values & provenance</summary><p>{data!.fii_scope}</p>{data!.fii_dii.slice(0, 20).map(r => <p key={r.date}>{day(r.date)} · FII {num(r.fii_net)} · DII {num(r.dii_net)} Cr</p>)}</details></> : <p>Verified cash flow report unavailable.</p>}

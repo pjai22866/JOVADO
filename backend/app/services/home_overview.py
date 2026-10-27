@@ -60,6 +60,9 @@ def _build(db):
             "status": "EOD" if a["date"] == day else "STALE",
             "series": [float(r["value"]) for r in rows], "provider": "NIFTY_INDICES_OFFICIAL"})
     result["indices"] = indices
+    from app.services.home_feed_health import quote_health
+    for row in indices:
+        row['health'] = quote_health(row,datetime.now(INDIA_TIME),family='india')
     result["fii_dii"] = [dict(r) for r in db.execute(text(
         "SELECT * FROM india.fii_dii ORDER BY date DESC LIMIT 40")).mappings().all()]
     result["fii_scope"] = "Stored NSE cash report import; provisional, not live orders; original historical provenance remains to be audited"

@@ -55,6 +55,7 @@ YAHOO_SPECS = (
     ("Dow futures", "YM=F", "Index points", "FUTURE"),
     ("Russell 2000 futures", "RTY=F", "Index points", "FUTURE"),
 )
+VOLATILITY_SPECS = (("US VIX", "^VIX", "Volatility index", "INDEX"),)
 
 
 def number(value):
@@ -212,11 +213,23 @@ def classify_futures_quote(symbol, contract, raw, baselines, now):
         contract=contract["trading_symbol"], instrument_type="STOCK_FUTURE", unit="INR")
     trade = quote_timestamp(raw.get("last_trade_time"))
     expiry = datetime.fromtimestamp(contract["expiry"]/1000, UTC).astimezone(ZoneInfo("Asia/Kolkata")).date()
-    quote.update(symbol=symbol, expiry=expiry.isoformat(), group="UNAVAILABLE",
-                 price_change_pct=None, oi_change_pct=None, previous_session=None)
+    volume, average = number(raw.get('volume')), number(raw.get('average_price'))
+    turnover = number(quote['price']*volume) if quote.get('price') and volume is not None and volume>0 else None
+    quote.update(symbol=symbol, instrument_key=contract['instrument_key'], expiry=expiry.isoformat(), group="UNAVAILABLE",
+                 price_change_pct=None, oi_change_pct=None, previous_session=None,
+                 futures_volume=volume if volume is not None and volume>=0 else None,
+                 average_price=average if average is not None and average>0 else None,
+                 turnover_proxy_inr=round(turnover,2) if turnover is not None else None,
+                 same_contract_baseline=False)
+    if raw.get('instrument_token') and raw['instrument_token']!=contract['instrument_key']:
+        quote.update(status='UNAVAILABLE',reason='Returned instrument identity does not match requested futures contract')
+        return quote
     if trade is None or quote["status"] in ("UNAVAILABLE", "STALE"):
         return quote
     trade_day = trade.astimezone(ZoneInfo("Asia/Kolkata")).date()
+    if expiry<trade_day:
+        quote.update(status='UNAVAILABLE',reason='Futures contract expired before its observed trade date')
+        return quote
     available = [r for r in baselines if r["symbol"] == symbol and r["expiry"] == expiry and r["date"] < trade_day]
     baseline = max(available, key=lambda r: r["date"], default=None)
     expected_previous = max((r["date"] for r in baselines if r["date"] < trade_day), default=None)
@@ -235,6 +248,9 @@ def classify_futures_quote(symbol, contract, raw, baselines, now):
         price_change_pct=round(price_change,3),oi_change_pct=round(oi_change,3),
         previous_session=baseline["date"].isoformat(),as_of=trade_day.isoformat(),
         quote_as_of=trade.isoformat(),rollover_window=(expiry-trade_day).days<=7,
+        same_contract_baseline=True,
+        baseline_contract={'instrument_key':contract['instrument_key'],'expiry':expiry.isoformat(),
+            'date':baseline['date'].isoformat(),'close':float(baseline['close']),'oi':float(baseline['oi'])},
         reason="Provider full-quote price/OI snapshot versus same-contract prior completed close/OI; not independently timestamped OI ticks")
     return quote
 
@@ -269,6 +285,8 @@ def _collect() -> dict:
         bearer = token.access_token if token else None
         india_keys = [dict(r) for r in db.execute(text(
             "SELECT index_name,upstox_instrument_key FROM india.indices WHERE upstox_instrument_key IS NOT NULL")).mappings().all()]
+    if not any(r['upstox_instrument_key']=='NSE_INDEX|India VIX' for r in india_keys):
+        india_keys.append({'index_name':'India VIX','upstox_instrument_key':'NSE_INDEX|India VIX'})
     global_rows, mcx_rows, india_rows, fno_rows, issues = [], [], [], [], []
     if bearer:
         headers = {"Authorization": f"Bearer {bearer}", "Accept": "application/json"}
@@ -326,8 +344,20 @@ def _collect() -> dict:
             issues.append(f"Upstox master/acquisition issue ({type(exc).__name__})")
     else:
         issues.append("Upstox login required for global/MCX quotes")
+        india_rows = [unavailable(r['index_name'],'Upstox login required',provider='UPSTOX',symbol=r['upstox_instrument_key']) for r in india_keys]
+    # Expected instruments stay visible as missing, instead of disappearing
+    # from Home when authentication or a master acquisition fails.
+    if not india_rows:
+        india_rows = [unavailable(r['index_name'],'India quote acquisition failed',provider='UPSTOX',symbol=r['upstox_instrument_key']) for r in india_keys]
+    if not global_rows:
+        global_rows = [unavailable(name,'Upstox global acquisition unavailable',provider='UPSTOX')
+            for name in (*GLOBAL_HISTORY,'GIFT NIFTY','US Tech 100','US 30')]
+    present_mcx = {r['name'] for r in mcx_rows}
+    for name,unit in (('MCX GOLD','INR / 10g'),('MCX SILVER','INR / kg')):
+        if name not in present_mcx:
+            mcx_rows.append(unavailable(name,'Upstox MCX acquisition unavailable',unit=unit,provider='UPSTOX'))
     with ThreadPoolExecutor(max_workers=2) as pool:
-        yahoo_rows = list(pool.map(_yahoo, YAHOO_SPECS))
+        yahoo_rows = list(pool.map(_yahoo, YAHOO_SPECS + VOLATILITY_SPECS))
     attach_global_history(global_rows)
     try:
         response = httpx.get('https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml',timeout=10)
@@ -346,7 +376,8 @@ def _collect() -> dict:
     return {"checked_at": datetime.now(UTC).isoformat(), "global": global_rows,
             "india": india_rows,
             "fno": fno_rows,
-            "commodities": mcx_rows + yahoo_rows[:9], "futures": yahoo_rows[9:], "issues": issues,
+            "commodities": mcx_rows + yahoo_rows[:9], "futures": yahoo_rows[9:len(YAHOO_SPECS)],
+            "volatility": yahoo_rows[len(YAHOO_SPECS):], "issues": issues,
             "news": news,
             "scope": "Source-labelled snapshots. Yahoo is not an independently verified live exchange feed."}
 
@@ -377,4 +408,7 @@ def market_snapshot() -> dict:
             "global": [], "commodities": [], "futures": [], "issues": [], "checked_at": None}
         result["refreshing"] = _busy
         result["cache_status"] = "WARMING" if _snapshot is None else "STALE" if monotonic()-_updated > 600 else "READY"
-        return result
+        from app.services.home_feed_health import annotate_snapshot
+        from app.services.home_fno_priority import enrich_fno_priorities
+        result['fno'] = enrich_fno_priorities(result.get('fno',[]))
+        return annotate_snapshot(result)

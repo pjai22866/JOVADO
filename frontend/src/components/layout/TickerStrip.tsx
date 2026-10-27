@@ -1,13 +1,89 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getIndices, type IndexValue } from "@/lib/api";
+import { usePathname } from "next/navigation";
+import { apiFetch, getIndices, type IndexValue } from "@/lib/api";
+import { usableHomeLive, type HomeLive } from "@/lib/home-live";
+import { currentMoodQuote } from "@/lib/home-mood";
 
 // Indices worth surfacing in the strip — the full /indices response has
 // all 52, a ticker strip showing all of them is noise, not signal.
 const FEATURED = ["Nifty 50", "Nifty Bank", "Nifty IT", "Nifty Auto", "Nifty Pharma", "Nifty FMCG"];
 
 export function TickerStrip() {
+  const pathname = usePathname();
+  return pathname === "/" ? <CurrentHomeTicker /> : <SavedTicker />;
+}
+
+function CurrentHomeTicker() {
+  const [snapshot, setSnapshot] = useState<HomeLive | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let busy = false;
+    async function read() {
+      if (busy || controller.signal.aborted) return;
+      busy = true;
+      try {
+        const value = await apiFetch<HomeLive>("/api/home/live", {signal: controller.signal});
+        if (!controller.signal.aborted) {
+          setSnapshot(value); setFailed(false); setNow(Date.now());
+        }
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      } finally {
+        busy = false;
+      }
+    }
+    void read();
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      if (!document.hidden) void read();
+    }, 5000);
+    const visible = () => {
+      setNow(Date.now());
+      if (!document.hidden) void read();
+    };
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      controller.abort(); clearInterval(timer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, []);
+
+  const usable = usableHomeLive(snapshot, failed, now);
+  const featured = usable ? FEATURED.map(name => snapshot?.indices?.find(row => row.name === name))
+    .filter(row => currentMoodQuote(row, snapshot!.session_date!, now)) : [];
+  const stamp = (value?: string) => value ? new Date(value).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata", dateStyle: "short", timeStyle: "short",
+  }) + " IST" : "Awaiting quote";
+  const reason = failed ? "Current quote refresh failed" : snapshot?.is_market_open === false
+    ? "NSE session closed · current quotes unavailable" : snapshot?.reason || "Checking current-session quotes…";
+
+  return <div className="h-10 overflow-x-auto border-b focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+    role="region" aria-label="Current Home index snapshots" tabIndex={0}
+    style={{borderColor: "var(--border)", backgroundColor: "var(--bg)"}}>
+    <div className="flex h-full w-max items-center gap-6 px-6 text-xs">
+      {featured.length ? <>
+        <span className="whitespace-nowrap" style={{color: "var(--text-secondary)"}}>Current snapshots · {stamp(snapshot?.as_of)}</span>
+        {featured.map(row => {
+          const move = row.change_pct!;
+          return <div key={row.name} className="flex items-center gap-2 whitespace-nowrap" title={`Quote as of ${stamp(row.as_of)}; provider previous-close change`}>
+            <span style={{color: "var(--text-secondary)"}}>{row.name}</span>
+            <strong style={{color: "var(--text-primary)"}}>{row.price?.toLocaleString("en-IN", {maximumFractionDigits: 2})}</strong>
+            <span style={{color: move > 0 ? "var(--accent-up-text)" : move < 0 ? "var(--down-text)" : "var(--text-secondary)"}}>
+              {move > 0 ? "▲" : move < 0 ? "▼" : "•"} {Math.abs(move).toFixed(2)}%
+            </span>
+          </div>;
+        })}
+      </> : <span className="whitespace-nowrap" role="status" style={{color: "var(--text-secondary)"}}>{reason} · No completed-day substitution</span>}
+    </div>
+  </div>;
+}
+
+function SavedTicker() {
   const [indices, setIndices] = useState<IndexValue[] | null>(null);
 
   useEffect(() => {
