@@ -13,12 +13,12 @@ SQLite rows newer than whatever Postgres already has, upsert) — NOT a
 TRUNCATE+reload like migrate_sqlite_to_postgres.py, which is the
 one-time full migration this script is not a replacement for.
 
-fo_oi/fii_dii are included even though the source itself is currently
-~3 weeks stale (fo_data.py, the only script that writes them, isn't
-scheduled anywhere — confirmed by investigation, not assumed): the
-watermark check is cheap when there's nothing new, and the moment
-someone manually re-runs fo_data.py, the next sync picks up the fresh
-data automatically with no extra step.
+fo_oi/fii_dii remain supplemental legacy imports. JOVADO also writes
+fo_oi directly from validated official NSE bhavcopies and fo_candles
+from its independent Upstox job. PostgreSQL being ahead of the legacy
+cache in those two F&O tables is therefore expected; being behind is
+still a verification failure. Exact-session reference validation belongs
+to the official importer and live readers, not this bridge watermark check.
 
 monthly_returns does NOT use the watermark pattern above — see
 sync_monthly_returns() for why a strict "newer than last synced" filter
@@ -298,18 +298,21 @@ def verify(sconn: sqlite3.Connection, pconn: psycopg.Connection, *, skip_prices:
             p_latest, p_count = cur.fetchone()
 
         s_latest_parsed = spec.watermark_parser(s_latest)
-        # F&O candles have one extra, newer canonical writer: JOVADO's
-        # independent Upstox job. PostgreSQL therefore being *ahead* of the
-        # legacy SQLite cache is expected and correct; being behind is not.
+        # Canonical F&O data also comes from JOVADO's Upstox candle job and
+        # validated NSE bhavcopy importer. A newer PostgreSQL watermark (or
+        # an empty legacy cache) must not report a false source-sync gap.
+        # This comparison does not establish current-session freshness.
+        canonical_fno = name in {"fo_candles", "fo_oi"}
         dates_match = (
-            p_latest is not None and p_latest >= s_latest_parsed
-            if name == "fo_candles" and s_latest_parsed is not None
-            else s_latest_parsed == p_latest
+            s_latest_parsed is None or (p_latest is not None and p_latest >= s_latest_parsed)
+            if canonical_fno else s_latest_parsed == p_latest
         )
         all_dates_match &= dates_match
         status_label = "OK" if dates_match else "GAP"
         if name == "fo_candles" and dates_match and p_latest != s_latest_parsed:
             status_label = "OK (UPSTOX NEWER)"
+        elif name == "fo_oi" and dates_match and p_latest != s_latest_parsed:
+            status_label = "OK (NSE NEWER)"
         print(
             f"  {name:12s} latest: sqlite={s_latest_parsed}  postgres={p_latest}  [{status_label}]  "
             f"| rows: sqlite={s_count:,}  postgres={p_count:,}"

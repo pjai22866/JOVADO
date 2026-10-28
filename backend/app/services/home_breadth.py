@@ -18,6 +18,7 @@ from app.domains.research_v2.nse_calendar import build_nse_capital_market_calend
 from app.engines.data.upstox.auth import get_active_token
 from app.engines.data.upstox.quotes import quote_timestamp
 from app.services.home_market_sources import number
+from app.services.home_movement import append_observation, movement_view
 from app.services.home_live_projection import project_quotes, select_members, valid_quote
 from app.services.market_data_freshness import INDIA_TIME
 
@@ -28,6 +29,8 @@ _attempted = 0.0
 _busy = False
 _failure = None
 _history = []
+_movement = []
+_movement_day = None
 ACQUISITION_SECONDS = 15
 CACHE_MAX_AGE_SECONDS = 45
 
@@ -111,15 +114,28 @@ def _collect():
             result['status']='PARTIAL'
     result['failed_batches']=failed
     result['_projection_input']={'stocks':rows,'indices':index_meta,'membership':membership,'quotes':quotes}
+    try:
+        from app.services.home_relative_volume import enrich_relative_volume
+        projected=project_quotes(rows,index_meta,membership,quotes,observed)
+        enrich_relative_volume(projected['stocks'],observed)
+        result['_volume_context']={r['symbol']:{k:v for k,v in r.items() if k.startswith('relative_volume')} for r in projected['stocks'] if 'relative_volume' in r}
+    except Exception:
+        result['_volume_context']={}
     return result
 
 
 def _refresh():
-    global _value, _updated, _busy, _failure, _history
+    global _value, _updated, _busy, _failure, _history, _movement, _movement_day
     try:
         value=_collect()
         with _lock:
             _value, _updated, _failure=value,monotonic(),None
+            if value.get('usable') and value.get('_projection_input'):
+                if _movement_day != value.get('session_date'):
+                    _movement, _movement_day = [], value.get('session_date')
+                raw = value['_projection_input']
+                projected = project_quotes(raw['stocks'],raw['indices'],raw['membership'],raw['quotes'],datetime.now(timezone.utc))
+                _movement = append_observation(_movement, projected)
             if value.get('usable') and value.get('covered'):
                 if _history and _history[-1].get('session_date')!=value.get('session_date'):
                     _history=[]
@@ -150,6 +166,7 @@ def breadth_snapshot():
             Thread(target=_refresh,daemon=True,name='home-breadth').start()
         result=deepcopy(_value) if _value else {'status':'UNAVAILABLE' if _failure and opened else 'WARMING' if opened else 'CLOSED','reason':note or _failure,'covered':0}
         private=result.pop('_projection_input',None)
+        volume_context=result.pop('_volume_context',{})
         current=bool(_updated and monotonic()-_updated<=CACHE_MAX_AGE_SECONDS and result.get('session_date')==day)
         result.update(usable=bool(current and opened and result.get('usable')),is_market_open=opened,
             refreshing=_busy,cache_status='READY' if current else 'STALE' if _value else 'WARMING' if opened else 'CLOSED')
@@ -165,7 +182,10 @@ def breadth_snapshot():
             valid_keys=[r['upstox_instrument_key'] for r in private['stocks'] if r.get('upstox_instrument_key')]
             counts=count_quotes(valid_keys,private['quotes'],now,universe=result['universe'],universe_date=result['universe_date'])
             result.update({k:counts[k] for k in ('advances','declines','unchanged','covered','excluded','as_of','oldest_quote_at','status','usable')})
+            for stock in projection["stocks"]:
+                stock.update(volume_context.get(stock["symbol"],{}))
             result.update(projection)
+            result["movement"] = movement_view(_movement if _movement_day == day else [], projection["indices"], projection["sectors"]["all"])
             valid_indices=[r for r in result['indices'] if r['status']=='SNAPSHOT']
             if valid_indices:
                 # Index quotes can remain useful when the stock batch fails.
@@ -182,7 +202,7 @@ def breadth_snapshot():
             if history and (not result['history'] or result['history'][-1]['as_of']!=history[-1]['as_of']):
                 result['history'].append(deepcopy(history[-1]))
         else:
-            result.update(indices=[],stocks=[],stock_map={},heatmap=[],
+            result.update(movement=None,indices=[],stocks=[],stock_map={},heatmap=[],
                 sectors={'benchmark_name':'Nifty 50','benchmark_change_pct':None,'as_of':None,'all':[],'leaders':[],'laggards':[],
                     'scope':'Current-session sector comparisons unavailable; no completed-data fallback.'})
             if not opened:

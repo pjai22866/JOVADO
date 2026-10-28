@@ -5,9 +5,11 @@ export type CurrentStock = {
   symbol: string; price?: number; close?: number; change_pct?: number; chg_pct?: number;
   as_of?: string; sector?: string; industry?: string; turnover_proxy?: number;
   vs_nifty_pp?: number | null; vs_sector_pp?: number | null; sector_index?: string | null;
+  relative_volume?: number | null; relative_volume_sessions?: number; relative_volume_scope?: string;
+  day_open?: number | null; day_high?: number | null; day_low?: number | null; previous_close?: number | null; volume?: number | null;
   vwap?: number | null; above_vwap?: boolean | null;
 };
-export type CurrentIndex = HomeQuote & { category?: string; series?: number[] };
+export type CurrentIndex = HomeQuote & { category?: string; series?: number[]; daily_history?: {as_of:string;price:number}[] };
 export type CurrentSector = {
   index_name: string; change_pct: number; relative_move_pct: number; as_of: string;
   leaders: CurrentStock[]; draggers: CurrentStock[]; member_covered: number; member_total: number;
@@ -17,8 +19,10 @@ export type BreadthPoint = {
   unchanged: number; covered: number; universe: number;
 };
 export type HomeLive = BreadthSnapshot & {
+  mode?: "CLOSING"; members?: Record<string,string[]>; fresh?: boolean; previous_session?: string;
   indices?: CurrentIndex[]; stocks?: CurrentStock[]; heatmap?: CurrentStock[];
   sectors?: { all: CurrentSector[]; leaders: CurrentSector[]; laggards: CurrentSector[]; scope?: string };
+  movement?: { series: { name: string; points: { as_of: string; price: number }[] }[]; sectors: { name: string; move_5m: number | null; move_15m: number | null }[]; scope: string };
   history?: BreadthPoint[]; acquisition_seconds?: number; heatmap_scope?: string;
 };
 export type FnoPriority = {
@@ -32,6 +36,7 @@ export type CurrentFuture = {
   symbol: string; expiry: string; as_of: string; previous_session: string;
   price_change_pct: number | null; oi_change_pct: number | null; group: string;
   rollover_window: boolean; quote_as_of?: string; reason?: string; priority?: FnoPriority;
+  classification_verified?: boolean; expected_previous_session?: string;
 };
 export type FnoLive = {
   rows: CurrentFuture[]; usable: boolean; status: string; cache_status: string;

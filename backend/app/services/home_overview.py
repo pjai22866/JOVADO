@@ -30,7 +30,7 @@ def _build(db):
     result = daily_desk(db)
     day = result["price_as_of"]
     previous = db.execute(text("SELECT MAX(date) FROM india.prices WHERE date<:day"), {"day": day}).scalar()
-    prices = db.execute(text("""SELECT p.symbol,p.close,p.volume,p.deliv_pct,
+    prices = db.execute(text("""SELECT p.symbol,p.open,p.high,p.low,p.close,p.volume,p.deliv_pct,old.close previous_close,
         CASE WHEN old.close>0 THEN (p.close/old.close-1)*100 END change_pct,
         ctx.date context_as_of,ctx.obv_trend,ctx.deliv_state,
         ctx.seasonality_return,ctx.seasonality_years
@@ -47,22 +47,35 @@ def _build(db):
     result["heatmap"] = [dict(r) for r in eligible[:36]]
     index_rows = db.execute(text("""SELECT index_name,date,value FROM (
         SELECT index_name,date,value,row_number() OVER(PARTITION BY index_name ORDER BY date DESC) rn
-        FROM india.index_value_history WHERE source='NIFTY_INDICES_OFFICIAL'
-        ) r WHERE rn<=20 ORDER BY index_name,date""")).mappings().all()
+        FROM india.index_value_history WHERE source='NIFTY_INDICES_OFFICIAL' AND date<=:day
+        ) r WHERE rn<=20 ORDER BY index_name,date"""), {"day": day}).mappings().all()
     grouped = defaultdict(list)
     for row in index_rows:
         grouped[row["index_name"]].append(row)
+    categories = dict(db.execute(text("SELECT index_name,category FROM india.indices")).all())
     indices = []
     for name, rows in grouped.items():
         a, b = rows[-1], rows[-2] if len(rows)>1 else None
-        indices.append({"name": name, "as_of": a["date"], "price": a["value"],
+        indices.append({"name": name, "category": categories.get(name), "as_of": a["date"], "price": a["value"],
+            "previous_session": b["date"] if b else None,
             "change_pct": round((float(a["value"])/float(b["value"])-1)*100, 3) if b and b["value"] else None,
             "status": "EOD" if a["date"] == day else "STALE",
-            "series": [float(r["value"]) for r in rows], "provider": "NIFTY_INDICES_OFFICIAL"})
+            "series": [float(r["value"]) for r in rows], "daily_history": [{"as_of":str(r["date"]),"price":float(r["value"])} for r in rows], "provider": "NIFTY_INDICES_OFFICIAL"})
     result["indices"] = indices
     from app.services.home_feed_health import quote_health
     for row in indices:
         row['health'] = quote_health(row,datetime.now(INDIA_TIME),family='india')
+    volume_rows = db.execute(text("""SELECT symbol,avg(volume) average,count(*) sessions FROM (
+        SELECT symbol,volume,row_number() OVER(PARTITION BY symbol ORDER BY date DESC) rn
+        FROM india.prices WHERE date<:day AND date>=CAST(:day AS date)-INTERVAL '45 days' AND volume>0
+        ) h WHERE rn<=20 GROUP BY symbol HAVING count(*)>=5"""), {"day":day}).mappings().all()
+    volumes = {r['symbol']:r for r in volume_rows}
+    prices = [{**dict(r), "relative_volume": float(r['volume'])/float(volumes[r['symbol']]['average'])
+        if r['symbol'] in volumes and r['volume'] is not None else None,
+        "relative_volume_sessions": volumes[r['symbol']]['sessions'] if r['symbol'] in volumes else 0} for r in prices]
+    from app.services.home_closing import closing_projection, expected_closing_session
+    membership = db.execute(text("SELECT index_name,symbol FROM india.index_constituents")).mappings().all()
+    result["closing"] = closing_projection(day, previous, prices, indices, membership, fresh=day == expected_closing_session(datetime.now(INDIA_TIME)))
     result["fii_dii"] = [dict(r) for r in db.execute(text(
         "SELECT * FROM india.fii_dii ORDER BY date DESC LIMIT 40")).mappings().all()]
     result["fii_scope"] = "Stored NSE cash report import; provisional, not live orders; original historical provenance remains to be audited"
@@ -93,6 +106,11 @@ def _build(db):
             "group": _positioning(price, oi, DEFAULT_FNO_CONTEXT_CONFIG).value if valid else "UNAVAILABLE",
             "rollover_window": (r["expiry"]-fo_date).days <= 7 if fo_date else None})
     result["fno"] = positioned
+    from app.services.home_closing import closing_options
+    option_rows = db.execute(text("""SELECT symbol,expiry,strike,option_type,close,oi,chg_oi
+        FROM india.fo_oi WHERE date=:day AND instrument IN ('IDO','OPTIDX')
+        AND symbol IN ('NIFTY','BANKNIFTY') AND expiry>=:day ORDER BY symbol,expiry,strike"""), {"day":fo_date}).mappings().all()
+    result["closing_options"] = closing_options(fo_date, option_rows)
     result["fno_basis"] = "Completed sessions, same stock-futures expiry; shared Research V2 materiality thresholds; options excluded"
     gcd_day = (result.get("gcd") or {}).get("as_of_date")
     result["gcd_candidates"] = [dict(r) for r in db.execute(text("""SELECT symbol,stage,days_to_window,

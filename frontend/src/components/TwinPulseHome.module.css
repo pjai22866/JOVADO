@@ -29,3 +29,10 @@ footer.panel{height:auto;min-height:0}
 @media(max-width:1200px){.worldGrid,.commodityGrid{grid-template-columns:repeat(4,minmax(0,1fr))}.stockGrid{grid-template-columns:repeat(6,minmax(0,1fr))}.foTabs{grid-template-columns:repeat(4,minmax(0,1fr))}.quotePrice{font-size:18px}.indexGrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){.twins,.atlas{grid-template-columns:1fr}.home{padding:20px 16px}.worldGrid,.commodityGrid{grid-template-columns:repeat(3,minmax(0,1fr))}.stockGrid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:540px){.home{padding:16px 12px;gap:14px}.home h1{font-size:23px}.home h2{font-size:16px}.search{width:100%}.search>div{max-width:100%}.home input{font-size:16px;min-height:44px}.panel{padding:14px;height:440px}.expanded{height:auto}.brief{padding:14px 16px}.brief>p{font-size:14px}.worldGrid,.commodityGrid,.quoteGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.quote{padding:10px}.quotePrice{font-size:18px}.stockGrid,.indexGrid{grid-template-columns:repeat(3,minmax(0,1fr))}.foTabs{grid-template-columns:repeat(2,minmax(0,1fr))}.memberGrid{grid-template-columns:1fr}.heatTile{font-size:11px}.heatTile strong{font-size:16px}.seasonGrid{grid-template-columns:minmax(80px,1fr) repeat(3,1fr);font-size:11px}.panelFoot .textLink,.expandButton{min-height:44px}.meta{font-size:12px}}
+
+.dayRange { height: 5px; background: var(--color-border); margin: 15px 6px 10px; position: relative; border-radius: 8px; }
+.dayRange i { position: absolute; width: 10px; height: 10px; top: -3px; transform: translateX(-50%); border-radius: 50%; background: var(--color-info); }
+.intradayChart { width: 100%; height: 110px; color: var(--color-accent, #24d7b4); }
+.panel.deskPanel { height: auto; min-height: 0; }
+.deskRows { max-height: 360px; overflow: auto; padding: 3px; }
+.deskPanel .source summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }

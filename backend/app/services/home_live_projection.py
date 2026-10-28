@@ -46,7 +46,7 @@ def project_quotes(stock_meta, index_meta, membership, quotes, now):
         row={'name':meta['index_name'],'category':meta.get('category'),'price':None,'change_pct':None,
             'status':'UNAVAILABLE','as_of':None,'provider':'UPSTOX','series':[], 'health':_health(False)}
         if parsed:
-            row.update(price=parsed[0],change_pct=parsed[1],as_of=parsed[2].isoformat(),status='SNAPSHOT',health=_health(True))
+            row.update(day_open=number((raw.get('ohlc') or {}).get('open')),day_high=number((raw.get('ohlc') or {}).get('high')),day_low=number((raw.get('ohlc') or {}).get('low')),price=parsed[0],change_pct=parsed[1],as_of=parsed[2].isoformat(),status='SNAPSHOT',health=_health(True))
         indices.append(row)
     benchmark=next((r for r in indices if r['name']=='Nifty 50' and r['status']=='SNAPSHOT'),None)
     index_by_name={r['name']:r for r in indices}
@@ -71,7 +71,7 @@ def project_quotes(stock_meta, index_meta, membership, quotes, now):
         row={'symbol':meta['symbol'],'price':price,'close':price,'change_pct':change,'chg_pct':change,
             'as_of':stamp.isoformat(),'quote_as_of':stamp.isoformat(),'sector':meta.get('sector'),
             'industry':meta.get('industry'),'provider':'UPSTOX','status':'SNAPSHOT','health':_health(True),
-            'volume':volume,'turnover_proxy':round(price*volume,2) if volume is not None else None,
+            'previous_close':price-number(raw.get('net_change')),'volume':volume,'turnover_proxy':round(price*volume,2) if volume is not None else None,
             'vwap':average,'above_vwap':price>=average if average else None,
             'day_open':number((raw.get('ohlc') or {}).get('open')),
             'day_high':number((raw.get('ohlc') or {}).get('high')),

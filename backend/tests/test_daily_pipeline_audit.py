@@ -1,4 +1,5 @@
-from datetime import datetime
+from contextlib import nullcontext
+from datetime import date, datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from unittest.mock import Mock
@@ -45,6 +46,15 @@ _PIPELINE_STEPS = (
 
 
 def _make_pipeline_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Pipeline tests must neither acquire provider data nor dispatch or
+    # persist research outside their isolated mocks.
+    monkeypatch.setattr(daily_pipeline, "SessionLocal", lambda: nullcontext(object()))
+    monkeypatch.setattr("app.services.native_scanner_runner.persist_native_results", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("app.services.telegram_research_workflow.watchlist_changes", lambda *_args, **_kwargs: {"status": "READY"})
+    monkeypatch.setattr("app.services.telegram_daily_review.daily_review", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("app.services.telegram_official_events.official_watchlist_events", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(daily_pipeline, "_latest_completed_market_date", lambda *_args: (date(2026, 9, 30), None))
+    monkeypatch.setattr(daily_pipeline, "refresh_nse_fno_reference", lambda target=None: {"status": "COMPLETED", "market_date": target.isoformat()})
     monkeypatch.setattr(
         daily_pipeline.subprocess,
         "run",
@@ -158,6 +168,76 @@ def test_daily_pipeline_records_a_failure_before_reraising(monkeypatch: pytest.M
         daily_pipeline.run_daily_pipeline()
 
     assert finished.call_args.kwargs == {"status": "FAILED", "error": "bad step"}
+
+
+def test_official_fno_reference_runs_after_failed_legacy_sync_when_cash_is_fresh(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    order = []
+    def legacy(*_args, **_kwargs):
+        order.append("legacy")
+        return SimpleNamespace(returncode=1, stdout="", stderr="legacy unavailable")
+    def official_fno(target):
+        order.append("official_fno")
+        assert target == date(2026, 9, 30)
+        return {"status": "COMPLETED", "market_date": "2026-09-30", "accepted_rows": 650}
+    monkeypatch.setattr(daily_pipeline.subprocess, "run", legacy)
+    monkeypatch.setattr(daily_pipeline, "refresh_nse_fno_reference", official_fno)
+    monkeypatch.setattr(daily_pipeline, "refresh_nse_eod_prices", lambda *_args: {"status": "COMPLETED"})
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-independent-fno")
+    finished = Mock()
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", finished)
+
+    summary = daily_pipeline.run_daily_pipeline()
+
+    assert order == ["legacy", "official_fno"]
+    assert summary["legacy_sync_ok"] is False
+    assert summary["sync_ok"] is True
+    assert summary["fno_reference"]["accepted_rows"] == 650
+    assert summary["data_gaps"] == []
+    assert finished.call_args.kwargs["status"] == "COMPLETED"
+
+
+def test_missing_official_fno_reference_is_reported_without_blocking_cash(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    monkeypatch.setattr(daily_pipeline, "refresh_nse_fno_reference", lambda *_args: {
+        "status": "UNAVAILABLE", "market_date": "2026-09-30", "reason": "Official file pending",
+    })
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-fno-gap")
+    finished = Mock()
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", finished)
+    verdicts = Mock(return_value={"ok": True})
+    monkeypatch.setattr(daily_pipeline, "recompute_all_verdicts", verdicts)
+
+    summary = daily_pipeline.run_daily_pipeline()
+
+    verdicts.assert_called_once()
+    assert summary["fno_reference"]["status"] == "UNAVAILABLE"
+    assert "2026-09-30" in summary["data_gaps"][0]
+    assert "unverified" in summary["data_gaps"][0]
+    assert finished.call_args.kwargs["status"] == "COMPLETED"
+
+
+def test_official_fno_unexpected_failure_is_safe_and_stale_cash_summary_keeps_gap(monkeypatch: pytest.MonkeyPatch):
+    _make_pipeline_fast(monkeypatch)
+    def unavailable(*_args):
+        raise RuntimeError("provider error text must not be exposed")
+    monkeypatch.setattr(daily_pipeline, "refresh_nse_fno_reference", unavailable)
+    monkeypatch.setattr(daily_pipeline, "_market_source_freshness", lambda: {
+        "fresh": False, "reason": "Official cash file pending", "latest_price_date": "2026-09-29",
+    })
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_start", lambda: "run-both-gaps")
+    finished = Mock()
+    monkeypatch.setattr(daily_pipeline, "_record_refresh_finish", finished)
+
+    summary = daily_pipeline.run_daily_pipeline()
+
+    assert summary["fno_reference"] == {
+        "status": "UNAVAILABLE", "market_date": "2026-09-30",
+        "reason": "Official F&O reference refresh failed (RuntimeError).",
+    }
+    assert summary["data_gaps"]
+    assert summary["gcd_cycle_radar"]["status"] == "SKIPPED"
+    assert finished.call_args.kwargs["status"] == "COMPLETED_WITH_STALE_SOURCE"
 
 
 def test_refresh_summary_is_safe_for_jsonb_storage():

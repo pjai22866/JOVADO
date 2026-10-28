@@ -1,0 +1,94 @@
+"""Read-only nearest-expiry index option summaries. No order or alert side effects."""
+from copy import deepcopy
+from datetime import datetime, timezone
+from threading import Lock, Thread
+from time import monotonic
+import httpx
+from app.db.base import SessionLocal
+from app.engines.data.upstox.auth import get_active_token
+from app.services.home_breadth import session_state
+from app.services.home_market_sources import number
+
+_lock=Lock()
+_value=None
+_attempted=0.0
+_busy=False
+INDEX_KEYS={'Nifty 50':'NSE_INDEX|Nifty 50','Nifty Bank':'NSE_INDEX|Nifty Bank'}
+
+
+def summarise_chain(name, rows, expiry, observed):
+    if not rows or any(r.get('expiry')!=expiry or r.get('underlying_key')!=INDEX_KEYS[name] for r in rows):
+        raise ValueError('Incomplete or mismatched option chain')
+    strikes=[number(r.get('strike_price')) for r in rows]
+    if any(v is None or v<=0 for v in strikes) or len(set(strikes))!=len(strikes):
+        raise ValueError('Invalid or duplicate strike')
+    spot=number(rows[0].get('underlying_spot_price'))
+    if not spot or spot<=0: raise ValueError('Missing spot')
+    totals={}
+    for side in ('call','put'):
+        markets=[r.get(side+'_options',{}).get('market_data',{}) for r in rows]
+        oi=[number(r.get('oi')) for r in markets]
+        previous=[number(r.get('prev_oi')) for r in markets]
+        if any(v is None or v<0 for v in oi): raise ValueError('Missing OI')
+        totals[side+'_oi']=sum(oi)
+        totals[side+'_oi_change']=sum(oi)-sum(previous) if all(v is not None and v>=0 for v in previous) else None
+    atm=min(rows,key=lambda r:abs(r['strike_price']-spot))
+    return {'name':name,'expiry':expiry,'observed_at':observed.isoformat(),'status':'SNAPSHOT',
+        'spot':spot,'strikes':len(rows),**totals,
+        'pcr':round(totals['put_oi']/totals['call_oi'],3) if totals['call_oi'] else None,
+        'chain':[{'strike':r['strike_price'], **{side:{**{key:number(r.get(side+'_options',{}).get('market_data',{}).get(key)) for key in ('ltp','oi','bid_price','ask_price')}, **{key:number(r.get(side+'_options',{}).get('option_greeks',{}).get(key)) for key in ('iv','delta','theta','gamma','vega')}} for side in ('call','put')}} for r in sorted(rows,key=lambda r:r['strike_price'])],
+        'atm_strike':atm['strike_price'],
+        'call_iv':number(atm.get('call_options',{}).get('option_greeks',{}).get('iv')),
+        'put_iv':number(atm.get('put_options',{}).get('option_greeks',{}).get('iv')),
+        'scope':'Nearest listed expiry; aggregate Put OI / Call OI across returned strikes. OI change uses provider prev_oi. IV is provider ATM CE/PE IV. Retrieval time, not an independently timestamped OI tick; no directional verdict.'}
+
+
+def _collect():
+    with SessionLocal() as db:
+        token=get_active_token(db)
+        if not token: raise ValueError('Connection unavailable')
+        headers={'Authorization':f'Bearer {token.access_token}'}
+    now=datetime.now(timezone.utc)
+    day,_,_=session_state(now)
+    result=[]
+    with httpx.Client(headers=headers,timeout=12) as client:
+        for name,key in INDEX_KEYS.items():
+            try:
+                response=client.get('https://api.upstox.com/v2/option/contract',params={'instrument_key':key})
+                response.raise_for_status()
+                expiries=sorted({r['expiry'] for r in response.json().get('data',[]) if r.get('expiry','')>=day})
+                if not expiries: raise ValueError('No expiry')
+                response=client.get('https://api.upstox.com/v2/option/chain',params={'instrument_key':key,'expiry_date':expiries[0]})
+                response.raise_for_status()
+                result.append(summarise_chain(name,response.json().get('data',[]),expiries[0],datetime.now(timezone.utc)))
+            except Exception:
+                result.append({'name':name,'status':'UNAVAILABLE','reason':'Option-chain source unavailable or incomplete. Check connection and entitlement.'})
+    return {'rows':result,'checked_at':datetime.now(timezone.utc).isoformat(),'session_date':day}
+
+
+def _refresh():
+    global _value,_busy
+    try:
+        value=_collect()
+    except Exception:
+        value={'rows':[],'reason':'Index options unavailable; check Upstox connection.'}
+    with _lock:
+        _value=value
+        _busy=False
+
+
+def options_snapshot():
+    global _busy,_attempted
+    now=datetime.now(timezone.utc)
+    day,opened,note=session_state(now)
+    with _lock:
+        if opened and not _busy and monotonic()-_attempted>=60:
+            _busy=True;_attempted=monotonic()
+            Thread(target=_refresh,daemon=True,name='home-options').start()
+        value=deepcopy(_value or {})
+        stamp=datetime.fromisoformat(value['checked_at']) if value.get('checked_at') else None
+        usable=bool(opened and stamp and 0<=(now-stamp).total_seconds()<=90 and value.get('session_date')==day)
+        if not usable: value['rows']=[]
+        value.update(usable=usable,refreshing=_busy,status='READY' if usable else 'CLOSED' if not opened else 'WAITING')
+        value.setdefault('reason',note or ('Market closed; no previous option chain shown as current.' if not opened else 'Waiting for a current option-chain snapshot.'))
+        return value

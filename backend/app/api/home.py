@@ -40,3 +40,8 @@ def members(index_name: str):
     if len(index_name)>120:
         raise HTTPException(status_code=422,detail="Index name too long")
     return index_members(index_name)
+
+@router.get("/options")
+def options():
+    from app.services.home_options import options_snapshot
+    return options_snapshot()

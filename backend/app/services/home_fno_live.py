@@ -8,7 +8,11 @@ from datetime import date, datetime, timezone
 from threading import Lock, Thread
 from time import monotonic
 
+from sqlalchemy import func, select
+
 from app.db.base import SessionLocal
+from app.db.models.fo import FoOi
+from app.engines.data.jobs.refresh_nse_fno_reference import refresh_nse_fno_reference
 from app.engines.data.upstox.auth import get_active_token
 from app.engines.data.upstox.quotes import quote_timestamp
 from app.services.home_breadth import session_state
@@ -19,6 +23,8 @@ from app.services.market_data_freshness import INDIA_TIME, latest_completed_mark
 ACQUISITION_SECONDS = 15
 CACHE_MAX_AGE_SECONDS = 45
 MAX_QUOTE_AGE_SECONDS = 300
+REFERENCE_RETRY_SECONDS = 15 * 60
+MINIMUM_REFERENCE_SYMBOLS = 100
 SCOPE = ('Current-session Upstox REST snapshots of stored stock-futures contracts; '
          'not a synchronised exchange tick feed. Price/OI classification needs the '
          'same contract and prior completed session. OI has no independent tick timestamp.')
@@ -28,6 +34,74 @@ _updated = 0.0
 _attempted = 0.0
 _busy = False
 _failure = None
+_reference_attempts = {}
+_reference_completed_session = None
+_reference_last_result = {}
+
+
+def _reference_coverage(expected):
+    """Small date-indexed aggregate, never a scan of historical option rows."""
+    futures = FoOi.instrument.in_(("STF", "FUTSTK"))
+    with SessionLocal() as db:
+        current = db.scalar(select(func.count(func.distinct(FoOi.symbol))).where(
+            futures, FoOi.date == expected, FoOi.close > 0, FoOi.oi >= 0)) or 0
+        previous = db.scalar(select(func.max(FoOi.date)).where(futures, FoOi.date < expected))
+        prior_count = db.scalar(select(func.count(func.distinct(FoOi.symbol))).where(
+            futures, FoOi.date == previous)) if previous else 0
+    return current, prior_count or 0
+
+
+def _recover_reference(now):
+    """Bounded catch-up inside the existing background quote acquisition.
+
+    An after-market download failure must not leave tomorrow's live groups
+    permanently empty merely because the separate cash refresh succeeded.
+    Failure retains unverified quotes; no scan or alert is started.
+    """
+    global _reference_completed_session, _reference_last_result
+    expected, calendar_note = latest_completed_market_date(now)
+    if not expected or calendar_note:
+        return {"status": "UNAVAILABLE", "reason": "A verified completed NSE session is required for reference recovery."}
+    session = expected.isoformat()
+    with _lock:
+        if _reference_completed_session == session:
+            return deepcopy(_reference_last_result)
+    try:
+        current, prior = _reference_coverage(expected)
+    except Exception:
+        return {"status": "UNAVAILABLE", "expected_previous_session": session,
+                "reason": "Stored F&O reference coverage could not be verified."}
+    minimum = max(MINIMUM_REFERENCE_SYMBOLS, (prior * 80 + 99) // 100)
+    coverage = {"expected_previous_session": session, "reference_symbols": current,
+                "minimum_reference_symbols": minimum}
+    if current >= minimum:
+        return {"status": "CURRENT", **coverage}
+    tick = monotonic()
+    with _lock:
+        attempted = _reference_attempts.get(session)
+        if attempted is not None and tick - attempted < REFERENCE_RETRY_SECONDS:
+            return {"status": "BACKOFF", **coverage,
+                    "retry_after_seconds": max(1, int(REFERENCE_RETRY_SECONDS - (tick-attempted))),
+                    "reason": "Official F&O reference catch-up is pending; retries are limited to once per 15 minutes."}
+        _reference_attempts.clear()
+        _reference_attempts[session] = tick
+    try:
+        result = refresh_nse_fno_reference(expected)
+        completed = result.get("status") in ("COMPLETED", "ALREADY_CURRENT")
+    except Exception:
+        # Provider/DB exception text may contain sensitive context. Never
+        # include it in a public Home response or stop current quote reads.
+        result, completed = {}, False
+    outcome = {"status": "COMPLETED" if completed else "UNAVAILABLE", **coverage,
+               "accepted_rows": result.get("accepted_rows") if completed else None,
+               "reason": None if completed else "Official F&O reference catch-up could not complete; current quotes remain unverified until recovery."}
+    if completed and isinstance(result.get("stock_futures_symbols"), int):
+        outcome["reference_symbols"] = result["stock_futures_symbols"]
+    with _lock:
+        _reference_last_result = outcome
+        if completed:
+            _reference_completed_session = session
+    return deepcopy(outcome)
 
 
 def _collect():
@@ -36,10 +110,12 @@ def _collect():
         if not token:
             raise ValueError('Upstox connection unavailable')
         headers = {'Authorization': f'Bearer {token.access_token}'}
+    recovery = _recover_reference(datetime.now(timezone.utc))
     rows = _collect_stock_futures(headers, datetime.now(timezone.utc))
     observed = datetime.now(timezone.utc)
     return {'rows': rows, 'checked_at': observed.isoformat(),
-            'session_date': observed.astimezone(INDIA_TIME).date().isoformat()}
+            'session_date': observed.astimezone(INDIA_TIME).date().isoformat(),
+            'reference_recovery': recovery}
 
 
 def _refresh():
@@ -153,4 +229,5 @@ def fno_live_snapshot(now=None):
             'covered': len(rows), 'universe': universe, 'excluded': universe-len(rows),
             'classification_covered': sum(r['classification_verified'] for r in rows),
             'classification_unverified': sum(not r['classification_verified'] for r in rows),
+            'reference_recovery': (retained or {}).get('reference_recovery'),
             'scope': SCOPE, 'reason': reason}

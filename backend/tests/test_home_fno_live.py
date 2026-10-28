@@ -176,3 +176,101 @@ def test_warming_has_no_completed_session_fallback(cache, monkeypatch):
 def test_endpoint_is_registered_without_calling_external_providers():
     from app.api.home import router
     assert any(route.path == '/api/home/fno-live' for route in router.routes)
+
+
+@pytest.fixture
+def reference_recovery(monkeypatch):
+    monkeypatch.setattr(service, '_reference_attempts', {})
+    monkeypatch.setattr(service, '_reference_completed_session', None)
+    monkeypatch.setattr(service, '_reference_last_result', {})
+    monkeypatch.setattr(service, 'monotonic', lambda: 1000.0)
+    monkeypatch.setattr(service, '_reference_coverage', lambda expected: (0, 213))
+
+
+def test_current_exact_reference_does_not_download(reference_recovery, monkeypatch):
+    monkeypatch.setattr(service, '_reference_coverage', lambda expected: (213, 213))
+    monkeypatch.setattr(service, 'refresh_nse_fno_reference', lambda expected: pytest.fail('Current reference must not download'))
+    result = service._recover_reference(NOW)
+    assert result['status'] == 'CURRENT' and result['reference_symbols'] == 213
+    assert service._reference_attempts == {}
+
+
+def test_partial_expected_date_triggers_recovery_not_just_max_date(reference_recovery, monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, '_reference_coverage', lambda expected: (150, 213))
+    monkeypatch.setattr(service, 'refresh_nse_fno_reference', lambda expected: calls.append(expected) or {
+        'status': 'COMPLETED', 'accepted_rows': 40976, 'stock_futures_symbols': 213})
+    result = service._recover_reference(NOW)
+    assert result['status'] == 'COMPLETED'
+    assert result['minimum_reference_symbols'] == 171 and result['reference_symbols'] == 213
+    assert calls == [datetime(2026, 10, 23).date()]
+
+
+def test_absolute_minimum_also_repairs_small_partial_reference(reference_recovery, monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, '_reference_coverage', lambda expected: (90, 100))
+    monkeypatch.setattr(service, 'refresh_nse_fno_reference', lambda expected: calls.append(expected) or {'status': 'UNAVAILABLE'})
+    assert service._recover_reference(NOW)['minimum_reference_symbols'] == 100
+    assert len(calls) == 1
+
+
+def test_failed_recovery_is_throttled_and_cannot_leak_exception(reference_recovery, monkeypatch):
+    calls = []
+    def failed(expected):
+        calls.append(expected)
+        raise ValueError('Bearer secret-token')
+    monkeypatch.setattr(service, 'refresh_nse_fno_reference', failed)
+    first = service._recover_reference(NOW)
+    assert first['status'] == 'UNAVAILABLE' and 'secret-token' not in str(first)
+    monkeypatch.setattr(service, 'monotonic', lambda: 1015.0)
+    second = service._recover_reference(NOW)
+    assert second['status'] == 'BACKOFF' and second['retry_after_seconds'] == 885
+    assert len(calls) == 1
+    monkeypatch.setattr(service, 'monotonic', lambda: 1900.0)
+    assert service._recover_reference(NOW)['status'] == 'UNAVAILABLE'
+    assert len(calls) == 2
+
+
+def test_successful_native_import_latches_only_that_completed_session(reference_recovery, monkeypatch):
+    calls = []
+    monkeypatch.setattr(service, 'refresh_nse_fno_reference', lambda expected: calls.append(expected) or {
+        'status': 'COMPLETED', 'accepted_rows': 40976, 'stock_futures_symbols': 213})
+    first = service._recover_reference(NOW)
+    monkeypatch.setattr(service, 'monotonic', lambda: 5000.0)
+    assert service._recover_reference(NOW) == first and len(calls) == 1
+    following = datetime(2026, 10, 27, 5, tzinfo=timezone.utc)
+    assert service._recover_reference(following)['expected_previous_session'] == '2026-10-26'
+    assert len(calls) == 2
+
+
+def test_unverified_calendar_does_not_initiate_recovery(reference_recovery, monkeypatch):
+    monkeypatch.setattr(service, 'latest_completed_market_date', lambda now: (None, 'No verified calendar'))
+    monkeypatch.setattr(service, 'refresh_nse_fno_reference', lambda expected: pytest.fail('Unverified date cannot download'))
+    assert service._recover_reference(NOW)['status'] == 'UNAVAILABLE'
+
+
+def test_recovery_precedes_background_quotes_and_failure_keeps_quote_read(reference_recovery, monkeypatch):
+    events = []
+    class DB:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    class Token:
+        access_token = 'test-token'
+    monkeypatch.setattr(service, 'SessionLocal', DB)
+    monkeypatch.setattr(service, 'get_active_token', lambda db: Token())
+    monkeypatch.setattr(service, '_recover_reference', lambda now: events.append('recover') or {'status': 'UNAVAILABLE'})
+    monkeypatch.setattr(service, '_collect_stock_futures', lambda headers, now: events.append('quotes') or [row()])
+    result = service._collect()
+    assert events == ['recover', 'quotes']
+    assert result['rows'] and result['reference_recovery']['status'] == 'UNAVAILABLE'
+
+
+def test_no_broker_connection_does_not_download_or_start_recovery(reference_recovery, monkeypatch):
+    class DB:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(service, 'SessionLocal', DB)
+    monkeypatch.setattr(service, 'get_active_token', lambda db: None)
+    monkeypatch.setattr(service, '_recover_reference', lambda now: pytest.fail('No connected broker means no on-demand catch-up'))
+    with pytest.raises(ValueError, match='connection unavailable'):
+        service._collect()

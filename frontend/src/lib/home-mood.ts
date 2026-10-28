@@ -6,7 +6,7 @@ export type MoodQuote = {
   status: string;
   as_of?: string;
   health?: { colour: string; code?: string };
-  vs_nifty_pp?: number | null;
+  vs_nifty_pp?: number | null; previous_session?: string;
 };
 
 export type MoodBreadth = {
@@ -148,4 +148,40 @@ export function assessMarketMood(input: LiveMoodInput | null, now = Date.now()):
       `Coverage ${breadth!.covered}/${breadth!.universe} stored-universe stocks; missing quotes are not unchanged.`],
     valid_until:new Date(expiry).toISOString(),
   };
+}
+
+/** Closing agreement uses actual dated closes; it never changes live eligibility. */
+export function assessClosingMood(snapshot: (MoodSnapshotSource & {previous_session?:string}) | null): MarketMood {
+  const report = assessMarketMood(null);
+  report.label = "Closing evidence incomplete";
+  report.methodology = MARKET_MOOD_METHOD.replace("Current-session", "Completed-session").replace("fresh sector", "same-date sector");
+  const day = snapshot?.session_date;
+  report.as_of = day || null;
+  if (!snapshot?.usable || !day) return {...report, reason:"Completed-session prices are unavailable."};
+  const counts = [snapshot.advances,snapshot.declines,snapshot.unchanged,snapshot.covered,snapshot.universe];
+  if (!counts.every(v=>Number.isInteger(v) && v!>=0) || !snapshot.covered || !snapshot.universe
+    || snapshot.covered>snapshot.universe || snapshot.advances!+snapshot.declines!+snapshot.unchanged! !== snapshot.covered)
+    return {...report,reason:"Completed-session participation is incomplete."};
+  const indices = snapshot.indices || [];
+  const valid = (r:MoodQuote) => r.as_of?.slice(0,10)===day && finite(r.change_pct) && r.status==="EOD" && r.previous_session===snapshot.previous_session;
+  const nifty = indices.find(r=>r.name==="Nifty 50" && valid(r));
+  const supplied = indices.filter(r=>r.category==="Sector");
+  const sectors = supplied.filter(valid);
+  report.coverage={covered:snapshot.covered,universe:snapshot.universe,ratio:snapshot.covered/snapshot.universe,
+    partial:snapshot.covered<snapshot.universe,sectors_covered:sectors.length,sectors_supplied:supplied.length};
+  if (!nifty || snapshot.covered<30 || snapshot.covered/snapshot.universe<.5 || sectors.length<3 || sectors.length/supplied.length<.5)
+    return {...report,reason:"Closing mood needs sufficient stock coverage and aligned Nifty/sector closes."};
+  const up=snapshot.advances!, down=snapshot.declines!, active=up+down;
+  if(active<30) return {...report,reason:"Too few moving stocks in the closing review."};
+  const sectorUp=sectors.filter(r=>r.change_pct!>0).length, sectorDown=sectors.filter(r=>r.change_pct!<0).length;
+  const positive=up>down && nifty.change_pct!>0 && sectorUp>sectors.length/2;
+  const negative=down>up && nifty.change_pct!<0 && sectorDown>sectors.length/2;
+  const vix=indices.find(r=>r.name==="India VIX" && valid(r));
+  return {...report,state:positive?"STRONG":negative?"WEAK":"MIXED",label:positive?"Positive closing alignment":negative?"Defensive closing alignment":"Mixed / selective close",reason:null,
+    advance_share:up/active,sector_advance_share:sectorUp/sectors.length,
+    breadth_direction:up>down?"ADVANCING":down>up?"DECLINING":"BALANCED",
+    nifty_direction:nifty.change_pct!>0?"UP":nifty.change_pct!<0?"DOWN":"FLAT",
+    sector_direction:sectorUp>sectors.length/2?"ADVANCING":sectorDown>sectors.length/2?"DECLINING":"MIXED",
+    volatility:vix?vix.change_pct!>0?"RISING":vix.change_pct!<0?"EASING":"UNCHANGED":null,
+    evidence:[`${up} advancing / ${down} declining at the ${day} close.`,`${sectorUp} of ${sectors.length} aligned sector indices advanced.`, `Nifty closed ${nifty.change_pct!.toFixed(2)}% versus the previous completed session.`]};
 }

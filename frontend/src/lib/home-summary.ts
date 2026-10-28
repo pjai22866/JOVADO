@@ -87,6 +87,12 @@ export function buildLiveMarketBrief(mood:MarketMood, live:LiveMoodInput | null,
     else if (laggards.length) parts.push(`${laggards.map(row=>row.name).join(" and ")} are the weakest covered sectors relative to Nifty.`);
   }
 
+  parts.push(...externalMarketBrief(markets,now));
+  return parts.slice(0,3);
+}
+
+/** Global context has its own quote-age checks, independent of NSE session state. */
+export function externalMarketBrief(markets:BriefMarkets | null, now=Date.now()):string[] {
   const context:string[]=[];
   if (markets?.cache_status==="READY") {
     const futures=(markets.futures || []).filter(row=>currentExternal(row,now));
@@ -100,6 +106,5 @@ export function buildLiveMarketBrief(mood:MarketMood, live:LiveMoodInput | null,
     if (oil.every((row):row is MoodQuote=>!!row) && oil.every(row=>Number(row.change_pct)>0)) context.push("both oil benchmarks are firmer in the available snapshots");
     else if (oil.every((row):row is MoodQuote=>!!row) && oil.every(row=>Number(row.change_pct)<0)) context.push("both oil benchmarks are softer in the available snapshots");
   }
-  if (context.length) parts.push(`${context.join("; ")}; these are external context, not live confirmation of the Indian market mood.`);
-  return parts.slice(0,3);
+  return context.length ? [`${context.join("; ")}; these are external context, not live confirmation of the Indian market mood.`] : [];
 }

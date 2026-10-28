@@ -13,6 +13,9 @@ Chains, in order:
      since it's the old dashboard's SQLite data-source boundary and
      lives outside the `app` package on purpose (it's also meant to be
      runnable standalone by hand, e.g. for --catch-up).
+     The official NSE F&O reference refresh then independently validates
+     and fills the completed-session contract baseline; stale legacy F&O
+     cannot silently count as a complete derivatives refresh.
   4. refresh_monthly_returns() — completed calendar-month seasonality only
   5. refresh_official_index_history() — completed official Nifty closes for
      all locally seeded Nifty indices, before GCD reads market/sector regime
@@ -79,6 +82,7 @@ from app.engines.data.jobs.repair_index_data_gaps import recover_unseasoned_pric
 from app.engines.research.nse_index_membership import refresh_official_memberships
 from app.engines.data.jobs.refresh_official_index_history import refresh_official_index_history
 from app.engines.data.jobs.refresh_nse_eod_prices import refresh_nse_eod_prices
+from app.engines.data.jobs.refresh_nse_fno_reference import refresh_nse_fno_reference
 from app.engines.data.jobs.refresh_nse_symbols import refresh_nse_symbols
 from app.engines.data.jobs.compute_index_participation_snapshots import run_index_participation_snapshot_computation
 from app.engines.data.jobs.recompute_verdicts import recompute_all_verdicts
@@ -221,6 +225,28 @@ def run_daily_pipeline() -> dict:
                 "daily pipeline: legacy sync failed (cash source=%s)\nstdout: %s\nstderr: %s",
                 "NSE" if nse_primary_ok else "unavailable", result.stdout, result.stderr,
             )
+        # Cash and derivatives can have different publication/download
+        # outcomes. Run the official F&O import after the legacy bridge so
+        # its validated same-contract reference wins, even if legacy sync
+        # failed. Missing F&O must be visible without blocking cash scans.
+        try:
+            fno_reference_summary = refresh_nse_fno_reference(expected_market_date)
+        except Exception as fno_reference_error:
+            logger.warning("daily pipeline: official F&O reference refresh failed (%s)", type(fno_reference_error).__name__)
+            fno_reference_summary = {
+                "status": "UNAVAILABLE",
+                "market_date": expected_market_date.isoformat() if expected_market_date else None,
+                "reason": f"Official F&O reference refresh failed ({type(fno_reference_error).__name__}).",
+            }
+        expected_reference_date = expected_market_date.isoformat() if expected_market_date else None
+        fno_reference_ready = bool(expected_reference_date
+            and fno_reference_summary.get("status") == "COMPLETED"
+            and fno_reference_summary.get("market_date") == expected_reference_date)
+        data_gaps = [] if fno_reference_ready else [
+            f"F&O price/OI reference for {expected_reference_date or 'the latest verified completed NSE session'} is unavailable; daily derivatives classifications remain unverified."
+        ]
+        if data_gaps:
+            logger.warning("daily pipeline: %s", data_gaps[0])
         source_freshness = _market_source_freshness()
         # Do not spend many minutes recomputing scanners, GCD and alerts from
         # yesterday's cash candle when NSE has not published today's official
@@ -234,6 +260,8 @@ def run_daily_pipeline() -> dict:
                 "nse_symbols": nse_symbols_summary,
                 "nse_eod": nse_eod_summary,
                 "legacy_sync_ok": legacy_sync_ok,
+                "fno_reference": fno_reference_summary,
+                "data_gaps": data_gaps,
                 "source_freshness": source_freshness,
                 "sync_output": result.stdout.strip() if sync_ok else result.stderr.strip(),
                 "monthly_returns": {"status": "SKIPPED", "reason": stale_reason},
@@ -456,6 +484,8 @@ def run_daily_pipeline() -> dict:
             "nse_symbols": nse_symbols_summary,
             "nse_eod": nse_eod_summary,
             "legacy_sync_ok": legacy_sync_ok,
+            "fno_reference": fno_reference_summary,
+            "data_gaps": data_gaps,
             "source_freshness": source_freshness,
             "monthly_returns": monthly_returns_summary,
             "official_index_history": official_index_history_summary,

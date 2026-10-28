@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { apiFetch, getIndices, type IndexValue } from "@/lib/api";
 import { usableHomeLive, type HomeLive } from "@/lib/home-live";
@@ -17,6 +17,8 @@ export function TickerStrip() {
 
 function CurrentHomeTicker() {
   const [snapshot, setSnapshot] = useState<HomeLive | null>(null);
+  const [closing, setClosing] = useState<HomeLive|null>(null);
+  const closingChecked = useRef(0);
   const [failed, setFailed] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -27,9 +29,13 @@ function CurrentHomeTicker() {
       if (busy || controller.signal.aborted) return;
       busy = true;
       try {
-        const value = await apiFetch<HomeLive>("/api/home/live", {signal: controller.signal});
+        const value = await apiFetch<HomeLive>("/api/home/live", {signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)])});
         if (!controller.signal.aborted) {
           setSnapshot(value); setFailed(false); setNow(Date.now());
+          if (value.is_market_open === false && Date.now()-closingChecked.current>180000) {
+            const result=await apiFetch<{closing?:HomeLive}>("/api/home/overview",{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])});
+            if (!controller.signal.aborted) {setClosing(result.closing || null);closingChecked.current=Date.now();}
+          }
         }
       } catch {
         if (!controller.signal.aborted) setFailed(true);
@@ -54,9 +60,10 @@ function CurrentHomeTicker() {
   }, []);
 
   const usable = usableHomeLive(snapshot, failed, now);
-  const featured = usable ? FEATURED.map(name => snapshot?.indices?.find(row => row.name === name))
+  const isClosing=snapshot?.is_market_open === false && !!closing?.usable;
+  const featured = isClosing ? FEATURED.map(name=>closing?.indices?.find(row=>row.name===name)).filter(row=>!!row && row.change_pct!==null) : usable ? FEATURED.map(name => snapshot?.indices?.find(row => row.name === name))
     .filter(row => currentMoodQuote(row, snapshot!.session_date!, now)) : [];
-  const stamp = (value?: string) => value ? new Date(value).toLocaleString("en-IN", {
+  const stamp = (value?: string) => value?.length===10 ? `Close ${value}` : value ? new Date(value).toLocaleString("en-IN", {
     timeZone: "Asia/Kolkata", dateStyle: "short", timeStyle: "short",
   }) + " IST" : "Awaiting quote";
   const reason = failed ? "Current quote refresh failed" : snapshot?.is_market_open === false
@@ -67,18 +74,19 @@ function CurrentHomeTicker() {
     style={{borderColor: "var(--border)", backgroundColor: "var(--bg)"}}>
     <div className="flex h-full w-max items-center gap-6 px-6 text-xs">
       {featured.length ? <>
-        <span className="whitespace-nowrap" style={{color: "var(--text-secondary)"}}>Current snapshots · {stamp(snapshot?.as_of)}</span>
+        <span className="whitespace-nowrap" style={{color: "var(--text-secondary)"}}>{isClosing ? "Closing review" : "Current snapshots"} · {stamp(isClosing ? closing?.as_of : snapshot?.as_of)}</span>
         {featured.map(row => {
+          if (!row) return null;
           const move = row.change_pct!;
           return <div key={row.name} className="flex items-center gap-2 whitespace-nowrap" title={`Quote as of ${stamp(row.as_of)}; provider previous-close change`}>
             <span style={{color: "var(--text-secondary)"}}>{row.name}</span>
             <strong style={{color: "var(--text-primary)"}}>{row.price?.toLocaleString("en-IN", {maximumFractionDigits: 2})}</strong>
             <span style={{color: move > 0 ? "var(--accent-up-text)" : move < 0 ? "var(--down-text)" : "var(--text-secondary)"}}>
-              {move > 0 ? "▲" : move < 0 ? "▼" : "•"} {Math.abs(move).toFixed(2)}%
+              {move > 0 ? "▲" : move < 0 ? "▼" : "•"} {Math.abs(move).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2})}%
             </span>
           </div>;
         })}
-      </> : <span className="whitespace-nowrap" role="status" style={{color: "var(--text-secondary)"}}>{reason} · No completed-day substitution</span>}
+      </> : <span className="whitespace-nowrap" role="status" style={{color: "var(--text-secondary)"}}>{reason}</span>}
     </div>
   </div>;
 }
