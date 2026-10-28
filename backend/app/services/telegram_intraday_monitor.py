@@ -83,8 +83,8 @@ def refresh_stock_mapping(db, now: datetime) -> dict:
         return state
     state['attempted_at'] = now.timestamp()
     try:
-        from app.engines.data.upstox.instruments import fetch_nse_equity_instruments
-        mapping = fetch_nse_equity_instruments()
+        from app.engines.data.upstox.instruments import fetch_nse_cash_instruments
+        mapping = fetch_nse_cash_instruments()
         if len(mapping)<1000:
             raise ValueError('Incomplete provider master')
     except Exception:
@@ -142,12 +142,58 @@ def stock_pool(db, names: list[str], as_of) -> list[dict]:
         {"day":as_of,"names":names}).mappings()]
 
 
+def shared_live_snapshot(db, now: datetime):
+    """Use the desktop collector when present; an absent/stale API falls back.
+
+    Local-only fixed endpoint. Every provider timestamp is revalidated here;
+    a recent HTTP response alone cannot make a quote current.
+    """
+    import httpx
+    try:
+        value=httpx.get('http://127.0.0.1:8021/api/home/live',timeout=2).json()
+        checked=quote_timestamp(value.get('checked_at'))
+        if not value.get('usable') or not checked or not 0<=(now-checked).total_seconds()<=45:return None
+        if value.get('session_date')!=now.astimezone(INDIA_TIME).date().isoformat():return None
+        indices=value.get('indices',[])
+        nifty=next((r for r in indices if r.get('name')=='Nifty 50'),{})
+        stamp=quote_timestamp(nifty.get('as_of'))
+        if not stamp or not 0<=(now-stamp).total_seconds()<=120 or nifty.get('change_pct') is None:return None
+        as_of,_=latest_completed_market_date(now)
+        plan=morning_plan(db,now.astimezone(INDIA_TIME).date(),as_of)
+        rows=[]
+        for sector in (value.get('sectors') or {}).get('all',[]):
+            at=quote_timestamp(sector.get('as_of'))
+            if not at or not 0<=(now-at).total_seconds()<=120 or abs((at-stamp).total_seconds())>60:continue
+            relative=sector.get('relative_move_pct')
+            if relative is None:relative=sector.get('vs_nifty_pp')
+            if relative is None:continue
+            label=relative_state(relative)
+            members=[]
+            for stock in value.get('stocks',[]):
+                if sector['index_name'] not in stock.get('sector_indices',[]):continue
+                ts=quote_timestamp(stock.get('as_of'));rel=stock.get('vs_nifty_pp')
+                if not ts or not 0<=(now-ts).total_seconds()<=120 or abs((ts-stamp).total_seconds())>60:continue
+                if rel is None or (stock.get('turnover_proxy') or 0)<10000000 or (stock.get('price') or 0)<20:continue
+                if label=='LEADING' and rel<=0 or label=='WEAK' and rel>=0:continue
+                members.append({'symbol':stock['symbol'],'change_pct':stock['change_pct'],'relative_pp':rel})
+            rows.append({'name':sector['index_name'],'change_pct':sector['change_pct'],'relative_pp':relative,
+                'label':label,'quote_time':at.isoformat(),'morning':plan.get('labels',{}).get(sector['index_name']),
+                'stocks':sorted(members,key=lambda r:r['relative_pp'],reverse=label=='LEADING')[:2]})
+        if not rows:return None
+        return {'status':'READY','checked_at':now.isoformat(),'quote_as_of':stamp.isoformat(),
+            'daily_as_of':str(as_of),'nifty_change_pct':nifty['change_pct'],'rows':rows,'issues':[],
+            'morning_plan':plan,'source':'Shared desktop collector'}
+    except Exception:return None
+
+
 def live_snapshot(db, now: datetime) -> dict:
     started = time.monotonic()
     local = now.astimezone(INDIA_TIME)
     session = session_at(now)
     if session is None or not session.opens_at <= local < session.closes_at:
         return {"status":"CLOSED","checked_at":local.isoformat(),"rows":[],"issues":[]}
+    shared=shared_live_snapshot(db,now)
+    if shared is not None:return shared
     indices = [dict(row) for row in db.execute(text('''SELECT index_name,upstox_instrument_key FROM india.indices
         WHERE category='Sector' OR index_name='Nifty 50' ORDER BY index_name''')).mappings()]
     benchmark_meta = next((row for row in indices if row['index_name']=='Nifty 50'),{})
@@ -284,6 +330,36 @@ def queue_event(state, *, scope, category, signature, message, now):
     state['pending']={'key':f'{scope}:{seq}','category':category,'signature':signature,'message':message,'created':now.timestamp()}
 
 
+def live_watchlist_changes(db,token,policy,now):
+    """Confirmed collector changes: personal only, deduplicated and rate limited."""
+    from app.services.live_market_history import read_state
+    try:value=read_state('watchlist-live')
+    except Exception:return False
+    stamp=quote_timestamp(value.get('as_of'))
+    if value.get('session_date')!=now.astimezone(INDIA_TIME).date().isoformat() or not stamp or not 0<=(now-stamp).total_seconds()<=120:return False
+    scope=f'watchlist-live:{value["session_date"]}'
+    state=load_state(db,scope);seen=set(state.get('seen',[]))
+    events=[]
+    for r in value.get('events',[]):
+        at=quote_timestamp(r.get('as_of'));key=f'{r.get("symbol")}:{r.get("as_of")}:{r.get("to")}'
+        if at and 0<=(now-at).total_seconds()<=600 and key not in seen:events.append((key,r))
+    personal=SimpleNamespace(personal_enabled=policy.personal_enabled,group_enabled=False)
+    sent=deliver_pending(db,token,personal,state,now)
+    if events and not state.get('pending') and now.timestamp()-state.get('last_sent',0)>=COOLDOWN_SECONDS:
+        lines=['👁 JOVADO • Watchlist pressure changes',f'Checked: {now.astimezone(INDIA_TIME):%d-%m-%y %H:%M} IST']
+        for key,row in events[:10]:
+            at=quote_timestamp(row['as_of']).astimezone(INDIA_TIME)
+            lines.append(f"• {row['symbol']} · {row['from'].replace('_',' ').title()} → {row['to'].replace('_',' ').title()} · {at:%H:%M}\n  {row.get('reason','')}")
+        lines.append('Two distinct quote observations confirmed each change. Dated delivery evidence is separate; review the live chart.')
+        signature=hashlib.sha256('|'.join(k for k,r in events[:10]).encode()).hexdigest()
+        queue_event(state,scope=scope,category='WATCHLIST_LIVE_PRESSURE',signature=signature,message='\n'.join(lines),now=now)
+        state['seen']=(state.get('seen',[])+[k for k,r in events[:10]])[-100:]
+        save_state(db,scope,state)
+        sent=deliver_pending(db,token,personal,state,now) or sent
+    save_state(db,scope,state)
+    return sent
+
+
 def monitor_once(db, token: str, now: datetime) -> dict:
     policy=get_or_create_market_pulse_policy(db)
     if not policy.enabled or not token: return {'status':'DISABLED'}
@@ -344,6 +420,7 @@ def monitor_once(db, token: str, now: datetime) -> dict:
     save_state(db,'health',health)
     # Deliver fresh sector evidence before slower stock research acquisition.
     if snapshot['status']=='READY':
+        live_watchlist_changes(db,token,personal,now)
         from app.services.watchlist_research_monitor import refresh_watchlist_batch
         refresh_watchlist_batch(db,now)
         from app.services.telegram_daily_review import watchlist_setup_changes

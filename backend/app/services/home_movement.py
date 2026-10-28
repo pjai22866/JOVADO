@@ -18,7 +18,7 @@ def movement_view(history, indices, sectors):
     return {'series': [{'name': name, 'points': points(name)[-240:]} for name in ('Nifty 50', 'Nifty Bank')],
         'sectors': [{'name': s['index_name'], 'move_5m': change(s['index_name'],s,5),
                      'move_15m': change(s['index_name'],s,15)} for s in sectors],
-        'scope': 'Actual quotes observed while the server is running. Charts show up to 240 observations. 5/15m uses a reference at most 60s older than the requested interval; gaps stay unavailable. History resets each session or server restart.'}
+        'scope': 'Actual observed quotes; saved current-session samples are restored after restart. Charts show up to 240 observations. 5/15m uses a reference at most 60s older than the requested interval; gaps stay unavailable. History resets for a new session.'}
 
 
 def append_observation(history, projection):

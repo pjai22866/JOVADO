@@ -234,6 +234,11 @@ def classify_futures_quote(symbol, contract, raw, baselines, now):
     baseline = max(available, key=lambda r: r["date"], default=None)
     expected_previous = max((r["date"] for r in baselines if r["date"] < trade_day), default=None)
     oi = number(raw.get("oi"))
+    if raw.get('_oi_as_of'):
+        oi_stamp=quote_timestamp(raw['_oi_as_of'])
+        if not oi_stamp or not 0<=(now-oi_stamp).total_seconds()<=120:
+            quote['reason']='Current price available, but the retained OI snapshot is stale; no positioning classification'
+            return quote
     if not baseline or baseline["date"] != expected_previous or number(baseline["close"]) is None or float(baseline["close"]) <= 0 or number(baseline["oi"]) is None or float(baseline["oi"]) <= 0 or oi is None or oi < 0:
         quote["reason"] = "Matching prior-session contract price/OI unavailable; no positioning classification"
         return quote
@@ -271,10 +276,13 @@ def _collect_stock_futures(headers, now):
         if symbol not in contracts or r['expiry'] < contracts[symbol]['expiry']:
             contracts[symbol] = r
     if not contracts: return []
-    response = httpx.get("https://api.upstox.com/v2/market-quote/quotes",headers=headers,
-        params={"instrument_key":','.join(r['instrument_key'] for r in contracts.values())},timeout=15)
-    response.raise_for_status()
-    quotes = {r.get('instrument_token'):r for r in response.json().get('data',{}).values()}
+    from app.services.live_quote_bus import shared_quotes
+    quotes=shared_quotes([r['instrument_key'] for r in contracts.values()],headers)
+    if quotes is None:
+        response = httpx.get("https://api.upstox.com/v2/market-quote/quotes",headers=headers,
+            params={"instrument_key":','.join(r['instrument_key'] for r in contracts.values())},timeout=15)
+        response.raise_for_status()
+        quotes = {r.get('instrument_token'):r for r in response.json().get('data',{}).values()}
     return [classify_futures_quote(symbol,r,quotes.get(r['instrument_key'],{}),baselines,datetime.now(UTC)) for symbol,r in sorted(contracts.items())]
 
 

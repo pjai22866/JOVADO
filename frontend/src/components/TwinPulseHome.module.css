@@ -36,3 +36,5 @@ footer.panel{height:auto;min-height:0}
 .panel.deskPanel { height: auto; min-height: 0; }
 .deskRows { max-height: 360px; overflow: auto; padding: 3px; }
 .deskPanel .source summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+
+.focusGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}.focusItem{display:flex;flex-direction:column;gap:8px;padding:14px;background:var(--color-surface-raised);border-radius:10px;font-size:13px;line-height:1.55}.focusItem h3{color:var(--color-positive)}.focusItem small{font-size:12px;color:var(--color-text-muted)}.focusItem .textLink{margin-top:auto}

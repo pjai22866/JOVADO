@@ -108,7 +108,7 @@ def test_mapping_empty_master_does_not_clear_existing_keys(monkeypatch):
     monkeypatch.setattr(monitor, 'load_state', lambda *args: {})
     save = Mock()
     monkeypatch.setattr(monitor, 'save_state', save)
-    monkeypatch.setattr(instruments, 'fetch_nse_equity_instruments', lambda: {})
+    monkeypatch.setattr(instruments, 'fetch_nse_cash_instruments', lambda: {})
     db = Mock()
     result = monitor.refresh_stock_mapping(db, NOW)
     assert result['status'] == 'RETRY_PENDING'
@@ -118,7 +118,7 @@ def test_mapping_empty_master_does_not_clear_existing_keys(monkeypatch):
 def test_mapping_only_once_daily(monkeypatch):
     from app.engines.data.upstox import instruments
     fetch = Mock()
-    monkeypatch.setattr(instruments, 'fetch_nse_equity_instruments', fetch)
+    monkeypatch.setattr(instruments, 'fetch_nse_cash_instruments', fetch)
     monkeypatch.setattr(monitor, 'load_state', lambda *args: {'day':'2026-10-22'})
     monitor.refresh_stock_mapping(None, NOW)
     fetch.assert_not_called()
@@ -229,3 +229,40 @@ def test_duplicate_instrument_identity_is_rejected(monkeypatch):
     response.json.return_value = {'data':{'A':rec, 'B':rec}}
     monkeypatch.setattr(quotes.httpx, 'get', lambda *args, **kwargs: response)
     assert quotes.fetch_quotes(None,['NSE_EQ|SAME']) == {}
+
+
+def test_shared_live_collector_validates_provider_times_and_sector_members(monkeypatch):
+    import httpx
+    value={'usable':True,'session_date':NOW.astimezone(monitor.INDIA_TIME).date().isoformat(),
+        'checked_at':NOW.isoformat(),'indices':[{'name':'Nifty 50','as_of':NOW.isoformat(),'change_pct':.2}],
+        'sectors':{'all':[{'index_name':'Nifty Auto','as_of':NOW.isoformat(),'change_pct':1,'relative_move_pct':.8}]},
+        'stocks':[{'symbol':'X','as_of':NOW.isoformat(),'change_pct':2,'vs_nifty_pp':1.8,
+            'sector_indices':['Nifty Auto'],'turnover_proxy':20000000,'price':100}]}
+    monkeypatch.setattr(httpx,'get',lambda *a,**kw:Mock(json=lambda:value))
+    monkeypatch.setattr(monitor,'morning_plan',lambda *a:{})
+    result=monitor.shared_live_snapshot(Mock(),NOW)
+    assert result['source']=='Shared desktop collector'
+    assert result['rows'][0]['stocks'][0]['symbol']=='X'
+    value['indices'][0]['as_of']=(NOW-timedelta(minutes=3)).isoformat()
+    assert monitor.shared_live_snapshot(Mock(),NOW) is None
+
+
+def test_live_watchlist_changes_never_go_to_family_and_are_deduplicated(monkeypatch):
+    from app.services import live_market_history
+    from types import SimpleNamespace
+    value={'as_of':NOW.isoformat(),'session_date':NOW.astimezone(monitor.INDIA_TIME).date().isoformat(),
+        'events':[{'symbol':'X','as_of':NOW.isoformat(),'from':'BELOW_VWAP','to':'ABOVE_VWAP','reason':'Two quotes'}]}
+    monkeypatch.setattr(live_market_history,'read_state',lambda key:value)
+    state={};sent=[]
+    monkeypatch.setattr(monitor,'load_state',lambda *a:state)
+    monkeypatch.setattr(monitor,'save_state',lambda *a:None)
+    def deliver(db,token,policy,state,now):
+        if state.get('pending'):
+            assert policy.group_enabled is False
+            sent.append(state.pop('pending'));state['last_sent']=now.timestamp();return True
+        return False
+    monkeypatch.setattr(monitor,'deliver_pending',deliver)
+    policy=SimpleNamespace(personal_enabled=True,group_enabled=True)
+    assert monitor.live_watchlist_changes(Mock(),'unused',policy,NOW)
+    assert not monitor.live_watchlist_changes(Mock(),'unused',policy,NOW)
+    assert len(sent)==1 and 'Above Vwap' in sent[0]['message']

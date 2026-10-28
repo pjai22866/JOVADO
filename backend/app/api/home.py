@@ -19,11 +19,17 @@ def markets():
 
 @router.get("/breadth")
 def breadth():
-    return breadth_snapshot()
+    return _browser_snapshot()
 
 @router.get("/live")
 def live():
-    return breadth_snapshot()
+    return _browser_snapshot()
+
+
+def _browser_snapshot():
+    # The lookup map duplicates every stock row and is only needed by local
+    # F&O/member services. Browser and Telegram readers use the stocks array.
+    return {k:v for k,v in breadth_snapshot().items() if k!='stock_map'}
 
 @router.get("/fno-live")
 def fno_live():

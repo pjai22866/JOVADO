@@ -65,12 +65,17 @@ def project_quotes(stock_meta, index_meta, membership, quotes, now):
             continue
         price,change,stamp=parsed
         volume=number(raw.get('volume'))
+        volume_stamp=quote_timestamp(raw.get('_volume_as_of') or raw.get('timestamp') or raw.get('last_trade_time'))
+        if volume_stamp and not 0<=(now-volume_stamp).total_seconds()<=120:volume=None
         volume=volume if volume is not None and volume>=0 else None
         average=number(raw.get('average_price'))
+        average_stamp=quote_timestamp(raw.get('_vwap_as_of') or raw.get('timestamp') or raw.get('last_trade_time'))
+        if not average_stamp or not 0<=(now-average_stamp).total_seconds()<=120:average=None
         average=average if average is not None and average>0 else None
         row={'symbol':meta['symbol'],'price':price,'close':price,'change_pct':change,'chg_pct':change,
             'as_of':stamp.isoformat(),'quote_as_of':stamp.isoformat(),'sector':meta.get('sector'),
             'industry':meta.get('industry'),'provider':'UPSTOX','status':'SNAPSHOT','health':_health(True),
+            'volume_as_of':volume_stamp.isoformat() if volume_stamp else None,
             'previous_close':price-number(raw.get('net_change')),'volume':volume,'turnover_proxy':round(price*volume,2) if volume is not None else None,
             'vwap':average,'above_vwap':price>=average if average else None,
             'day_open':number((raw.get('ohlc') or {}).get('open')),
@@ -105,7 +110,9 @@ def project_quotes(stock_meta, index_meta, membership, quotes, now):
         sectors.append({'index_name':name,'price':quote['price'],'change_pct':quote['change_pct'],
             'relative_move_pct':relative,'outperformance_pct':relative,'as_of':quote['as_of'],
             'leaders':sorted_members[:3], 'draggers':list(reversed(sorted_members[-3:])),
-            'member_covered':len(members),'member_total':len(members_by_index[name])})
+            'member_covered':len(members),'member_total':len(members_by_index[name]),
+            'advances':sum(r['change_pct']>0 for r in members),'declines':sum(r['change_pct']<0 for r in members),
+            'above_vwap':sum(r.get('above_vwap') is True for r in members),'vwap_covered':sum(r.get('above_vwap') is not None for r in members)})
     sectors.sort(key=lambda r:r['relative_move_pct'],reverse=True)
     return {'indices':indices,'stocks':stocks,'stock_map':stocks_by_symbol,
         'heatmap':sorted((r for r in stocks if r['turnover_proxy'] is not None),

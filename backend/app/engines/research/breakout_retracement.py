@@ -110,16 +110,16 @@ def detect_breakout_retracement(df: pd.DataFrame, timeframe: Literal["daily", "w
 
     if pre_accum and retr_accum:
         verdict_label = "HIGH-CONVICTION SETUP"
-        verdict_detail = "Pre-breakout accumulation + institutions buying the retracement. Strong continuation candidate."
+        verdict_detail = "Elevated delivery participation before the breakout and during the retracement. Confirm with price structure and volume."
     elif pre_accum and not retr_dist:
         verdict_label = "MODERATE SETUP"
         verdict_detail = "Pre-accumulation confirmed but retracement delivery is neutral. Watch for next push."
     elif not pre_accum and retr_accum:
         verdict_label = "RETRACEMENT BUYING — NO PRE-ACCUM"
-        verdict_detail = "Buying on pullback but no institutional pre-positioning. Could be momentum only."
+        verdict_detail = "Higher delivery participation during the pullback; the earlier phase did not show the same support."
     elif retr_dist:
         verdict_label = "WEAK — DISTRIBUTION ON RETRACEMENT"
-        verdict_detail = "Institutions selling into the pullback. Breakout likely to fail or needs time."
+        verdict_detail = "Delivery participation weakened during the retracement. Review price structure and volume for confirmation."
     else:
         verdict_label = "INCONCLUSIVE"
         verdict_detail = "Mixed signals — insufficient delivery data or no clear phase pattern."

@@ -321,7 +321,7 @@ elif (( backend_source_changed )); then
 fi
 if (( start_api )); then
   echo "Starting JOVADO API..."
-  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 & print -r -- "$!" > "$backend_pid_file")
+  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" JOVADO_LIVE_COLLECTOR_ENABLED=1 nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 & print -r -- "$!" > "$backend_pid_file")
 fi
 
 # Do not run app.main on 8020: it would start a second setup-monitor worker.

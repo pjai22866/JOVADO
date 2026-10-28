@@ -24,7 +24,8 @@ def enrich_relative_volume(stocks, now):
     # cumulative volume is through its end, a conservative <=60-second offset.
     minutes=min(375,max(0,local.hour*60+local.minute-(9*60+15)+1))
     if minutes<15: return
-    candidates=sorted((r for r in stocks if (r.get('turnover_proxy') or 0)>=10000000 and r.get('as_of') and datetime.fromisoformat(r['as_of']).astimezone(INDIA_TIME).replace(second=0,microsecond=0)==local.replace(second=0,microsecond=0)),key=lambda r:-r['turnover_proxy'])[:300]
+    candidates=sorted((r for r in stocks if (r.get('turnover_proxy') or 0)>=10000000 and r.get('as_of') and datetime.fromisoformat(r['as_of']).astimezone(INDIA_TIME).replace(second=0,microsecond=0)==local.replace(second=0,microsecond=0)
+        and datetime.fromisoformat(r.get('volume_as_of') or r['as_of']).astimezone(INDIA_TIME).replace(second=0,microsecond=0)==local.replace(second=0,microsecond=0)),key=lambda r:-r['turnover_proxy'])[:300]
     if not candidates:return
     symbols=tuple(sorted(r['symbol'] for r in candidates))
     key=(local.date(),minutes,symbols)

@@ -25,10 +25,21 @@ async def lifespan(app: FastAPI):
     if os.getenv("JOVADO_SETUP_MONITOR_ENABLED", "0") == "1":
         worker = Thread(target=run_monitor, args=(stop,), daemon=True, name="setup-monitor")
         worker.start()
+    live_worker=None
+    if os.getenv("JOVADO_LIVE_COLLECTOR_ENABLED", "0") == "1":
+        from app.services.live_market_collector import start_collector
+        live_worker=start_collector(stop)
     try:
         yield
     finally:
         stop.set()
+        if live_worker:
+            # Persist already-closed bars even if a historical HTTP request is
+            # still unwinding on the daemon worker during shutdown.
+            from app.services.live_market_collector import flush_bars
+            try:flush_bars()
+            except Exception:pass
+            live_worker.join(timeout=3)
 
 
 app = FastAPI(title="JOVADO API", lifespan=lifespan)

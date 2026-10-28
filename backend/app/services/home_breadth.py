@@ -95,17 +95,20 @@ def _collect():
             params={'instrument_key':','.join(chunk)},timeout=12)
         response.raise_for_status()
         return response.json().get('data',{}).values()
-    quotes, failed = {}, 0
-    # Max 500 per provider request; two concurrent requests, no per-stock calls.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(batch,all_keys[i:i+400]) for i in range(0,len(all_keys),400)]
-        for job in jobs:
-            try:
-                for raw in job.result():
-                    if raw.get('instrument_token'):
-                        quotes[raw['instrument_token']] = raw
-            except Exception:
-                failed += 1
+    from app.services.live_quote_bus import shared_quotes
+    shared=shared_quotes(all_keys,headers)
+    quotes,failed=({},0) if shared is None else (shared,0)
+    if shared is None:
+        # Max 500 per provider request; two concurrent requests, no per-stock calls.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(batch,all_keys[i:i+400]) for i in range(0,len(all_keys),400)]
+            for job in jobs:
+                try:
+                    for raw in job.result():
+                        if raw.get('instrument_token'):
+                            quotes[raw['instrument_token']] = raw
+                except Exception:
+                    failed += 1
     observed=datetime.now(timezone.utc)
     result=count_quotes(keys,quotes,observed,universe=len(rows),universe_date=day)
     if result['is_market_open'] and any(valid_quote(quotes.get(r['upstox_instrument_key'],{}),observed) for r in index_meta):
@@ -113,14 +116,27 @@ def _collect():
         if not result['covered']:
             result['status']='PARTIAL'
     result['failed_batches']=failed
+    from app.services.home_coverage import coverage_breakdown
+    from app.services.live_quote_bus import retained_quotes
+    result['_coverage_quotes']={**retained_quotes(keys),**quotes}
+    result['coverage_detail']=coverage_breakdown(rows,result['_coverage_quotes'],observed)
     result['_projection_input']={'stocks':rows,'indices':index_meta,'membership':membership,'quotes':quotes}
+    projected=project_quotes(rows,index_meta,membership,quotes,observed)
     try:
         from app.services.home_relative_volume import enrich_relative_volume
-        projected=project_quotes(rows,index_meta,membership,quotes,observed)
         enrich_relative_volume(projected['stocks'],observed)
         result['_volume_context']={r['symbol']:{k:v for k,v in r.items() if k.startswith('relative_volume')} for r in projected['stocks'] if 'relative_volume' in r}
     except Exception:
         result['_volume_context']={}
+    from app.services.home_intelligence import enrich
+    # Same shared quote projection feeds the contextual read. Heavy completed
+    # delivery work is cached by the saved session, never calculated per tick.
+    projected.update({k:v for k,v in result.items() if not k.startswith('_')})
+    try:
+        for stock in projected['stocks']:stock.update(result.get('_volume_context',{}).get(stock['symbol'],{}))
+        result['_intelligence']=enrich(projected)['intelligence']
+    except Exception:
+        result['_intelligence']=None
     return result
 
 
@@ -128,11 +144,18 @@ def _refresh():
     global _value, _updated, _busy, _failure, _history, _movement, _movement_day
     try:
         value=_collect()
+        restored=None
+        if value.get('usable') and _movement_day!=value.get('session_date'):
+            try:
+                from app.services.live_market_history import restore_observations
+                restored=restore_observations(value['session_date'])
+            except Exception: pass
         with _lock:
             _value, _updated, _failure=value,monotonic(),None
             if value.get('usable') and value.get('_projection_input'):
                 if _movement_day != value.get('session_date'):
-                    _movement, _movement_day = [], value.get('session_date')
+                    _movement, _movement_day = restored[1] if restored else [], value.get('session_date')
+                    _history=restored[0] if restored else []
                 raw = value['_projection_input']
                 projected = project_quotes(raw['stocks'],raw['indices'],raw['membership'],raw['quotes'],datetime.now(timezone.utc))
                 _movement = append_observation(_movement, projected)
@@ -164,16 +187,19 @@ def breadth_snapshot():
             _busy=True
             _attempted=monotonic()
             Thread(target=_refresh,daemon=True,name='home-breadth').start()
-        result=deepcopy(_value) if _value else {'status':'UNAVAILABLE' if _failure and opened else 'WARMING' if opened else 'CLOSED','reason':note or _failure,'covered':0}
-        private=result.pop('_projection_input',None)
-        volume_context=result.pop('_volume_context',{})
+        # The immutable acquisition input is read only while this lock is
+        # held. Do not copy thousands of raw quotes on every browser poll.
+        result=deepcopy({k:v for k,v in _value.items() if not k.startswith('_')}) if _value else {'status':'UNAVAILABLE' if _failure and opened else 'WARMING' if opened else 'CLOSED','reason':note or _failure,'covered':0}
+        private=(_value or {}).get('_projection_input')
+        volume_context=(_value or {}).get('_volume_context',{})
+        intel=deepcopy((_value or {}).get('_intelligence'))
         current=bool(_updated and monotonic()-_updated<=CACHE_MAX_AGE_SECONDS and result.get('session_date')==day)
         result.update(usable=bool(current and opened and result.get('usable')),is_market_open=opened,
             refreshing=_busy,cache_status='READY' if current else 'STALE' if _value else 'WARMING' if opened else 'CLOSED')
         if _failure:
             result['last_error']=_failure
         result.update(acquisition_seconds=ACQUISITION_SECONDS,poll_seconds=5,
-            snapshot_scope='REST snapshots, not a synchronised real-time exchange tick stream',
+            snapshot_scope='Shared streaming snapshots with bounded REST fallback; quotes are timestamped individually.',
             history=[])
         if result['usable'] and private:
             # Revalidate every retained last-trade time at response time too;
@@ -182,9 +208,12 @@ def breadth_snapshot():
             valid_keys=[r['upstox_instrument_key'] for r in private['stocks'] if r.get('upstox_instrument_key')]
             counts=count_quotes(valid_keys,private['quotes'],now,universe=result['universe'],universe_date=result['universe_date'])
             result.update({k:counts[k] for k in ('advances','declines','unchanged','covered','excluded','as_of','oldest_quote_at','status','usable')})
+            from app.services.home_coverage import coverage_breakdown
+            result['coverage_detail']=coverage_breakdown(private['stocks'],(_value or {}).get('_coverage_quotes',private['quotes']),now)
             for stock in projection["stocks"]:
                 stock.update(volume_context.get(stock["symbol"],{}))
             result.update(projection)
+            result['intelligence']=intel
             result["movement"] = movement_view(_movement if _movement_day == day else [], projection["indices"], projection["sectors"]["all"])
             valid_indices=[r for r in result['indices'] if r['status']=='SNAPSHOT']
             if valid_indices:
@@ -207,6 +236,10 @@ def breadth_snapshot():
                     'scope':'Current-session sector comparisons unavailable; no completed-data fallback.'})
             if not opened:
                 result['status']='CLOSED'
+        from app.services.live_market_collector import runtime_status
+        result['collector']=runtime_status()
+        from app.services.home_focus import build_focus
+        result['focus']=build_focus(result,now)
         return result
 
 

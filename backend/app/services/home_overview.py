@@ -76,6 +76,13 @@ def _build(db):
     from app.services.home_closing import closing_projection, expected_closing_session
     membership = db.execute(text("SELECT index_name,symbol FROM india.index_constituents")).mappings().all()
     result["closing"] = closing_projection(day, previous, prices, indices, membership, fresh=day == expected_closing_session(datetime.now(INDIA_TIME)))
+    try:
+        from app.services.home_intelligence import enrich
+        enrich(result['closing'])
+        from app.services.home_focus import build_focus
+        result['closing']['focus']=build_focus(result['closing'])
+    except Exception:
+        result['closing']['intelligence']=None
     result["fii_dii"] = [dict(r) for r in db.execute(text(
         "SELECT * FROM india.fii_dii ORDER BY date DESC LIMIT 40")).mappings().all()]
     result["fii_scope"] = "Stored NSE cash report import; provisional, not live orders; original historical provenance remains to be audited"

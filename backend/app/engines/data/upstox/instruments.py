@@ -24,6 +24,29 @@ from app.db.base import engine
 logger = logging.getLogger(__name__)
 
 NSE_INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+CASH_SERIES = frozenset({'EQ','BE','BZ','SM','ST','SZ','IV','RR','IT'})
+
+
+def cash_instrument_mapping(records: list[dict]) -> dict[str,str]:
+    """Exact cash identities only; ambiguous symbols/keys are never guessed.
+
+    Includes provider-labelled SME, trade-to-trade, trust and rights units in
+    the stored cash universe. No debt, government securities or derivatives.
+    Mapping does not assert liquidity, quote freshness or equity ownership.
+    """
+    candidates={};owners={}
+    for r in records:
+        symbol=str(r.get('trading_symbol') or '').strip().upper()
+        key=str(r.get('instrument_key') or '')
+        if r.get('segment')!='NSE_EQ' or r.get('instrument_type') not in CASH_SERIES or not symbol or not key.startswith('NSE_EQ|') or not key.split('|',1)[1]:continue
+        if r.get('isin') and key.split('|',1)[1]!=r['isin']:continue
+        candidates.setdefault(symbol,set()).add(key)
+        owners.setdefault(key,set()).add(symbol)
+    return {s:next(iter(keys)) for s,keys in candidates.items() if len(keys)==1 and len(owners[next(iter(keys))])==1}
+
+
+def fetch_nse_cash_instruments() -> dict[str,str]:
+    return cash_instrument_mapping(_download_nse_instrument_records())
 
 
 def _download_nse_instrument_records() -> list[dict]:
@@ -100,24 +123,31 @@ def fetch_nse_fno_underlying_instrument_keys() -> dict[str, str]:
 
 
 def map_instrument_keys() -> dict:
-    instruments = fetch_nse_equity_instruments()
+    records = _download_nse_instrument_records()
+    instruments = cash_instrument_mapping(records)
+    if len(instruments)<1000:
+        raise ValueError('Incomplete cash instrument master; existing mappings were preserved')
 
     with engine.connect() as con:
         symbols = [r[0] for r in con.execute(text("SELECT symbol FROM india.nse_symbols")).fetchall()]
+        current = [r[0] for r in con.execute(text("SELECT symbol FROM india.prices WHERE date=(SELECT max(date) FROM india.prices)")).fetchall()]
+    missing_reference=set(current)-set(symbols)
+    symbols=sorted(set(symbols)|set(current))
+    details={r.get('trading_symbol'):r for r in records if instruments.get(r.get('trading_symbol'))==r.get('instrument_key')}
 
     matched = {s: instruments[s] for s in symbols if s in instruments}
     unmatched = [s for s in symbols if s not in instruments]
 
     with engine.begin() as con:
-        for symbol, instrument_key in matched.items():
-            con.execute(
-                text(
-                    "UPDATE india.nse_symbols SET upstox_instrument_key = :key WHERE symbol = :symbol"
-                ),
-                {"key": instrument_key, "symbol": symbol},
-            )
+        new_rows=[{'symbol':s,'key':instruments[s],'name':details[s].get('name'),'series':details[s].get('instrument_type')}
+            for s in sorted(missing_reference) if s in instruments]
+        if new_rows:
+            con.execute(text('''INSERT INTO india.nse_symbols(symbol,name,series,upstox_instrument_key,fetched)
+                VALUES(:symbol,:name,:series,:key,now()) ON CONFLICT(symbol) DO NOTHING'''),new_rows)
+        con.execute(text("UPDATE india.nse_symbols SET upstox_instrument_key = :key WHERE symbol = :symbol"),
+            [{'key':instruments.get(symbol),'symbol':symbol} for symbol in symbols])
 
-    summary = {"total_symbols": len(symbols), "matched": len(matched), "unmatched": unmatched}
+    summary = {"total_symbols": len(symbols), "matched": len(matched), "unmatched": unmatched,'added_reference_rows':len(new_rows)}
     logger.info(
         "upstox instrument mapping: %d/%d symbols matched (%d unmatched)",
         len(matched), len(symbols), len(unmatched),

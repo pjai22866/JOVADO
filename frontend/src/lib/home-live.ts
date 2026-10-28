@@ -12,13 +12,19 @@ export type CurrentStock = {
 export type CurrentIndex = HomeQuote & { category?: string; series?: number[]; daily_history?: {as_of:string;price:number}[] };
 export type CurrentSector = {
   index_name: string; change_pct: number; relative_move_pct: number; as_of: string;
-  leaders: CurrentStock[]; draggers: CurrentStock[]; member_covered: number; member_total: number;
+  leaders: CurrentStock[]; draggers: CurrentStock[]; member_covered: number; member_total: number; advances?:number;declines?:number;above_vwap?:number;vwap_covered?:number;
 };
 export type BreadthPoint = {
   as_of: string; advancing_share: number; advances: number; declines: number;
   unchanged: number; covered: number; universe: number;
 };
+export type ParticipationRow = {symbol:string;price?:number;change_pct?:number;as_of?:string;sector?:string;industry?:string;relative_volume?:number|null;vs_nifty_pp?:number|null;above_vwap?:boolean|null;pressure:{state:string;checks:string[];missing:string[];reasons:string[]};daily?:{as_of:string;delivery?:string;obv?:string;observation?:string}|null};
+export type MarketIntelligence = {as_of?:string;mode:string;lanes:Record<string,{count:number;rows:ParticipationRow[]}>;interest:ParticipationRow[];watchlist:ParticipationRow[];watchlist_changes:{symbol:string;as_of:string;from:string;to:string;above_vwap?:boolean;reason:string}[];risks:string[];coverage:{stocks:number;liquid:number;volume:number;daily_context:number;canonical_participation:number};scope:string};
 export type HomeLive = BreadthSnapshot & {
+  intelligence?: MarketIntelligence | null;
+  focus?:{as_of?:string;mode:string;cards:{key:string;title:string;lines:string[];href:string;scope:string}[];scope:string}|null;
+  coverage_detail?:{universe:number;mapped:number;groups:Record<string,{count:number;examples:string[]}>;scope:string};
+  collector?:{state:string;connected:boolean;resource?:{cpu_one_core_percent?:number;process_peak_rss_mb?:number;mode?:string};history?:{done?:string[];total?:number;pending?:number;status?:string;reason?:string;failed_count?:number;request_interval_seconds?:number|null;next_attempt_at?:string|null;last_progress_at?:string|null};stream?:{subscriptions?:number;cached_keys?:number;state?:string}};
   mode?: "CLOSING"; members?: Record<string,string[]>; fresh?: boolean; previous_session?: string;
   indices?: CurrentIndex[]; stocks?: CurrentStock[]; heatmap?: CurrentStock[];
   sectors?: { all: CurrentSector[]; leaders: CurrentSector[]; laggards: CurrentSector[]; scope?: string };
