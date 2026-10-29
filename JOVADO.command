@@ -421,6 +421,11 @@ install_market_refresh_schedule() {
   <key>Label</key><string>com.jaimin.jovado.market-refresh</string>
   <key>ProgramArguments</key>
   <array><string>$market_refresh_runner</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>JOVADO_CONFIG_ENV_FILE</key><string>$project_dir/backend/.env</string>
+    <key>JOVADO_FINANCIAL_DATA_DIR</key><string>$project_dir/data/financials</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <array>
     <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>18</integer><key>Minute</key><integer>45</integer></dict>
@@ -590,7 +595,7 @@ if [[ -f "$market_refresh_check" ]]; then
   catchup_decision=$(cd /tmp && PYTHONPATH="$runtime_backend" "$python_bin" "$market_refresh_check" 2>/dev/null || true)
   if [[ "$catchup_decision" == *'"run": true'* ]]; then
     echo "A missed after-market refresh was found; catching up in the background."
-    nohup "$market_refresh_runner" >> /tmp/jovado-market-refresh-launchd.log 2>&1 &
+    JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_FINANCIAL_DATA_DIR="$project_dir/data/financials" nohup "$market_refresh_runner" >> /tmp/jovado-market-refresh-launchd.log 2>&1 &
   fi
 fi
 

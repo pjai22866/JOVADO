@@ -141,6 +141,12 @@ def _cached_yahoo_company_facts(symbol: str, _cache_bucket: int) -> CompanyFacts
             quality_flags=("request_time_enrichment", "non_exchange_fundamentals_source"),
         )
 
+    return parse_yahoo_company_facts(info, symbol, now)
+
+
+def parse_yahoo_company_facts(info: dict[str, Any], symbol: str, now: datetime) -> CompanyFacts:
+    """Shared identity-checked parser for persisted financial captures and live enrichment."""
+    provider_symbol = f"{symbol}.NS"
     returned_symbol = str(info.get("symbol") or "").upper()
     exchange = str(info.get("exchange") or "").upper()
     quote_type = str(info.get("quoteType") or "").upper()

@@ -168,6 +168,8 @@ export interface SeasonalityMonth {
   median_return: number;
   win_rate: number;
   years: number;
+  worst_return?: number | null;
+  best_return?: number | null;
   month_name: string;
   status?: string;
   sample_tier?: "INSUFFICIENT" | "PROVISIONAL" | "ESTABLISHED";
@@ -503,6 +505,7 @@ export interface SeasonalitySummary {
 
 export interface SeasonalityDetail {
   symbol: string;
+  progress_as_of?: string | null;
   /** Last completed calendar day included in every historical statistic. */
   history_through: string | null;
   months: SeasonalityMonth[];

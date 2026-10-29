@@ -1,8 +1,9 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
+import { CycleCardDetails, DeliveryCardDetails, FinancialCardDetails, FuturesCardDetails, SeasonalCardDetails } from "./ResearchCardDetails";
 import { GlassCard } from "@/components/ui/GlassCard";
-import { ApiError, getGcdCycleReport, getCorpActionPeers, getCorpActionAnnouncements } from "@/lib/api";
+import { ApiError, getGcdCycleReport, getCorpActionPeers, getCorpActionAnnouncements, getSeasonalityDetail } from "@/lib/api";
 import { researchTimeframeRows } from "@/lib/research-chart-layout";
 import { displayResearchDate } from "@/lib/research-snapshot";
 import type { CanonicalResearchReport } from "@/types/research-v2";
@@ -56,35 +57,27 @@ export function ResearchCockpitCards({symbol,report,participation,delivery,oiSum
   const peers=useResearchData(symbol,getCorpActionPeers);
   const news=useResearchData(symbol,getCorpActionAnnouncements);
   const cycle=gcd.data?.selected_cycle;
-  const month=Number(report?.exchange_session_date.slice(5,7) ?? 1);
-  const profiles=report?.reports.seasonality?.profiles ?? [];
+  const seasonality=useResearchData(symbol,getSeasonalityDetail);
   const fno=report?.reports.fno_context;
   const issue=(error:string|null,retry:()=>void)=><p role="status">{error??"Loading…"}{error&&<button type="button" className="ml-2 min-h-11 underline" onClick={retry}>Retry</button>}</p>;
   return <div className="space-y-5">
     <div className="grid items-stretch gap-5 lg:grid-cols-3">
       <Panel title="Delivery & participation" action="Full Delivery & OBV history" onOpen={()=>onOpen("Delivery")}>
-        <Line label="Latest / 20D delivery" value={`${delivery.today_pct==null?"—":delivery.today_pct.toFixed(1)+"%"} / ${delivery.avg_20d==null?"—":delivery.avg_20d.toFixed(1)+"%"}`}/>
-        <Line label="OBV" value={human(participation?.obv.trend)}/>
-        <p>{participation?.signal.note??delivery.reason??"Participation requires matching price, delivery and volume observations."}</p>
-        <p className="text-xs">Data through {displayResearchDate(delivery.data_through)}</p>
+        <DeliveryCardDetails data={participation} delivery={delivery}/>
       </Panel>
       <Panel title="Seasonality · three-month view" action="Full month history & progress" onOpen={()=>onOpen("Seasonality")}>
-        {[0,1,2].map(offset=>{const m=(month-1+offset)%12+1;const p=profiles.find(p=>p.month===m);return <div key={m} className="border-b py-2" style={{borderColor:"var(--border)"}}><div className="flex justify-between gap-2"><span>{offset===0?"Report month":offset===1?"Next month":"Next +2"} · {p?.month_name??new Date(2026,m-1,1).toLocaleString("en-IN",{month:"short"})}</span><strong>{p?.mean_return_pct!=null?pct(p.mean_return_pct):"Unavailable"}</strong></div>{p&&<p className="mt-1 text-xs">Median {pct(p.median_return_pct)} · {p.positive_frequency_pct==null?"—":Number(p.positive_frequency_pct).toFixed(0)+"%"} positive · {p.sample_size} samples · {human(p.sample_tier)}</p>}</div>;})}
-        <p className="text-xs">Historical averages are descriptive; insufficient samples are not a confirmed edge. Report as of {displayResearchDate(report?.exchange_session_date)}. Current progress remains separate.</p>
+        {seasonality.data ? <SeasonalCardDetails data={seasonality.data} gcdYears={cycle?.sample_years}/> : issue(seasonality.error,seasonality.retry)}
       </Panel>
       <Panel title="F&O positioning" action="Expiry, options & OI history" onOpen={()=>onOpen("F&O data")}>
-        <Line label="Eligibility" value={human(fno?.eligibility??oiSummary.eligibility)}/>
-        <p>{oiSummary.verdict?.headline??fno?.reason??oiSummary.reason??"No verified derivatives observation available."}</p>
-        <p>{oiSummary.verdict?.summary}</p>
-        <p className="text-xs">Same-contract evidence · {displayResearchDate(fno?.futures.confirmed_date)}</p>
+        <FuturesCardDetails fno={fno ?? undefined} verdict={oiSummary.verdict} trends={report?.reports.trend?.timeframes}/>
       </Panel>
     </div>
     <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
       <Panel title="GCD · historical cycle window" action="Cycle calendar, validation & outcomes" onOpen={()=>onOpen("GCD")}>
-        {cycle&&gcd.data ? <><Line label={`${human(cycle.direction)} · ${human(cycle.state)}`} value={displayResearchDate(cycle.anchor_date)}/><div className="grid grid-cols-2 gap-3 sm:grid-cols-4"><div><small>Window</small><p>{cycle.window_sessions} sessions</p></div><div><small>Historical win rate</small><p>{cycle.win_rate_pct.toFixed(0)}% · {cycle.sample_years}Y</p></div><div><small>Median intended move</small><p>{pct(cycle.median_return_pct)}</p></div><div><small>Held-out validation</small><p>{human(cycle.validation?.status)}</p></div></div><p>{gcd.data.seasonality_confirmation.summary}</p><p className="text-xs">GCD data through {displayResearchDate(gcd.data.data_as_of)}. Historical evidence does not replace current confirmation.</p></> : issue(gcd.error,gcd.retry)}
+        {cycle&&gcd.data ? <CycleCardDetails data={gcd.data}/> : issue(gcd.error,gcd.retry)}
       </Panel>
       <Panel title="Company & financials" action="Annual / quarterly statements" onOpen={()=>onOpen("Financials")}>
-        <p>Profit & loss, balance sheet and cash-flow history in their reported currency and periods.</p><p className="text-xs">Loaded on demand. Valuation, ownership history and source details remain in the stock snapshot above.</p>
+        <FinancialCardDetails symbol={symbol}/>
       </Panel>
     </div>
     <div className="grid gap-5 lg:grid-cols-2">

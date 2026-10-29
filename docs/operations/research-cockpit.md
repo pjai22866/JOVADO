@@ -73,3 +73,16 @@ Add verified timeframe-specific levels to these five rows in a later change.
 Keep this separate from the present layout work: do not insert speculative
 support/resistance values or change the Technical Analyzer's level rules now.
 Remind the user of this follow-up when reviewing this chart refinement.
+
+
+### Overview evidence cards — 29-10-2026
+
+- Delivery uses the existing dated Market Participation snapshot for latest/5D/20D delivery, volume, OBV divergence, turnover and sparkline. Expandable evidence preserves staircase and dry-up context without claiming institutional identity.
+- Overview Seasonality now calls the same monthly-return master detail endpoint as the full Seasonality tab. Three-month means/medians/sample counts, matched-year Nifty alpha and worst returns share that source. The endpoint also exposes the stored MTD price date; current-month progress remains separate from historical full months. Calendar-month sample counts can differ from GCD date-window years and are labelled separately.
+- F&O uses structured canonical same-contract buildup, expiry and reference/current session dates. Changes are not borrowed from the legacy unthresholded F&O endpoint. Daily/Weekly trend alignment describes direction only; multi-day contract continuity remains unverified.
+- GCD keeps the engine’s five checks, held-out results, adverse risk magnitudes and tracked outcomes. A boundary is shown only when the selected anchor has a dated outcome; no weekday-only estimate is invented.
+- Financial statements load on proximity to the Overview card and retain the existing bounded source cache. YoY needs a matching year-ago quarter (within seven days), with a positive baseline; no adjacent-quarter substitution or growth from zero/loss denominators. Margins use operating income/revenue; annual OCF, FCF and debt carry their own reporting periods. INR figures are converted to crore only when the source currency is INR; statement basis remains source-labelled.
+
+### Reuse the full-tab verdicts
+
+Overview Delivery and F&O reuse `ContextVerdictContent` with the exact canonical verdict passed to their full tabs, including status, direction, alignment and confirmed date. Seasonality shares `SeasonalitySummaryContent` and the same backend sentence with the full tab. GCD displays `decision_context.summary` verbatim. The previous locally composed seasonal ranking sentence and shortened GCD sentence are removed; missing verdicts are labelled unavailable instead of being recalculated. Existing financial summary remains unchanged.

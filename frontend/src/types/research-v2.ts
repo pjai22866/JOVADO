@@ -248,6 +248,19 @@ export interface FnoContextReport {
   futures: {
     status: DataStatus;
     confirmed_date: string | null;
+    front_expiry?: string | null;
+    buildup?: {
+      status: DataStatus;
+      contract_id: string | null;
+      expiry: string | null;
+      previous_date: string | null;
+      current_date: string | null;
+      futures_price_change_pct: NumericValue | null;
+      open_interest_change_pct: NumericValue | null;
+      positioning: string;
+      evidence: string[];
+      reason: string | null;
+    };
     expiries: Array<{ expiry: string; open_interest: number }>;
     reason: string | null;
   };

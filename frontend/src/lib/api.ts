@@ -273,13 +273,28 @@ export function getCompanyDisclosures(symbol: string): Promise<CompanyDisclosure
   return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/company-disclosures`);
 }
 
+export interface FinancialCoverage {
+  status: string; as_of: string; note: string;
+  streams: Record<string, { observed_periods: number; target_periods: number | null; latest_period: string | null; missing_periods: string[]; incomplete_metrics: Array<{period: string; metrics: string[]}>; status: string }>;
+}
+export interface FinancialSource {
+  id: string; source: string; basis: string; currency: string; periods: number; earliest_period: string; latest_period: string; last_seen: string;
+}
+export function getFinancialSources(symbol: string): Promise<{symbol: string; sources: FinancialSource[]}> {
+  return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/financial-sources`);
+}
 export interface CompanyFinancials {
+  source_id?: string;
+  provenance?: Array<{section: string; period: string; source_url: string; reported_on?: string | null; report_sha256: string | null; accounting_standard: string | null}>;
+  history_coverage?: FinancialCoverage;
+  storage?: string;
   symbol: string; status: string; source: string; retrieved_at: string; currency: string | null; basis: string; reason: string | null;
-  statements: Record<string, { status: string; periods: string[]; rows: Array<{ label: string; values: Array<number | null> }>; reason: string | null }>;
+  statements: Record<string, { status: string; periods: string[]; rows: Array<{ label: string; values: Array<number | null>; unit?: string }>; reason: string | null }>;
 }
 
-export function getCompanyFinancials(symbol: string): Promise<CompanyFinancials> {
-  return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/financial-statements`);
+export function getCompanyFinancials(symbol: string, sourceId?: string): Promise<CompanyFinancials> {
+  const query = sourceId ? `?source_id=${encodeURIComponent(sourceId)}` : "";
+  return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/financial-statements${query}`);
 }
 
 export function getLiveChartCandle(
@@ -1058,4 +1073,38 @@ export function importTradingTracker(file: File): Promise<{ import_id: string; s
     },
     body: file,
   });
+}
+
+export interface FinancialHealthMetric {
+  key:string; label:string; value:number|null; unit:string; formula:string; period:string|null; reason:string|null;
+  inputs:Array<{label:string;value:number|null;unit:string;period:string|null;source_url?:string|null;reported_on?:string|null;review_note?:string|null}>;
+}
+export interface FinancialPeerScore {
+  score:number|null;status:string;reason:string|null;peer_count:number;minimum_peers:number;formula:string;
+  breakdown:Array<{key:string;weight:number;stock_value:number|null;peer_median:number|null;percentile:number|null;contribution:number|null}>;
+  peers:Array<{symbol:string;values:Record<string,number>}>;
+  excluded:Array<{symbol:string;reasons:string[]}>;
+}
+export interface FinancialComparison {
+  version:string;source:string|null;price_date:string|null;financial_period:string|null;basis:string|null;industry:string|null;universe_count:number;
+  quarter_coverage:{observed:number;required:number;periods:string[]};
+  download_requirements?:{target_quarters:string[];missing_values:Record<string,string[]>;eps_review_periods:string[];annual_cagr_target_periods:string[];annual_missing_values:Record<string,string[]>;note:string};
+  growth:FinancialPeerScore;valuation:FinancialPeerScore;
+  tasks:Array<{key:string;title:string;reason:string;missing_periods:string[]}>;
+  rules:string[];
+}
+export interface FinancialHealthReport {
+  version:string; symbol:string; source:string|null; basis:string|null; currency:string|null; retrieved_at:string|null;
+  annual_period:string|null; quarterly_period:string|null; price_period:string|null; valuation_retrieved_at:string|null;
+  momentum_source?:string|null; momentum_adjustment?:string|null; model:string; sector:string|null; industry:string|null; as_of:string; summary:string; source_note:string;
+  quarterly_revenue_yoy:number|null; quarterly_growth_note:string|null; price_stale:boolean; valuation_stale:boolean;
+  comparison?:FinancialComparison;
+  cards:Array<{key:string;title:string;score:number|null;status:string;available_inputs:number;total_inputs:number;metrics:FinancialHealthMetric[];context_metrics?:FinancialHealthMetric[];reason:string|null;score_note:string}>;
+  flags:Array<{kind:"STRENGTH"|"RISK"|"REVIEW";title:string;detail:string;period:string|null}>;
+  data_plan:Array<{data:string;source:string;state:string;url:string|null}>;
+  methodology:{label:string;rules:string[]};
+}
+export function getFinancialHealth(symbol:string,sourceId?:string):Promise<FinancialHealthReport> {
+  const query=sourceId?`?source_id=${encodeURIComponent(sourceId)}`:"";
+  return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/financial-health${query}`);
 }

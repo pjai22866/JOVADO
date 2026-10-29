@@ -8,13 +8,19 @@ import type { SeasonalitySummary } from "@/types/stock-profile";
 // verdict label + reliability suffix, not drawn from a small fixed
 // vocabulary, so a text-parsing lookup would be fragile.
 export function SeasonalitySummaryCard({ summary }: { summary: SeasonalitySummary }) {
+  return (
+    <GlassCard glow={summary.tone === "up" ? "teal" : summary.tone === "down" ? "red" : "none"}>
+      <SeasonalitySummaryContent summary={summary} />
+    </GlassCard>
+  );
+}
+
+export function SeasonalitySummaryContent({ summary }: { summary: SeasonalitySummary }) {
   const color = summary.tone === "up" ? "var(--accent-up-text)" : summary.tone === "down" ? "var(--down-text)" : "var(--text-primary)";
 
   return (
-    <GlassCard glow={summary.tone === "up" ? "teal" : summary.tone === "down" ? "red" : "none"}>
       <p className="text-sm font-medium" style={{ color }}>
         {summary.sentence}
       </p>
-    </GlassCard>
   );
 }

@@ -105,6 +105,8 @@ def _aggregate(raw: pd.DataFrame) -> pd.DataFrame:
         median_return=("ret_pct", "median"),
         win_rate=("ret_pct", lambda x: float((x > 0).sum()) / len(x) * 100),
         years=("ret_pct", "count"),
+        worst_return=("ret_pct", "min"),
+        best_return=("ret_pct", "max"),
     ).round(2).reset_index()
     summary["month_name"] = summary["month"].apply(lambda m: MONTH_NAMES[m - 1])
     return summary
@@ -406,6 +408,7 @@ def get_seasonality_detail(symbol: str) -> dict:
 
     return {
         "symbol": symbol,
+        "progress_as_of": pd.Timestamp(df["DATE"].max()).date().isoformat() if len(df) > 0 else None,
         "history_through": history_through.isoformat() if history_through else None,
         "months": summary.to_dict("records"),
         "summary": _build_summary(cur_block, verdict_block, nifty_relative, cur_month),

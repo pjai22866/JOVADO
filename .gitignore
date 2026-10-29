@@ -15,6 +15,7 @@ build/
 pgdata/
 *.log
 data/ws_granularity_logs/
+data/financials/
 *.db
 *.db-wal
 *.db-shm

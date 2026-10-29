@@ -1,0 +1,192 @@
+"""Durable financial evidence. Sources/bases/currencies are never blended."""
+from __future__ import annotations
+import hashlib
+import json
+import os
+import re
+import uuid
+from datetime import UTC, date, datetime
+from pathlib import Path
+from sqlalchemy import text
+from app.core.config import BACKEND_ENV_FILE
+from app.db.base import engine
+
+SECTIONS = tuple(f'{frequency}_{kind}' for frequency in ('annual', 'quarterly') for kind in ('income', 'balance', 'cash'))
+REQUIRED = {'annual_income': ('Total Revenue', 'Net Income'), 'annual_balance': ('Total Assets', 'Stockholders Equity'), 'annual_cash': ('Operating Cash Flow',), 'quarterly_income': ('Total Revenue', 'Net Income')}
+
+
+def safe_symbol(symbol):
+    symbol = symbol.upper()
+    if not re.fullmatch(r'[A-Z0-9&_.^-]{1,40}', symbol) or symbol in {'.', '..'}:
+        raise ValueError('Invalid NSE symbol')
+    return symbol
+
+
+def archive_root():
+    return Path(os.environ.get('JOVADO_FINANCIAL_DATA_DIR', str(BACKEND_ENV_FILE.parent.parent / 'data' / 'financials'))).resolve()
+
+
+def coverage(statements, today=None):
+    today = today or date.today()
+    streams = {}
+    for section in SECTIONS:
+        statement = statements.get(section, {})
+        periods = statement.get('periods', [])
+        rows = {row['label']: row['values'] for row in statement.get('rows', [])}
+        observed = [p for i, p in enumerate(periods) if any(i < len(v) and v[i] is not None for v in rows.values())]
+        target = 20 if section == 'quarterly_income' else 5 if section.startswith('annual') else None
+        expected = []
+        if target and section.startswith('quarterly'):
+            quarter = (today.month - 1) // 3
+            year = today.year
+            if quarter == 0:
+                quarter, year = 4, year - 1
+            for _ in range(target):
+                month = quarter * 3
+                day = 31 if month in (3, 12) else 30
+                expected.append(date(year, month, day).isoformat())
+                quarter -= 1
+                if quarter == 0:
+                    quarter, year = 4, year - 1
+        elif target and observed:
+            latest = date.fromisoformat(max(observed))
+            year = today.year
+            while date(year, latest.month, min(latest.day, 28) if latest.month == 2 else latest.day) > today:
+                year -= 1
+            expected = [date(year-i, latest.month, min(latest.day, 28) if latest.month == 2 else latest.day).isoformat() for i in range(target)]
+        missing = [p for p in expected if p not in observed]
+        incomplete = []
+        for p in expected:
+            if p not in periods:
+                continue
+            index = periods.index(p)
+            absent = [label for label in REQUIRED.get(section, ()) if index >= len(rows.get(label, [])) or rows[label][index] is None]
+            if absent:
+                incomplete.append({'period': p, 'metrics': absent})
+        complete = bool(target and expected and not missing and not incomplete)
+        streams[section] = {'observed_periods': len(observed), 'target_periods': target, 'latest_period': max(observed, default=None), 'missing_periods': missing, 'incomplete_metrics': incomplete, 'status': 'COMPLETE' if complete else 'PARTIAL' if observed else 'UNAVAILABLE'}
+    required = [streams[k] for k in REQUIRED]
+    return {'status': 'COMPLETE' if all(s['status'] == 'COMPLETE' for s in required) else 'PARTIAL' if any(s['observed_periods'] for s in streams.values()) else 'UNAVAILABLE', 'as_of': today.isoformat(), 'streams': streams, 'note': 'Targets are five completed annual periods and twenty quarter-end income periods. Recent filings may not yet be due. Quarterly balance/cash cadence is reported as supplied. Coverage is not an audit of the filings.'}
+
+
+def _json(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':'))
+
+
+def save_capture(payload, *, basis='UNDECLARED'):
+    symbol = safe_symbol(payload['symbol'])
+    if basis not in {'UNDECLARED', 'CONSOLIDATED', 'STANDALONE'}:
+        raise ValueError('Explicit reporting basis required')
+    now = datetime.fromisoformat(payload['retrieved_at'])
+    if now.tzinfo is None:
+        raise ValueError('Retrieval timestamp must include timezone')
+    source = payload['source']
+    currency = payload.get('currency') or 'UNDECLARED'
+    body = _json(payload)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    capture_id = uuid.uuid4().hex
+    relative = Path(symbol) / 'captures' / f'{capture_id}.json'
+    target = archive_root() / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix('.tmp')
+    temporary.write_text(body, encoding='utf-8')
+    temporary.replace(target)
+    with engine.begin() as conn:
+        conn.execute(text('SELECT pg_advisory_xact_lock(hashtext(:key))'), {'key': f'financial:{symbol}'})
+        conn.execute(text('INSERT INTO india.financial_source_captures (id,symbol,source,retrieved_at,sha256,artifact_path,payload) VALUES (:id,:symbol,:source,:at,:sha,:path,CAST(:payload AS jsonb))'), {'id': capture_id, 'symbol': symbol, 'source': source, 'at': now, 'sha': digest, 'path': str(relative), 'payload': body})
+        for section, statement in payload.get('statements', {}).items():
+            if section not in SECTIONS:
+                raise ValueError('Unknown financial statement section')
+            for index, period in enumerate(statement.get('periods', [])):
+                if date.fromisoformat(period) > now.date():
+                    raise ValueError('Future reporting period')
+                values = {row['label']: row['values'][index] for row in statement.get('rows', []) if index < len(row['values']) and row['values'][index] is not None}
+                if not values:
+                    continue
+                params = {'symbol': symbol, 'source': source, 'basis': basis, 'currency': currency, 'section': section, 'period': date.fromisoformat(period)}
+                old = conn.execute(text("""SELECT v.metrics FROM india.financial_statement_versions v JOIN india.financial_source_captures p ON p.id=v.capture_id WHERE v.symbol=:symbol AND v.source=:source AND v.basis=:basis AND v.currency=:currency AND v.section=:section AND v.period_end=:period ORDER BY COALESCE(p.payload->>'reported_on','') DESC,v.last_seen DESC LIMIT 1"""), params).scalar()
+                # Missing fields in a partial refresh cannot erase previously observed values.
+                metrics = {**(old or {}), **values}
+                serial = _json(metrics)
+                params.update(id=uuid.uuid4().hex, at=now, sha=hashlib.sha256(serial.encode()).hexdigest(), capture=capture_id, metrics=serial)
+                conn.execute(text('''INSERT INTO india.financial_statement_versions (id,symbol,source,basis,currency,section,period_end,first_seen,last_seen,content_sha256,capture_id,metrics)
+                    VALUES (:id,:symbol,:source,:basis,:currency,:section,:period,:at,:at,:sha,:capture,CAST(:metrics AS jsonb))
+                    ON CONFLICT ON CONSTRAINT uq_financial_revision DO UPDATE SET last_seen=GREATEST(financial_statement_versions.last_seen,EXCLUDED.last_seen),
+                    capture_id=CASE WHEN COALESCE((SELECT payload->>'reported_on' FROM india.financial_source_captures WHERE id=EXCLUDED.capture_id),'') >=
+                    COALESCE((SELECT payload->>'reported_on' FROM india.financial_source_captures WHERE id=financial_statement_versions.capture_id),'')
+                    THEN EXCLUDED.capture_id ELSE financial_statement_versions.capture_id END'''), params)
+    return load_history(symbol, source=source, basis=basis, currency=currency)
+
+
+def load_history(symbol, *, source='Yahoo Finance', basis='UNDECLARED', currency=None):
+    symbol = safe_symbol(symbol)
+    with engine.connect() as conn:
+        if currency is None:
+            currency = conn.execute(text('SELECT currency FROM india.financial_statement_versions WHERE symbol=:s AND source=:src AND basis=:b ORDER BY last_seen DESC LIMIT 1'), {'s': symbol, 'src': source, 'b': basis}).scalar()
+        records = conn.execute(text('''SELECT DISTINCT ON (v.section,v.period_end) v.section,v.period_end,v.metrics,v.last_seen,
+            p.payload->>'source_url' AS source_url,p.payload->>'report_sha256' AS report_sha256,
+            p.payload->>'accounting_standard' AS accounting_standard,p.payload->>'reported_on' AS reported_on,
+            p.payload->'statements'->v.section->'rows' AS source_rows,
+            p.payload->'statements'->v.section->'period_metadata'->(v.period_end::text) AS period_metadata
+            FROM india.financial_statement_versions v JOIN india.financial_source_captures p ON p.id=v.capture_id
+            WHERE v.symbol=:s AND v.source=:src AND v.basis=:b AND v.currency=:c
+            ORDER BY v.section,v.period_end,COALESCE(p.payload->>'reported_on','') DESC,v.last_seen DESC'''), {'s': symbol, 'src': source, 'b': basis, 'c': currency}).mappings().all()
+    if not records:
+        return None
+    statements = {}
+    for section in SECTIONS:
+        items = sorted((r for r in records if r['section'] == section), key=lambda r: r['period_end'], reverse=True)
+        labels = sorted({label for r in items for label in r['metrics']})
+        units = {}
+        for record in items:
+            for row in record['source_rows'] or []:
+                if row.get('unit') and row['label'] not in units:
+                    units[row['label']] = row['unit']
+        period_metadata = {}
+        for r in items:
+            meta = dict(r.get('period_metadata') or {})
+            # This source is captured only through Yahoo's quarterly endpoint.
+            # It does not establish consolidation basis or EPS adjustment policy.
+            if source == 'Yahoo Finance' and section.startswith('quarterly'):
+                meta.setdefault('period_kind', 'DISCRETE_QUARTER')
+            meta.update(reported_on=r['reported_on'], source_url=r['source_url'])
+            period_metadata[r['period_end'].isoformat()] = meta
+        statements[section] = {'status': 'READY' if items else 'UNAVAILABLE', 'currency': currency, 'periods': [r['period_end'].isoformat() for r in items], 'rows': [{'label': label, 'values': [r['metrics'].get(label) for r in items], **({'unit':units[label]} if label in units else {})} for label in labels], 'period_metadata': period_metadata, 'reason': None if items else 'No stored statement values.'}
+    available = sum(s['status'] == 'READY' for s in statements.values())
+    return {'symbol': symbol, 'source': source, 'basis': 'Consolidation basis not supplied by provider; not inferred.' if basis == 'UNDECLARED' else basis, 'currency': currency, 'retrieved_at': max(r['last_seen'] for r in records).isoformat(), 'status': 'READY' if available == 6 else 'PARTIAL', 'reason': None, 'statements': statements, 'history_coverage': coverage(statements), 'storage': 'Saved financial history; original provider units; source captures retained.',
+        'source_id': source_key(source,basis,currency),
+        'accounting_standard': next(iter({r['accounting_standard'] for r in records})) if len({r['accounting_standard'] for r in records}) == 1 else None,
+        'provenance': [{'section': r['section'], 'period': r['period_end'].isoformat(), 'source_url': r['source_url'], 'report_sha256': r['report_sha256'], 'accounting_standard': r['accounting_standard'], 'reported_on': r['reported_on']} for r in records if r['source_url']]}
+
+
+
+def history_status():
+    with engine.connect() as conn:
+        counts = dict(conn.execute(text('SELECT state,count(*) FROM india.financial_download_queue GROUP BY state')).all())
+        samples = [dict(r) for r in conn.execute(text('SELECT symbol,state,last_attempt,last_success,next_attempt,reason,coverage FROM india.financial_download_queue ORDER BY last_attempt DESC NULLS LAST,symbol LIMIT 20')).mappings()]
+        captures = conn.execute(text('SELECT count(*) FROM india.financial_source_captures')).scalar()
+        versions = conn.execute(text('SELECT count(*) FROM india.financial_statement_versions')).scalar()
+        documents = conn.execute(text('SELECT count(*) FROM india.financial_report_documents')).scalar()
+        stocks = conn.execute(text('SELECT count(DISTINCT symbol) FROM india.financial_statement_versions')).scalar()
+    return {'states': counts, 'captures': captures, 'statement_versions': versions, 'report_documents': documents, 'stocks_with_statements': stocks, 'samples': samples, 'note': 'A successful download can still have partial five-year coverage. Yahoo history is limited; older official filings need separate import.'}
+
+
+def source_key(source, basis, currency):
+    return hashlib.sha256(_json([source,basis,currency]).encode()).hexdigest()
+
+
+def list_history_sources(symbol):
+    symbol = safe_symbol(symbol)
+    with engine.connect() as conn:
+        rows = conn.execute(text('''SELECT source,basis,currency,count(DISTINCT period_end) AS periods,
+            min(period_end) AS earliest_period,max(period_end) AS latest_period,max(last_seen) AS last_seen
+            FROM india.financial_statement_versions WHERE symbol=:symbol
+            GROUP BY source,basis,currency ORDER BY source,basis,currency'''), {'symbol':symbol}).mappings().all()
+    return [{'id':source_key(r['source'],r['basis'],r['currency']), **dict(r)} for r in rows]
+
+
+def load_selected_history(symbol, selection):
+    for item in list_history_sources(symbol):
+        if item['id'] == selection:
+            return load_history(symbol, source=item['source'],basis=item['basis'],currency=item['currency'])
+    return None

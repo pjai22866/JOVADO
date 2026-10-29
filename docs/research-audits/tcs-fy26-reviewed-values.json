@@ -1,0 +1,191 @@
+{
+  "symbol": "TCS",
+  "currency": "INR",
+  "review": {
+    "method": "Financial statement pages rendered and visually checked against the original official PDF",
+    "pdf_pages": [
+      166,
+      167,
+      172,
+      173
+    ],
+    "printed_pages": [
+      196,
+      197,
+      202,
+      203
+    ],
+    "note": "Net Income is profit attributable to parent shareholders. Group PAT is shown separately. Source monetary values are in crore; EPS is rupees per share. No operating-income, FCF or debt figure inferred."
+  },
+  "statements": {
+    "annual_income": {
+      "periods": [
+        "2026-03-31",
+        "2025-03-31"
+      ],
+      "rows": [
+        {
+          "label": "Total Revenue",
+          "unit": "INR_CRORE",
+          "values": [
+            267021,
+            255324
+          ]
+        },
+        {
+          "label": "Other Income",
+          "unit": "INR_CRORE",
+          "values": [
+            4402,
+            3962
+          ]
+        },
+        {
+          "label": "Pretax Income",
+          "unit": "INR_CRORE",
+          "values": [
+            65487,
+            65331
+          ]
+        },
+        {
+          "label": "Tax Provision",
+          "unit": "INR_CRORE",
+          "values": [
+            16033,
+            16534
+          ]
+        },
+        {
+          "label": "Net Income",
+          "unit": "INR_CRORE",
+          "values": [
+            49210,
+            48553
+          ]
+        },
+        {
+          "label": "Net Income Including Noncontrolling Interests",
+          "unit": "INR_CRORE",
+          "values": [
+            49454,
+            48797
+          ]
+        },
+        {
+          "label": "Diluted EPS",
+          "unit": "INR_PER_SHARE",
+          "values": [
+            136.01,
+            134.19
+          ]
+        }
+      ]
+    },
+    "annual_balance": {
+      "periods": [
+        "2026-03-31",
+        "2025-03-31"
+      ],
+      "rows": [
+        {
+          "label": "Total Assets",
+          "unit": "INR_CRORE",
+          "values": [
+            182372,
+            159629
+          ]
+        },
+        {
+          "label": "Stockholders Equity",
+          "unit": "INR_CRORE",
+          "values": [
+            107240,
+            94756
+          ]
+        },
+        {
+          "label": "Total Equity Including Minority Interest",
+          "unit": "INR_CRORE",
+          "values": [
+            108478,
+            95771
+          ]
+        },
+        {
+          "label": "Current Assets",
+          "unit": "INR_CRORE",
+          "values": [
+            135705,
+            123011
+          ]
+        },
+        {
+          "label": "Current Liabilities",
+          "unit": "INR_CRORE",
+          "values": [
+            60914,
+            53001
+          ]
+        },
+        {
+          "label": "Cash And Cash Equivalents",
+          "unit": "INR_CRORE",
+          "values": [
+            6417,
+            8342
+          ]
+        }
+      ]
+    },
+    "annual_cash": {
+      "periods": [
+        "2026-03-31",
+        "2025-03-31"
+      ],
+      "rows": [
+        {
+          "label": "Operating Cash Flow",
+          "unit": "INR_CRORE",
+          "values": [
+            52094,
+            48908
+          ]
+        },
+        {
+          "label": "Investing Cash Flow",
+          "unit": "INR_CRORE",
+          "values": [
+            -12845,
+            -2318
+          ]
+        },
+        {
+          "label": "Financing Cash Flow",
+          "unit": "INR_CRORE",
+          "values": [
+            -42133,
+            -47438
+          ]
+        },
+        {
+          "label": "Purchase Of Property Plant And Equipment",
+          "unit": "INR_CRORE",
+          "values": [
+            -3670,
+            -2917
+          ]
+        },
+        {
+          "label": "Purchase Of Intangible Assets",
+          "unit": "INR_CRORE",
+          "values": [
+            -367,
+            -944
+          ]
+        }
+      ]
+    }
+  },
+  "reported_on": "2026-04-09"
+}

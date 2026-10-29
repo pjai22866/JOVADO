@@ -127,6 +127,15 @@ if ! run_refresh_stage env PYTHONPATH="$runtime_backend" "$python_bin" -m app.en
 fi
 print -r -- "$(date '+%Y-%m-%d %H:%M:%S') JOVADO import and analysis finished" >> "$refresh_log"
 
+# Financial statements change slowly. One bounded, low-rate worker persists
+# available history; source failures do not invalidate verified market prices.
+if [[ ! -f "$refresh_stop_file" ]]; then
+  print -r -- "$(date '+%Y-%m-%d %H:%M:%S') financial history refresh started" >> "$refresh_log"
+  if ! run_refresh_stage env PYTHONPATH="$runtime_backend" "$python_bin" -m app.engines.data.jobs.refresh_financial_history --enqueue-all --limit 100 --delay-seconds 15 --max-seconds 2400; then
+    print -r -- "$(date '+%Y-%m-%d %H:%M:%S') financial history refresh deferred; queue retained" >> "$refresh_log"
+  fi
+fi
+
 # A backup is taken only after the pipeline has returned successfully. The
 # backup worker independently confirms that the latest run is COMPLETED, so
 # stale-source and failed refreshes can never replace the last known-good dump.

@@ -27,10 +27,45 @@ from app.engines.smart_engine.cache import get_latest_verdict
 router = APIRouter(prefix="/api/research/stock-profile", tags=["stock-profile"])
 
 
+@router.get("/financial-history/status")
+def financial_history_status():
+    from app.engines.research.financial_history import history_status
+    return history_status()
+
+
+@router.get("/{symbol}/financial-sources")
+def stock_profile_financial_sources(symbol: str):
+    from app.engines.research.financial_history import list_history_sources
+    try:
+        return {"symbol": symbol.upper(), "sources": list_history_sources(symbol)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/{symbol}/financial-health")
+def stock_profile_financial_health(symbol: str, source_id: str | None = None):
+    from app.engines.research.financial_health import get_financial_health
+    try:
+        return get_financial_health(symbol,source_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/{symbol}/financial-statements")
-def stock_profile_financial_statements(symbol: str):
+def stock_profile_financial_statements(symbol: str, source_id: str | None = None):
     from app.engines.research.company_financials import get_company_financials
-    return get_company_financials(symbol.upper())
+    from app.engines.research.financial_history import load_selected_history
+    try:
+        if source_id:
+            saved = load_selected_history(symbol,source_id)
+            if saved is None:
+                raise HTTPException(status_code=404, detail="This saved financial source is not available for the selected stock.")
+            return saved
+        return get_company_financials(symbol.upper())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/{symbol}/company-disclosures")
