@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { SubTabs, TAB_LABELS, type TabLabel } from "./SubTabs";
 import { ChartRow } from "./ChartRow";
@@ -8,7 +8,14 @@ import { PriceChart } from "./PriceChart";
 import { ResearchTechnicalPanel } from "./ResearchTechnicalPanel";
 import { ResearchTradeSetupPanel } from "./ResearchTradeSetupPanel";
 import { TechnicalTradeToggleCard } from "./TechnicalTradeToggleCard";
-import { MiniCardRow } from "./MiniCardRow";
+import { ResearchCockpitCards, ResearchEvidence, useResearchData } from "./ResearchCockpit";
+import { TechnicalOverviewCard } from "./TechnicalOverviewCard";
+import { CompanyFinancialsTab } from "./CompanyFinancialsTab";
+import { PeersCard } from "./corp-action/PeersCard";
+import { AnnouncementsFeed } from "./corp-action/AnnouncementsFeed";
+import { IndustryNewsFeed } from "./corp-action/IndustryNewsFeed";
+import { GlassCard } from "@/components/ui/GlassCard";
+import { GcdCycleExplorer } from "@/components/scan/GcdCycleSection";
 import { DeliveryVolumeTab } from "./delivery/DeliveryVolumeTab";
 import { MarketParticipationPanel } from "./MarketParticipationPanel";
 import { SeasonalityTab } from "./seasonality/SeasonalityTab";
@@ -18,12 +25,11 @@ import type {
   ChartJumpTarget,
   DailyCandleContextInfo,
   DeliveryInfo,
-  MarketParticipation,
   OiSummary,
 } from "@/types/stock-profile";
 import type { CanonicalChartSeries } from "@/lib/research-v2-adapter";
 import type { CanonicalResearchReport } from "@/types/research-v2";
-import { ApiError, getMarketParticipation } from "@/lib/api";
+import { getMarketParticipation } from "@/lib/api";
 
 export function StockProfileTabs({
   symbol,
@@ -49,32 +55,19 @@ export function StockProfileTabs({
   // routes/pages, not two components already sharing a tree.
   const [activeTab, setActiveTab] = useState<TabLabel>(() => {
     const tabParam = searchParams.get("tab");
-    return tabParam && (TAB_LABELS as readonly string[]).includes(tabParam) ? (tabParam as TabLabel) : "Overview";
+    return tabParam && tabParam !== "Technical" && (TAB_LABELS as readonly string[]).includes(tabParam) ? (tabParam as TabLabel) : "Overview";
   });
+  const requestedCycle = useMemo(() => ({ symbol }), [symbol]);
+  function openTab(tab: TabLabel) {
+    setActiveTab(tab);
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", tab);
+    window.history.replaceState(window.history.state, "", url);
+    window.requestAnimationFrame(() => document.getElementById("research-navigation")?.scrollIntoView({block:"start"}));
+  }
   const [jumpTarget, setJumpTarget] = useState<ChartJumpTarget | null>(null);
-  const [participation, setParticipation] = useState<MarketParticipation | null>(null);
-  const [participationError, setParticipationError] = useState<string | null>(null);
-  const [participationLoading, setParticipationLoading] = useState(true);
-
-  useEffect(() => {
-    let active = true;
-    setParticipation(null);
-    setParticipationError(null);
-    setParticipationLoading(true);
-    getMarketParticipation(symbol)
-      .then((result) => {
-        if (!active) return;
-        setParticipation(result);
-      })
-      .catch((cause) => {
-        if (!active) return;
-        setParticipationError(cause instanceof ApiError ? cause.message : "Participation data could not be loaded.");
-      })
-      .finally(() => {
-        if (active) setParticipationLoading(false);
-      });
-    return () => { active = false; };
-  }, [symbol]);
+  const { data: participation, error: participationError } = useResearchData(symbol, getMarketParticipation);
+  const participationLoading = participation == null && participationError == null;
 
   // Jumping to a match only makes sense once the chart (Overview tab) is
   // actually visible — switch tabs in the same handler so the click
@@ -86,16 +79,10 @@ export function StockProfileTabs({
 
   return (
     <>
-      <SubTabs symbol={symbol} activeTab={activeTab} onTabChange={setActiveTab} />
+      <div id="research-navigation" className="scroll-mt-24"><SubTabs symbol={symbol} activeTab={activeTab} onTabChange={openTab} /></div>
 
       {activeTab === "Overview" && (
         <div className="mt-6 space-y-6">
-          <MarketParticipationPanel
-            data={participation}
-            loading={participationLoading}
-            error={participationError}
-            onOpenDetails={() => setActiveTab("Delivery")}
-          />
           <ChartRow
             chart={
               <PriceChart
@@ -106,14 +93,11 @@ export function StockProfileTabs({
                 initialSeries={initialChartSeries}
               />
             }
-            sidebar={
-              <TechnicalTradeToggleCard
-                technical={<ResearchTechnicalPanel symbol={symbol} />}
-                tradeSetup={<ResearchTradeSetupPanel report={initialReport} />}
-              />
-            }
+            sidebar={<ResearchEvidence symbol={symbol} report={initialReport} participation={participation} loading={participationLoading} error={participationError} onOpen={openTab} />}
+
           />
-          <MiniCardRow symbol={symbol} delivery={delivery} oiSummary={oiSummary} />
+          <ResearchCockpitCards symbol={symbol} report={initialReport} participation={participation} delivery={delivery} oiSummary={oiSummary} onOpen={openTab} />
+          <details className="rounded-xl border p-4" style={{borderColor:"var(--border)"}}><summary className="min-h-11 py-2 text-sm font-semibold" style={{color:"var(--accent-up-text)"}}>All technical timeframes & trade setup details</summary><div className="mt-4 space-y-4"><TechnicalOverviewCard symbol={symbol} initialReport={initialReport} /><TechnicalTradeToggleCard technical={<ResearchTechnicalPanel symbol={symbol} />} tradeSetup={<ResearchTradeSetupPanel report={initialReport} />} /></div></details>
         </div>
       )}
 
@@ -146,6 +130,10 @@ export function StockProfileTabs({
         </div>
       )}
 
+      {activeTab === "GCD" && <GcdCycleExplorer key={symbol} requested={requestedCycle} fixedSymbol />}
+      {activeTab === "Financials" && <div className="mt-6"><CompanyFinancialsTab key={symbol} symbol={symbol} /></div>}
+      {activeTab === "Peers" && <div className="mt-6"><GlassCard><h2 className="mb-4 text-lg font-semibold">Industry peer comparison</h2><PeersCard symbol={symbol} /></GlassCard></div>}
+      {activeTab === "News" && <div className="mt-6 space-y-5"><GlassCard><h2 className="mb-4 text-lg font-semibold">Company news & official filings</h2><p className="mb-4 text-xs">Source-labelled timeline. Price reactions are observed historical changes, not sentiment or a prediction.</p><AnnouncementsFeed symbol={symbol} /></GlassCard><GlassCard><h2 className="mb-4 text-lg font-semibold">Industry news</h2><IndustryNewsFeed symbol={symbol} /></GlassCard></div>}
       {activeTab === "Corp action" && (
         <div className="mt-6">
           <CorpActionTab symbol={symbol} />

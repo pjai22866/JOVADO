@@ -420,6 +420,14 @@ export interface LiveChartQuote {
   volume?: number | null;
   retrieved_at?: string | null;
   source?: string | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  lower_circuit?: number | null;
+  upper_circuit?: number | null;
+  reference_price?: number | null;
+  last_trade_time?: string | null;
+  session_timestamp?: number | null;
   message: string;
 }
 

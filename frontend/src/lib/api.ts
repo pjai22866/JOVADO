@@ -252,12 +252,34 @@ export function analyzeLiveChartIntelligence(symbol: string): Promise<AdvancedCh
   });
 }
 
-export function getLiveChartQuote(symbol: string): Promise<LiveChartQuote> {
-  return apiFetch("/api/v1/chart-intelligence/quote", {
+export function getLiveChartQuote(symbol: string, full = false): Promise<LiveChartQuote> {
+  return apiFetch(`/api/v1/chart-intelligence/quote${full ? "?full=true" : ""}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ symbol: symbol.trim().toUpperCase() }),
   });
+}
+
+export interface CompanyDisclosures {
+  symbol: string;
+  status: string;
+  source: string;
+  retrieved_at: string;
+  reason: string | null;
+  history: Array<{ date: string; promoter_pct: number; filed_at: string | null; record_id: string }>;
+}
+
+export function getCompanyDisclosures(symbol: string): Promise<CompanyDisclosures> {
+  return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/company-disclosures`);
+}
+
+export interface CompanyFinancials {
+  symbol: string; status: string; source: string; retrieved_at: string; currency: string | null; basis: string; reason: string | null;
+  statements: Record<string, { status: string; periods: string[]; rows: Array<{ label: string; values: Array<number | null> }>; reason: string | null }>;
+}
+
+export function getCompanyFinancials(symbol: string): Promise<CompanyFinancials> {
+  return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/financial-statements`);
 }
 
 export function getLiveChartCandle(

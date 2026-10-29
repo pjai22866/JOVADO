@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { displayResearchDate } from "@/lib/research-snapshot";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, getCorpActionPeers } from "@/lib/api";
 import type { PeersResponse } from "@/types/stock-profile";
@@ -65,13 +67,13 @@ export function PeersCard({ symbol }: { symbol: string }) {
   return (
     <div>
       <div className="mb-2 text-[10px] font-medium uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
-        {data.industry}
+        {data.industry} · Data through {displayResearchDate(data.data_as_of)}
       </div>
       <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "var(--border)" }}>
         <table className="w-full min-w-[320px] border-collapse text-sm">
           <thead>
             <tr style={{ backgroundColor: "var(--accent-dim)" }}>
-              {["Symbol", "1M", "3M", "1Y"].map((h, i) => (
+              {["Symbol", "Close", "Avg volume · 20 sessions", "1M", "3M", "1Y"].map((h, i) => (
                 <th
                   key={h}
                   className={`px-3 py-2 text-[10px] font-medium uppercase tracking-wider ${i === 0 ? "text-left" : "text-right"}`}
@@ -86,8 +88,10 @@ export function PeersCard({ symbol }: { symbol: string }) {
             {data.peers.map((p) => (
               <tr key={p.symbol}>
                 <td className="border-t px-3 py-2 font-medium" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }}>
-                  {p.symbol}
+                  <Link href={`/research/stock-profile/${encodeURIComponent(p.symbol)}`} className="inline-flex min-h-11 items-center" style={{color:"var(--accent-up-text)"}}>{p.symbol} →</Link>
                 </td>
+                <td className="border-t px-3 py-2 text-right tabular-nums" style={{borderColor:"var(--border)"}}>{p.close == null ? "—" : `₹${p.close.toLocaleString("en-IN")}`}</td>
+                <td className="border-t px-3 py-2 text-right tabular-nums" style={{borderColor:"var(--border)"}}>{p.avg_volume_20d>0 ? p.avg_volume_20d.toLocaleString("en-IN") : "—"}</td>
                 <ReturnCell value={p.return_1m} />
                 <ReturnCell value={p.return_3m} />
                 <ReturnCell value={p.return_1y} />

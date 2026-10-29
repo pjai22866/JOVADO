@@ -27,6 +27,18 @@ from app.engines.smart_engine.cache import get_latest_verdict
 router = APIRouter(prefix="/api/research/stock-profile", tags=["stock-profile"])
 
 
+@router.get("/{symbol}/financial-statements")
+def stock_profile_financial_statements(symbol: str):
+    from app.engines.research.company_financials import get_company_financials
+    return get_company_financials(symbol.upper())
+
+
+@router.get("/{symbol}/company-disclosures")
+def stock_profile_company_disclosures(symbol: str):
+    from app.engines.research.company_disclosures import get_company_disclosures
+    return get_company_disclosures(symbol.upper())
+
+
 @router.get("/{symbol}")
 def stock_profile_overview(symbol: str):
     result = get_overview(symbol.upper())

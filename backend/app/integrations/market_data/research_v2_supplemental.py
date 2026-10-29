@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import UTC, date, datetime, time
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
@@ -63,6 +63,20 @@ class CompanyFacts(ContractModel):
     price_to_book: Decimal | None = None
     dividend_yield: Decimal | None = None
     beta: Decimal | None = None
+    business_summary: str | None = None
+    website: str | None = None
+    forward_pe: Decimal | None = None
+    peg_ratio: Decimal | None = None
+    enterprise_to_ebitda: Decimal | None = None
+    price_to_sales: Decimal | None = None
+    return_on_assets: Decimal | None = None
+    return_on_equity: Decimal | None = None
+    debt_to_equity: Decimal | None = None
+    revenue_growth: Decimal | None = None
+    earnings_growth: Decimal | None = None
+    operating_cash_flow: Decimal | None = None
+    free_cash_flow: Decimal | None = None
+    financial_period_end: date | None = None
     reason: str | None = None
     quality_flags: tuple[str, ...] = ()
 
@@ -142,7 +156,11 @@ def _cached_yahoo_company_facts(symbol: str, _cache_bucket: int) -> CompanyFacts
 
     def decimal_value(key: str) -> Decimal | None:
         value = info.get(key)
-        return None if value is None else Decimal(str(value))
+        try:
+            parsed = None if value is None else Decimal(str(value))
+            return parsed if parsed is not None and parsed.is_finite() else None
+        except InvalidOperation:
+            return None
 
     market_cap_raw = info.get("marketCap")
     market_cap = int(market_cap_raw) if market_cap_raw is not None else None
@@ -163,6 +181,20 @@ def _cached_yahoo_company_facts(symbol: str, _cache_bucket: int) -> CompanyFacts
         price_to_book=decimal_value("priceToBook"),
         dividend_yield=decimal_value("dividendYield"),
         beta=decimal_value("beta"),
+        business_summary=info.get("longBusinessSummary"),
+        website=info.get("website"),
+        forward_pe=decimal_value("forwardPE"),
+        peg_ratio=decimal_value("trailingPegRatio"),
+        enterprise_to_ebitda=decimal_value("enterpriseToEbitda"),
+        price_to_sales=decimal_value("priceToSalesTrailing12Months"),
+        return_on_assets=decimal_value("returnOnAssets"),
+        return_on_equity=decimal_value("returnOnEquity"),
+        debt_to_equity=decimal_value("debtToEquity") / 100 if decimal_value("debtToEquity") is not None else None,
+        revenue_growth=decimal_value("revenueGrowth"),
+        earnings_growth=decimal_value("earningsGrowth"),
+        operating_cash_flow=decimal_value("operatingCashflow"),
+        free_cash_flow=decimal_value("freeCashflow"),
+        financial_period_end=datetime.fromtimestamp(info["mostRecentQuarter"], tz=UTC).date() if info.get("mostRecentQuarter") else None,
         reason=None if present else "Yahoo returned no usable company facts",
         quality_flags=("request_time_enrichment", "non_exchange_fundamentals_source"),
     )

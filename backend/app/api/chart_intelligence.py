@@ -166,6 +166,7 @@ def analyze_live_chart_intelligence(
 def chart_intelligence_live_quote(
     value: LiveAnalysisRequest,
     db: Session = Depends(get_db),
+    full: bool = False,
 ) -> dict:
     """Return one credential-safe Upstox LTP snapshot for lightweight UI polling."""
 
@@ -193,7 +194,7 @@ def chart_intelligence_live_quote(
 
     client = HttpUpstoxCandleClient(token_source)
     try:
-        quote = client.fetch_ltp(instrument_key=instrument_key)
+        quote = client.fetch_ltp(instrument_key=instrument_key, full=True) if full else client.fetch_ltp(instrument_key=instrument_key)
     except UpstoxAdapterUnavailable as exc:
         token_invalid = str(exc) == "upstox_quote_token_invalid"
         return {
@@ -220,6 +221,14 @@ def chart_intelligence_live_quote(
         "last_traded_quantity": quote.last_traded_quantity,
         "volume": quote.volume,
         "retrieved_at": quote.retrieved_at.isoformat(),
+        "open": getattr(quote, "open", None),
+        "high": getattr(quote, "high", None),
+        "low": getattr(quote, "low", None),
+        "lower_circuit": getattr(quote, "lower_circuit", None),
+        "upper_circuit": getattr(quote, "upper_circuit", None),
+        "reference_price": getattr(quote, "reference_price", None),
+        "last_trade_time": getattr(quote, "last_trade_time", None),
+        "session_timestamp": getattr(quote, "session_timestamp", None),
         "source": "upstox_market_quote_v3",
         "message": "Live LTP is a preview; trade decisions still use confirmed closed candles.",
     }

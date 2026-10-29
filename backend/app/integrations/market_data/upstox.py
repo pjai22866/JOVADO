@@ -32,6 +32,7 @@ INTRADAY_CANDLE_URL = (
     "{instrument_key}/{unit}/{interval}"
 )
 LTP_QUOTE_URL = "https://api.upstox.com/v3/market-quote/ltp"
+FULL_QUOTE_URL = "https://api.upstox.com/v3/market-quote/quotes"
 
 UPSTOX_HISTORICAL_SPECS: dict[Timeframe, tuple[str, str, int]] = {
     # Stay inside Upstox V3's per-request windows: <=1 month for
@@ -122,6 +123,14 @@ class UpstoxQuoteSnapshot:
     last_traded_quantity: int | None
     volume: int | None
     retrieved_at: datetime
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    lower_circuit: float | None = None
+    upper_circuit: float | None = None
+    reference_price: float | None = None
+    last_trade_time: str | None = None
+    session_timestamp: int | None = None
 
 
 class HttpUpstoxCandleClient:
@@ -139,13 +148,13 @@ class HttpUpstoxCandleClient:
         self._clock = clock or (lambda: datetime.now(tz=UTC))
         self._request_cache: dict[str, UpstoxObservationBatch] = {}
 
-    def fetch_ltp(self, *, instrument_key: str) -> UpstoxQuoteSnapshot:
+    def fetch_ltp(self, *, instrument_key: str, full: bool = False) -> UpstoxQuoteSnapshot:
         token = self._token_source.get_access_token()
         if token is None:
             raise UpstoxAdapterUnavailable("access_token_not_configured")
         try:
             response = self._client.get(
-                LTP_QUOTE_URL,
+                FULL_QUOTE_URL if full else LTP_QUOTE_URL,
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                 params={"instrument_key": instrument_key},
             )
@@ -169,10 +178,18 @@ class HttpUpstoxCandleClient:
         return UpstoxQuoteSnapshot(
             instrument_key=instrument_key,
             last_price=last_price,
-            previous_close=float(record["cp"]) if record.get("cp") is not None else None,
+            previous_close=float(record.get("prev_close_price", record.get("cp"))) if record.get("prev_close_price", record.get("cp")) is not None else None,
             last_traded_quantity=int(record["ltq"]) if record.get("ltq") is not None else None,
             volume=int(record["volume"]) if record.get("volume") is not None else None,
             retrieved_at=self._clock(),
+            open=(record.get("ohlc") or {}).get("open"),
+            high=(record.get("ohlc") or {}).get("high"),
+            low=(record.get("ohlc") or {}).get("low"),
+            lower_circuit=record.get("lower_circuit_limit"),
+            upper_circuit=record.get("upper_circuit_limit"),
+            reference_price=record.get("reference_price"),
+            last_trade_time=record.get("last_trade_time"),
+            session_timestamp=(record.get("ohlc") or {}).get("ts"),
         )
 
     def fetch_historical(

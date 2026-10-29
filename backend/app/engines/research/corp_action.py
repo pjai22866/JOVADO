@@ -21,6 +21,7 @@ chronologically-sorted, source-tagged feed with only mechanical dedup
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+import re
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
@@ -161,11 +162,12 @@ def get_peers(symbol: str, top_n: int = 10) -> dict:
         latest_rows = con.execute(latest_stmt, {"syms": peer_symbols, "latest_date": latest_date}).fetchall()
 
         vol_stmt = text(
-            "SELECT symbol, AVG(volume) AS avg_vol FROM india.prices "
-            "WHERE symbol IN :syms AND date > :cutoff GROUP BY symbol"
+            "SELECT symbol, AVG(volume) AS avg_vol FROM ("
+            "SELECT symbol, volume, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS rn "
+            "FROM india.prices WHERE symbol IN :syms AND date <= :latest_date"
+            ") ranked WHERE rn <= 20 GROUP BY symbol"
         ).bindparams(bindparam("syms", expanding=True))
-        cutoff = latest_date - timedelta(days=28)
-        vol_rows = con.execute(vol_stmt, {"syms": peer_symbols, "cutoff": cutoff}).fetchall()
+        vol_rows = con.execute(vol_stmt, {"syms": peer_symbols, "latest_date": latest_date}).fetchall()
 
     vol_map = {r.symbol: float(r.avg_vol) for r in vol_rows if r.avg_vol is not None}
     ranked = sorted(latest_rows, key=lambda r: vol_map.get(r.symbol, 0), reverse=True)[:top_n]
@@ -182,7 +184,7 @@ def get_peers(symbol: str, top_n: int = 10) -> dict:
             "return_1y": returns.get("1Y"),
         })
 
-    return {"sector": sector, "industry": industry, "peers": peers_out}
+    return {"sector": sector, "industry": industry, "data_as_of": latest_date.isoformat(), "peers": peers_out}
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +303,24 @@ def _fetch_google_news(query: str, days_back: int, limit: int = 40) -> list[dict
 
 def _cached_google_news(query_symbol: str, days_back: int) -> list[dict]:
     company_name = _company_name(query_symbol)
-    return _cached(f"googlenews:{query_symbol}:{days_back}", lambda: _fetch_google_news(company_name, days_back))
+    return _cached(f"googlenews:{query_symbol}:{days_back}", lambda: [
+        item for item in _fetch_google_news(company_name, days_back)
+        if headline_matches_company(item.get("headline", ""), company_name, query_symbol)
+    ])
+
+
+def headline_matches_company(headline: str, company_name: str, symbol: str) -> bool:
+    """A search hit alone is not evidence that a headline concerns this company."""
+    def tokens(text_value: str) -> list[str]:
+        return re.findall(r"[a-z0-9]+", text_value.lower())
+    headline_text = " " + " ".join(tokens(headline)) + " "
+    core = [word for word in tokens(company_name) if word not in {"limited", "ltd", "the", "pvt", "private"}]
+    if core == tokens(symbol) and len(symbol) < 4:
+        return False
+    if core and " " + " ".join(core) + " " in headline_text:
+        return True
+    # Short tickers such as ITC/IOC can be ambiguous in a news headline.
+    return len(symbol) >= 4 and " " + symbol.lower() + " " in headline_text
 
 
 # ---------------------------------------------------------------------------

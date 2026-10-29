@@ -183,6 +183,20 @@ export interface SupplementalCompanyFacts {
   price_to_book: NumericValue | null;
   dividend_yield: NumericValue | null;
   beta: NumericValue | null;
+  business_summary?: string | null;
+  website?: string | null;
+  forward_pe?: NumericValue | null;
+  peg_ratio?: NumericValue | null;
+  enterprise_to_ebitda?: NumericValue | null;
+  price_to_sales?: NumericValue | null;
+  return_on_assets?: NumericValue | null;
+  return_on_equity?: NumericValue | null;
+  debt_to_equity?: NumericValue | null;
+  revenue_growth?: NumericValue | null;
+  earnings_growth?: NumericValue | null;
+  operating_cash_flow?: NumericValue | null;
+  free_cash_flow?: NumericValue | null;
+  financial_period_end?: string | null;
   reason: string | null;
   quality_flags: string[];
 }

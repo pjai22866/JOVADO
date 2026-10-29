@@ -925,6 +925,7 @@ export interface PeerRow {
 }
 
 export interface PeersResponse {
+  data_as_of?: string | null;
   sector: string | null;
   industry: string | null;
   peers: PeerRow[];

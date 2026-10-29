@@ -11,6 +11,7 @@ import {
   type ISeriesApi,
   type MouseEventParams,
 } from "lightweight-charts";
+import { researchPaneLayout } from "@/lib/research-chart-layout";
 import { getStockProfileChart } from "@/lib/api";
 import { ComparisonPane } from "./ComparisonPane";
 import { IndicatorCheckbox } from "@/components/ui/IndicatorCheckbox";
@@ -85,6 +86,9 @@ export function PriceChart({
   initialSeries?: CanonicalChartSeries;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
+  const fallbackFullscreen = useRef(false);
+  const [expanded, setExpanded] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candlesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -202,24 +206,9 @@ export function PriceChart({
   // derived above while a comparison is active, leaving the saved choice
   // untouched for when the user exits comparison mode.
 
-  // Chart + candles + RSI + delivery + volume: fully recreated whenever
-  // bars or the RSI toggle changes. RSI used to live in the toggle
-  // effect below so clicking it wouldn't recreate the whole chart, but
-  // lightweight-charts' addSeries(..., paneIndex) doesn't target a fixed
-  // slot — internally it does `index = Math.min(panes.length, index)`,
-  // i.e. an out-of-range index silently clamps to "append as the next
-  // pane". Delivery/volume (requested panes 2/3) were being created
-  // here BEFORE RSI (requested pane 1) existed, so they clamped down
-  // into panes 1/2 — then RSI's later request for pane 1 landed on
-  // delivery's already-existing pane instead of getting its own. That
-  // was the real cause of "RSI overlapping the volume pane" and "volume
-  // rendering twice" (two unlabeled histogram panes, delivery % and
-  // real volume, that looked identical). Creating every pane in one
-  // effect in strict ascending order (0 price, 1 RSI, 2 delivery, 3
-  // volume) makes the append-based clamping do the right thing by
-  // construction. Overlay lines (EMA/VWAP/BB) stay in a separate,
-  // lighter effect below — they only ever target pane 0, which always
-  // exists, so they're not at risk of this.
+  // All panes are created in display order: Price, Volume, then RSI.
+  // Sparse pane indices are clamped by lightweight-charts, so calculate
+  // contiguous indices before creating series (including when RSI is off).
   useEffect(() => {
     if (!containerRef.current || !bars || bars.length === 0) return;
 
@@ -227,7 +216,7 @@ export function PriceChart({
     const chart = createChart(containerRef.current, {
       layout: { background: { color: "transparent" }, textColor: colors.text, panes: { separatorColor: colors.border } },
       grid: { vertLines: { color: colors.border }, horzLines: { color: colors.border } },
-      rightPriceScale: { borderColor: colors.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      rightPriceScale: { borderColor: colors.border, scaleMargins: { top: 0.06, bottom: 0.035 } },
       timeScale: { borderColor: colors.border },
       autoSize: true,
     });
@@ -253,29 +242,10 @@ export function PriceChart({
     setSeriesApi(candles);
     setDrawingContainer(containerRef.current);
 
-    if (showRsi) {
-      const rsiSeries = chart.addSeries(
-        LineSeries,
-        { color: colors.rsi, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "RSI 14" },
-        1,
-      );
-      rsiSeries.setData(
-        bars
-          .filter((b) => b.rsi !== null)
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          .map((b) => ({ time: b.date, value: b.rsi as number })) as any
-      );
-      rsiSeries.createPriceLine({ price: 60, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI UPPER 60" });
-      rsiSeries.createPriceLine({ price: 40, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI LOWER 40" });
-      chart.priceScale("right", 1).applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
-      rsiRef.current = rsiSeries;
-    } else {
-      rsiRef.current = null;
-    }
-
     const hasVolume = bars.some((b) => b.volume !== null);
+    const paneLayout = researchPaneLayout(hasVolume, showRsi);
     if (hasVolume) {
-      const volumePaneIndex = showRsi ? 2 : 1;
+      const volumePaneIndex = paneLayout.volume!;
       const volumeSeries = chart.addSeries(
         HistogramSeries,
         { color: colors.up, priceLineVisible: false, lastValueVisible: true, title: "VOLUME" },
@@ -306,18 +276,34 @@ export function PriceChart({
       );
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       volumeAverage.setData(volumeAverageData as any);
-      chart.priceScale("right", volumePaneIndex).applyOptions({ scaleMargins: { top: 0.12, bottom: 0 } });
+      chart.priceScale("right", volumePaneIndex).applyOptions({ scaleMargins: { top: 0.14, bottom: 0.02 } });
       volumeRef.current = volumeSeries;
     }
 
-    // Stable pane proportions are more reliable than pixel heights because
-    // lightweight-charts redistributes existing panes whenever a new pane is
-    // appended. Keep price dominant while giving RSI and Volume enough room
-    // for their line/value labels to remain legible on a laptop.
+    if (showRsi) {
+      const rsiSeries = chart.addSeries(
+        LineSeries,
+        { color: colors.rsi, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "RSI 14" },
+        paneLayout.rsi!,
+      );
+      rsiSeries.setData(
+        bars
+          .filter((b) => b.rsi !== null)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          .map((b) => ({ time: b.date, value: b.rsi as number })) as any
+      );
+      rsiSeries.createPriceLine({ price: 60, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI UPPER 60" });
+      rsiSeries.createPriceLine({ price: 40, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "RSI LOWER 40" });
+      chart.priceScale("right", paneLayout.rsi!).applyOptions({ scaleMargins: { top: 0.06, bottom: 0.06 } });
+      rsiRef.current = rsiSeries;
+    } else {
+      rsiRef.current = null;
+    }
+
     const panes = chart.panes();
-    panes[0]?.setStretchFactor(4.2);
-    if (showRsi) panes[1]?.setStretchFactor(1.6);
-    panes[showRsi ? 2 : 1]?.setStretchFactor(1.5);
+    panes[0]?.setStretchFactor(paneLayout.priceWeight);
+    if (paneLayout.volume !== null) panes[paneLayout.volume]?.setStretchFactor(paneLayout.volumeWeight);
+    if (paneLayout.rsi !== null) panes[paneLayout.rsi]?.setStretchFactor(paneLayout.rsiWeight);
 
     chart.timeScale().fitContent();
 
@@ -431,13 +417,58 @@ export function PriceChart({
     link.click();
   }
 
-  function handleFullscreen() {
+  useEffect(() => {
+    const onChange = () => {
+      if (!fallbackFullscreen.current) setExpanded(document.fullscreenElement === wrapperRef.current);
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && fallbackFullscreen.current) {
+        fallbackFullscreen.current = false;
+        setExpanded(false);
+      }
+      if (event.key !== "Tab") return;
+      const controls = wrapperRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]');
+      if (!controls?.length) return;
+      const first = controls[0], last = controls[controls.length-1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", keydown);
+    const fullscreenButton = fullscreenButtonRef.current;
+    fullscreenButton?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", keydown);
+      fullscreenButton?.focus();
+    };
+  }, [expanded]);
+
+  async function handleFullscreen() {
     const el = wrapperRef.current;
     if (!el) return;
-    if (document.fullscreenElement) {
-      document.exitFullscreen();
-    } else {
-      el.requestFullscreen();
+    if (expanded) {
+      if (document.fullscreenElement === el) await document.exitFullscreen();
+      fallbackFullscreen.current = false;
+      setExpanded(false);
+      return;
+    }
+    try {
+      if (!document.fullscreenEnabled || !el.requestFullscreen) throw new Error("native_fullscreen_unavailable");
+      await el.requestFullscreen();
+      setExpanded(true);
+    } catch {
+      // iPhone/embedded browsers may reject native fullscreen. Keep the
+      // same chart instance and viewport in an accessible expanded view.
+      fallbackFullscreen.current = true;
+      setExpanded(true);
     }
   }
 
@@ -478,18 +509,23 @@ export function PriceChart({
   return (
     <div
       ref={wrapperRef}
-      className="flex h-[760px] flex-col rounded-2xl border p-5 lg:h-[820px] backdrop-blur-xl backdrop-saturate-150"
+      className="flex h-[650px] flex-col rounded-2xl border p-4 lg:h-[700px] backdrop-blur-xl backdrop-saturate-150"
+      role={expanded ? "dialog" : undefined}
+      aria-modal={expanded ? true : undefined}
+      aria-label={expanded ? `${symbol} expanded chart` : undefined}
       style={{
         borderColor: "color-mix(in srgb, var(--accent-up) 22%, var(--border))",
-        backgroundColor: "color-mix(in srgb, var(--surface) 55%, transparent)",
+        backgroundColor: expanded ? "var(--bg)" : "color-mix(in srgb, var(--surface) 55%, transparent)",
+        ...(expanded ? { position: "fixed", inset: 0, zIndex: 1000, width: "100%", height: "100dvh", borderRadius: 0 } as const : {}),
       }}
     >
+      <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>{isComparing ? "Historical comparison" : "Price chart"}</h3>
+        <button ref={fullscreenButtonRef} type="button" aria-pressed={expanded} onClick={handleFullscreen} className="min-h-11 rounded-lg border px-3 text-sm font-semibold" style={{borderColor:"var(--accent-up)",color:"var(--accent-up-text)"}}>{expanded ? "Exit full screen" : "Full screen"}</button>
+      </div>
       {isComparing && jumpTarget && bars ? (
         <>
           <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
-            <h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
-              Comparing recent vs. historical match
-            </h3>
             <button onClick={onExitComparison} className="rounded-full px-3 py-1 text-xs" style={toggleButtonStyle(false)}>
               Exit comparison
             </button>
@@ -502,9 +538,6 @@ export function PriceChart({
       ) : (
         <>
           <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3">
-            <h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
-              Price chart
-            </h3>
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex gap-1 text-xs">
                 {TIMEFRAMES.map((tf) => {
@@ -564,9 +597,6 @@ export function PriceChart({
                 <button onClick={handleScreenshot} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)}>
                   Screenshot
                 </button>
-                <button onClick={handleFullscreen} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)}>
-                  Fullscreen
-                </button>
               </div>
             </div>
           </div>
@@ -617,7 +647,8 @@ export function PriceChart({
           </div>
 
           {bars && (
-            <div className="mt-3 flex shrink-0 items-center justify-center gap-2 text-xs">
+            <div className="mt-1 flex shrink-0 flex-wrap items-center justify-center gap-2 text-xs">
+              <span className="mr-auto text-xs" style={{color:"var(--text-secondary)"}}>Price → Volume{showRsi ? " → RSI" : ""}{expanded ? " · Esc to return" : ""}</span>
               <button onClick={() => handleZoom(1.25)} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)} title="Zoom out">
                 −
               </button>

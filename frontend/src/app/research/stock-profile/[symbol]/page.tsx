@@ -7,12 +7,11 @@ import {
   type CanonicalChartSeries,
   type ResearchPageOverview,
 } from "@/lib/research-v2-adapter";
-import type { CanonicalResearchReport } from "@/types/research-v2";
+import type { CanonicalResearchReport, SupplementalCompanyFacts, ResearchTimeframeChart } from "@/types/research-v2";
 import { Breadcrumb } from "@/components/stock-profile/Breadcrumb";
 import { ActionButtons } from "@/components/stock-profile/ActionButtons";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
-import { HeroCard } from "@/components/stock-profile/HeroCard";
-import { TechnicalOverviewCard } from "@/components/stock-profile/TechnicalOverviewCard";
+import { ResearchSnapshot } from "@/components/stock-profile/ResearchSnapshot";
 import { StockProfileTabs } from "@/components/stock-profile/StockProfileTabs";
 
 export default async function StockProfilePage(props: PageProps<"/research/stock-profile/[symbol]">) {
@@ -22,11 +21,15 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
   let overview: ResearchPageOverview;
   let initialChartSeries: CanonicalChartSeries;
   let initialReport: CanonicalResearchReport;
+  let company: SupplementalCompanyFacts;
+  let dailyBars: ResearchTimeframeChart["bars"];
   try {
     const canonical = await getSymbolResearchReport(upperSymbol);
     overview = buildResearchPageOverview(canonical);
     initialChartSeries = buildCanonicalChartSeries(canonical);
     initialReport = canonical.report;
+    company = canonical.supplemental.company;
+    dailyBars = canonical.charts.find(frame => frame.timeframe === "D")?.bars ?? [];
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) notFound();
     throw e;
@@ -42,18 +45,12 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
         </div>
       </div>
 
-      <HeroCard
-        symbol={overview.symbol}
-        name={overview.name}
-        price={overview.price}
-        sector={overview.sector}
-        fundamentals={overview.fundamentals}
-      />
+      <ResearchSnapshot key={overview.symbol} symbol={overview.symbol} company={company} bars={dailyBars} />
 
-      <TechnicalOverviewCard symbol={overview.symbol} initialReport={initialReport} />
 
       <Suspense fallback={null}>
         <StockProfileTabs
+          key={overview.symbol}
           symbol={overview.symbol}
           hasIntraday={overview.has_intraday}
           delivery={overview.delivery}
