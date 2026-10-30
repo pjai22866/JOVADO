@@ -9,6 +9,11 @@ from app.services.home_fno_live import fno_live_snapshot
 
 router = APIRouter(prefix="/api/home", tags=["home"])
 
+@router.get("/fno-restrictions")
+def fno_restrictions():
+    from app.services.fno_restrictions import restrictions_snapshot
+    return restrictions_snapshot()
+
 @router.get("/overview")
 def overview(db: Session = Depends(get_db)):
     return read_overview(db)

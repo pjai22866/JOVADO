@@ -118,3 +118,42 @@ PYTHONPATH=backend .venv/bin/python -m app.engines.data.jobs.financial_collectio
 ```
 
 This export covers every NSE EQ symbol, including those whose issuer source still needs discovery. It records provider state, source discovery/download status, available income columns, archived PDFs and calculation-input gaps where evaluated. Blank gap lists with `PENDING_REFRESH` do not mean complete coverage. The currently registered issuer adapters do **not** provide official-report coverage for all2,725 companies; that remains visible as `SOURCE_DISCOVERY_REQUIRED`.
+
+## Structured official collection (30 October 2026)
+
+The new collectors prefer official machine-readable filings over PDF crawls. They do not alter the old PDF ledger, review numbers, update PostgreSQL statements or make Research scores ready.
+
+`collect_official_financial_history` reads the NSE website's public Integrated Filing CSV and legacy result indexes for equity and SME filings. The initial inventory selected 33,299 file references for 2,144 instruments. Its twenty-quarter targets are explicit; six available annual fiscal ends support later five-year CAGR review. Index snapshots preserve all discovered revisions. The download plan selects the latest publication per period, one preferred basis per issuer (consolidated when available, otherwise standalone), and deduplicates identical file URLs. Unknown instrument/identity cases remain held. These are source-file selections, not certified complete metric coverage.
+
+```sh
+PYTHONPATH=backend .venv/bin/python -m app.engines.data.jobs.collect_official_financial_history \
+  --inventory /path/to/stock-inventory.json --discover --download \
+  --delay-seconds 1 --max-seconds 86400
+```
+
+Omit `--discover` to resume the existing selected manifest without refetching indexes. The inventory input is the dated stock snapshot, so a future universe refresh must regenerate it. This is not a newly installed recurring schedule.
+
+`collect_bse_financial_fallback` checks the 492 unheld instruments with no selected NSE XML. It uses BSE's public exact ticker search, verifies one unambiguous scrip code and ISIN, and saves issuer-linked inline-XBRL HTML/XML from its current result index window. It selects the preferred reporting basis and deduplicates repeated links. Its index window is limited; older BSE periods and source absence still require discovery. No fuzzy company-name or inferred ticker mapping is accepted. Some instruments in the local EQ master are BSE-only: Abbott's official filing explicitly reports the NSE symbol as NOTLISTED. Downloading this source does not correct the master automatically.
+
+```sh
+PYTHONPATH=backend .venv/bin/python -m app.engines.data.jobs.collect_bse_financial_fallback
+```
+
+Both jobs use separate file locks, low-rate bounded requests, checked official redirect hosts and finite document sizes. 401/403/429 stops that source's batch without bypass or automatic retries. Individual missing files are retained as source failures. Historical symbol changes and unfamiliar XBRL layouts retain original evidence as IDENTITY_REVIEW / DATA_REVIEW. Such cases do not masquerade as reviewed statements or an exchange-wide outage.
+
+Original bytes are losslessly gzip-compressed under `<symbol>/structured/` and `<symbol>/bse-structured/`. The original SHA256, source URL, index metadata and publication reference are in `official-structured.sqlite3` / `official-bse.sqlite3`. Derived JSON keeps raw fact strings, namespaces, context dates, unit references and rounding attributes. No quarterly/annual totals, unit scaling, parent-profit substitutions or EPS corporate-action equivalence are inferred. Never set review flags solely because these downloads succeeded.
+
+Status and evidence files:
+
+- `required-structured-manifest.json`, `structured-period-coverage.json`: the current selection and stock-wise source gaps.
+- `structured-index-status.json`: official index routes, dates, checksums and failures.
+- `official-structured-status.json`, `official-bse-status.json`: progress snapshots, including explicit unreviewed state.
+- `download-runs/structured-2026-10-30.log`, `download-runs/bse-structured-2026-10-30.log`: current one-shot worker logs and corresponding `.pid` files.
+
+After both workers release their locks, a one-shot finalizer checks each saved original checksum and each successful parsed-facts sidecar. With `--backup` it makes a consistent local recovery ZIP of original evidence, metadata and SQLite snapshots, then checks the ZIP CRC and whole-file SHA256. It excludes prior backups and transient logs. PostgreSQL backups remain separate. A local recovery ZIP is on the same disk; it is not an off-device backup or a full application restore test.
+
+```sh
+PYTHONPATH=backend .venv/bin/python -m app.engines.data.jobs.finalize_financial_collection --wait --backup
+```
+
+The final report is `official-collection-final-audit.json`. Queued/failed sources, raw schema/identity reviews and unverified stock-period coverage remain explicit even if the saved-file checks pass. A sleeping/offline Mac, access rejection or the bounded run limit can leave the queues incomplete. Resume only the selected collector after examining its status. Additional issuer PDFs should be fetched only for specific gaps that these structured sources cannot supply.

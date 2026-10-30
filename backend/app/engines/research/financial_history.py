@@ -5,6 +5,7 @@ import json
 import os
 import re
 import uuid
+from collections import Counter
 from datetime import UTC, date, datetime
 from pathlib import Path
 from sqlalchemy import text
@@ -160,15 +161,51 @@ def load_history(symbol, *, source='Yahoo Finance', basis='UNDECLARED', currency
 
 
 
+def _download_progress(counts, *, active, latest_attempt, due, now=None):
+    now = now or datetime.now(UTC)
+    age = (now - latest_attempt).total_seconds() if latest_attempt else None
+    state = ('ACTIVE' if age is not None and age <= 900 else 'REVIEW') if active else 'WAITING' if due else 'IDLE'
+    return {'status': state, 'worker_active': active, 'last_attempt': latest_attempt,
+            'due': due, 'total': sum(counts.values()), 'queued': counts.get('QUEUED', 0),
+            'note': 'Worker lock observed; collection is progressing.' if state == 'ACTIVE' else
+                    'Worker lock observed, but recent progress is not confirmed.' if state == 'REVIEW' else
+                    'Work is due but no financial worker lock was observed.' if state == 'WAITING' else
+                    'No collection is due now. Partial history can still require older filings.'}
+
+
+def _official_download_status():
+    path = archive_root() / 'official-downloads.json'
+    try:
+        payload = json.loads(path.read_text())
+        rows = list(payload['documents'].values())
+        return {'status': 'AVAILABLE', 'updated_at': payload.get('updated_at'),
+                'states': dict(Counter(row['state'] for row in rows)),
+                'symbols': sorted({row['symbol'] for row in rows}),
+                'note': 'Registered issuer pilot only. Downloaded documents are not reviewed or imported statement values.'}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {'status': 'UNAVAILABLE', 'states': {}, 'symbols': [],
+                'note': 'Official document download ledger is unavailable; no completeness claim.'}
+
+
 def history_status():
-    with engine.connect() as conn:
+    with engine.connect().execution_options(isolation_level='REPEATABLE READ') as conn:
         counts = dict(conn.execute(text('SELECT state,count(*) FROM india.financial_download_queue GROUP BY state')).all())
         samples = [dict(r) for r in conn.execute(text('SELECT symbol,state,last_attempt,last_success,next_attempt,reason,coverage FROM india.financial_download_queue ORDER BY last_attempt DESC NULLS LAST,symbol LIMIT 20')).mappings()]
         captures = conn.execute(text('SELECT count(*) FROM india.financial_source_captures')).scalar()
         versions = conn.execute(text('SELECT count(*) FROM india.financial_statement_versions')).scalar()
         documents = conn.execute(text('SELECT count(*) FROM india.financial_report_documents')).scalar()
         stocks = conn.execute(text('SELECT count(DISTINCT symbol) FROM india.financial_statement_versions')).scalar()
-    return {'states': counts, 'captures': captures, 'statement_versions': versions, 'report_documents': documents, 'stocks_with_statements': stocks, 'samples': samples, 'note': 'A successful download can still have partial five-year coverage. Yahoo history is limited; older official filings need separate import.'}
+        due = conn.execute(text("SELECT count(*) FROM india.financial_download_queue WHERE state<>'RUNNING' AND next_attempt<=now()")).scalar()
+        latest_attempt = conn.execute(text('SELECT max(last_attempt) FROM india.financial_download_queue')).scalar()
+        active = conn.execute(text("""SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory'
+            AND granted AND classid=0 AND objid=168732091 AND objsubid=1
+            AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))""")).scalar()
+    return {'states': counts, 'captures': captures, 'statement_versions': versions, 'report_documents': documents,
+            'stocks_with_statements': stocks, 'samples': samples,
+            'checked_at': datetime.now(UTC).isoformat(),
+            'collection': _download_progress(counts, active=bool(active), latest_attempt=latest_attempt, due=due),
+            'official_downloads': _official_download_status(),
+            'note': 'A successful download can still have partial five-year coverage. Yahoo history is limited; older official filings need separate import.'}
 
 
 def source_key(source, basis, currency):

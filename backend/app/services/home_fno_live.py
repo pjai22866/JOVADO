@@ -208,11 +208,17 @@ def fno_live_snapshot(now=None):
             contexts = {symbol: {**row, 'session_date': day}
                         for symbol, row in cash.get('stock_map', {}).items()}
         rows = enrich_fno_priorities(rows, now, contexts)
+        from app.services.fno_restrictions import restrictions_snapshot, symbol_restriction
+        restrictions = restrictions_snapshot(now)
         for row in rows:
             if not row['classification_verified']:
                 # The generic no-direction check precedes reference checks in
                 # priority evaluation; retain this more useful factual reason.
                 row['priority']['reasons'] = [row['classification_reason']]
+            row['restriction'] = symbol_restriction(restrictions, row['symbol'])
+            if row['restriction']['ban_status'] == 'IN_BAN':
+                row['priority'] = {**row['priority'], 'level': 'CAUTION', 'label': 'In ban · caution', 'sort_order': 2,
+                                   'reasons': ['Official F&O ban: no fresh positions. Dated restriction is separate from positioning.', *row['priority']['reasons']]}
         rows.sort(key=lambda r: (r['priority']['sort_order'], r.get('symbol', '')))
     universe = len((retained or {}).get('rows', []))
     status = ('CLOSED' if not opened else 'READY' if rows and len(rows) == universe

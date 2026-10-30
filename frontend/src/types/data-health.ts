@@ -87,6 +87,8 @@ export interface DataHealthResponse {
   status: "READY" | "REVIEW" | "UNAVAILABLE";
   message: string;
   reason?: string;
+  checked_at?: string;
+  last_completed_refresh?: {market_date:string;completed_at:string} | null;
   freshness: {
     expected_market_date: string | null;
     latest_price_date: string | null;
@@ -102,7 +104,7 @@ export interface DataHealthResponse {
   components: DataHealthComponent[];
   reconciliation: { status: "PASS" | "REVIEW" | "UNAVAILABLE"; checks: DataHealthCheck[] };
   audit: {
-    raw_file: { status: "READY" | "UNAVAILABLE"; path?: string | null; sha256?: string | null; bytes?: number | null; reason?: string | null };
+    raw_file: { market_date?: string | null; status: "READY" | "UNAVAILABLE"; path?: string | null; sha256?: string | null; bytes?: number | null; reason?: string | null };
     backup: { status: "READY" | "PENDING" | "UNAVAILABLE"; latest: string | null; latest_at?: number | null; count: number; last_known_good?: boolean; reason?: string | null; restore_test?: {status:string;price_rows:number;sha256:string;checked_at:string}|null };
   };
   history_coverage: DataHistoryCoverage[];

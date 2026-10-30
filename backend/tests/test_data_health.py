@@ -1,4 +1,7 @@
 from datetime import date
+from datetime import datetime, timezone
+from types import SimpleNamespace
+import hashlib
 
 from app.services import data_health
 
@@ -23,9 +26,14 @@ def test_archive_status_requires_a_saved_file(tmp_path):
 
     saved = tmp_path / "nse.csv"
     saved.write_text("verified")
-    ready = data_health._archive_status({"nse_eod": {"raw_archive": {"path": str(saved), "sha256": "abc"}}})
+    digest = hashlib.sha256(saved.read_bytes()).hexdigest()
+    ready = data_health._archive_status({"nse_eod": {"raw_archive": {"path": str(saved), "sha256": digest}}})
     assert ready["status"] == "READY"
-    assert ready["sha256"] == "abc"
+    assert ready["sha256"] == digest
+    saved.write_text("changed")
+    damaged = data_health._archive_status({"nse_eod": {"raw_archive": {"path": str(saved), "sha256": digest}}})
+    assert damaged['status'] == 'UNAVAILABLE'
+    assert 'checksum' in damaged['reason']
 
 
 def test_history_and_alignment_helpers_keep_same_day_comparisons_honest():
@@ -60,3 +68,21 @@ def test_output_gates_and_acquisition_plan_do_not_treat_monthly_data_as_daily_gc
     assert plan["cash"]["status"] == "AUTOMATIC"
     assert plan["gcd_backfill"]["status"] == "OPTIONAL"
     assert "monthly seasonality rows must never be substituted" in plan["gcd_backfill"]["detail"]
+
+
+def test_old_success_or_running_batch_cannot_certify_current_prices():
+    run = SimpleNamespace(status='COMPLETED', market_date=date(2026, 10, 28), completed_at=datetime.now(timezone.utc))
+    assert not data_health._verified_refresh(run, expected='2026-10-29', fresh=True)
+    run.market_date = date(2026, 10, 29)
+    assert data_health._verified_refresh(run, expected='2026-10-29', fresh=True)
+    run.status = 'RUNNING'
+    assert not data_health._verified_refresh(run, expected='2026-10-29', fresh=True)
+
+
+def test_fno_ready_requires_matching_session_and_complete_verified_pairs():
+    run = SimpleNamespace(status='COMPLETED', market_date=date(2026, 10, 29))
+    report = {'expected_pairs': 436, 'verified_pairs': 436}
+    assert data_health._fno_candles_ready(run, report, date(2026, 10, 29), '2026-10-29')
+    assert not data_health._fno_candles_ready(run, report, date(2026, 10, 28), '2026-10-29')
+    assert not data_health._fno_candles_ready(run, {'expected_pairs': 436, 'verified_pairs': 435}, date(2026, 10, 29), '2026-10-29')
+    assert not data_health._fno_candles_ready(run, {}, date(2026, 10, 29), '2026-10-29')

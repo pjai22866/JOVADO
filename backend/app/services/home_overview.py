@@ -9,7 +9,6 @@ from time import monotonic
 
 from sqlalchemy import text
 
-from app.domains.research_v2.fno_context import _positioning, DEFAULT_FNO_CONTEXT_CONFIG
 from app.engines.research.all_index import get_index_constituents
 from app.services.daily_desk import daily_desk
 from app.services.market_data_freshness import INDIA_TIME
@@ -94,7 +93,8 @@ def _build(db):
             key: sum(float(r[key]) for r in rows if r[key] is not None)
             for key in ("fii_net", "dii_net")}}
     fo_date = db.execute(text("SELECT MAX(date) FROM india.fo_oi")).scalar()
-    prev_fo = db.execute(text("SELECT MAX(date) FROM india.fo_oi WHERE date<:day"), {"day": fo_date}).scalar()
+    from app.domains.fno_metrics import previous_exchange_session, futures_changes
+    prev_fo = previous_exchange_session(fo_date) if fo_date else None
     futures = db.execute(text("""WITH current AS (
         SELECT DISTINCT ON(symbol) symbol,expiry,close,oi FROM india.fo_oi
         WHERE date=:day AND instrument IN ('STF','FUTSTK') AND expiry>=:day
@@ -105,12 +105,11 @@ def _build(db):
         {"day": fo_date, "previous": prev_fo}).mappings().all()
     positioned = []
     for r in futures:
-        valid = r["close"] and r["previous_close"] and r["oi"] is not None and r["previous_oi"] and r["previous_oi"]>0
-        price = round((float(r["close"])/float(r["previous_close"])-1)*100, 3) if valid else None
-        oi = round((float(r["oi"])/float(r["previous_oi"])-1)*100, 3) if valid else None
+        changes = futures_changes(r["close"], r["previous_close"], r["oi"], r["previous_oi"])
+        price, oi = changes["price_change_pct"], changes["oi_change_pct"]
         positioned.append({"symbol": r["symbol"], "expiry": r["expiry"], "as_of": fo_date,
             "previous_session": prev_fo, "price_change_pct": price, "oi_change_pct": oi,
-            "group": _positioning(price, oi, DEFAULT_FNO_CONTEXT_CONFIG).value if valid else "UNAVAILABLE",
+            "group": changes["group"],
             "rollover_window": (r["expiry"]-fo_date).days <= 7 if fo_date else None})
     result["fno"] = positioned
     from app.services.home_closing import closing_options

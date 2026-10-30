@@ -66,6 +66,7 @@ export function OptionsSnapshotCard({ data, showInterpretation = true }: { data:
 
   return (
     <div>
+      <p className="mb-3 text-xs" style={{ color: "var(--text-secondary)" }}>Closing session {data.as_of || "unavailable"} · {data.coverage}</p>
       <div className="flex items-baseline justify-between">
         <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
           Nearest expiry: <strong style={{ color: "var(--text-primary)" }}>{data.expiry}</strong>
@@ -79,7 +80,7 @@ export function OptionsSnapshotCard({ data, showInterpretation = true }: { data:
 
       <div className="mt-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
         <div>
-          <Kpi label="PCR" value={data.pcr !== null && data.pcr !== undefined ? data.pcr.toFixed(2) : "—"} />
+          <Kpi label="PCR" value={data.pcr !== null && data.pcr !== undefined ? data.pcr.toFixed(3) : "—"} />
           {showInterpretation && data.pcr_signal && (
             <div className="mt-1">
               <Badge tone={PCR_TONE[data.pcr_signal]}>{PCR_LABEL[data.pcr_signal]}</Badge>
@@ -89,7 +90,7 @@ export function OptionsSnapshotCard({ data, showInterpretation = true }: { data:
         <Kpi
           label="Max Pain"
           value={data.max_pain !== null && data.max_pain !== undefined ? `₹${data.max_pain.toFixed(0)}` : "—"}
-          sub={data.drift_to_max_pain_pct !== null && data.drift_to_max_pain_pct !== undefined ? `Drift: ${data.drift_to_max_pain_pct >= 0 ? "+" : ""}${data.drift_to_max_pain_pct.toFixed(2)}%` : undefined}
+          sub={data.drift_to_max_pain_pct !== null && data.drift_to_max_pain_pct !== undefined ? `Distance: ${data.drift_to_max_pain_pct >= 0 ? "+" : ""}${data.drift_to_max_pain_pct.toFixed(2)}%` : undefined}
         />
         <Kpi
           label="Largest CE OI"
@@ -105,6 +106,7 @@ export function OptionsSnapshotCard({ data, showInterpretation = true }: { data:
         />
       </div>
 
+      <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{data.max_pain_scope} {data.max_pain_reason}</p>
       {data.top_ce && data.top_pe && (
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <StrikeTable title="Top 5 CE (Call) by OI" rows={data.top_ce} color="var(--down-text)" />

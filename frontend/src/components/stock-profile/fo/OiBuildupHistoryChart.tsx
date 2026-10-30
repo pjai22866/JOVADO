@@ -16,6 +16,8 @@ const SIGNAL_LABEL: Record<FoBuildupSignal, string> = {
   SHORT_COVERING: "Short Covering",
   LONG_UNWINDING: "Long Unwinding",
   NEUTRAL: "Neutral",
+  MIXED: "Mixed",
+  NO_MATERIAL_CHANGE: "No material change",
 };
 
 const SIGNAL_TONE: Record<FoBuildupSignal, BadgeTone> = {
@@ -24,6 +26,8 @@ const SIGNAL_TONE: Record<FoBuildupSignal, BadgeTone> = {
   SHORT_COVERING: "dim",
   LONG_UNWINDING: "dim",
   NEUTRAL: "neutral",
+  MIXED: "neutral",
+  NO_MATERIAL_CHANGE: "neutral",
 };
 
 const SIGNAL_COLOR: Record<FoBuildupSignal, string> = {
@@ -32,6 +36,8 @@ const SIGNAL_COLOR: Record<FoBuildupSignal, string> = {
   SHORT_COVERING: "var(--accent-peak)",
   LONG_UNWINDING: "var(--text-secondary)",
   NEUTRAL: "var(--text-secondary)",
+  MIXED: "var(--text-secondary)",
+  NO_MATERIAL_CHANGE: "var(--text-secondary)",
 };
 
 function dayOfMonth(dateStr: string): string {

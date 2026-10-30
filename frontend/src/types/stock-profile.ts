@@ -772,7 +772,7 @@ export interface ChartJumpTarget {
 // F&O Data tab (EOD-only, ~216 F&O-eligible symbols)
 // ---------------------------------------------------------------------------
 
-export type FoBuildupSignal = "LONG_BUILDUP" | "SHORT_BUILDUP" | "SHORT_COVERING" | "LONG_UNWINDING" | "NEUTRAL";
+export type FoBuildupSignal = "LONG_BUILDUP" | "SHORT_BUILDUP" | "SHORT_COVERING" | "LONG_UNWINDING" | "NEUTRAL" | "MIXED" | "NO_MATERIAL_CHANGE";
 
 export interface FoFuturesExpiry {
   expiry: string;
@@ -784,6 +784,10 @@ export interface FoFuturesExpiry {
 
 export interface FoFuturesBuildup {
   available: boolean;
+  as_of?: string;
+  previous_session?: string;
+  expiry?: string;
+  reason?: string;
   signal?: FoBuildupSignal;
   interpretation?: string;
   price_change_pct?: number;
@@ -805,7 +809,13 @@ export interface FoOptionsSnapshot {
   expiry?: string;
   spot?: number | null;
   pcr?: number | null;
-  pcr_signal?: FoPcrSignal;
+  pcr_signal?: FoPcrSignal | null;
+  as_of?: string;
+  snapshot_id?: string;
+  calculation_version?: string;
+  coverage?: string;
+  max_pain_scope?: string;
+  max_pain_reason?: string | null;
   max_pain?: number | null;
   drift_to_max_pain_pct?: number | null;
   resistance_strike?: number | null;

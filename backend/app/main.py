@@ -15,6 +15,9 @@ from app.db.base import engine
 async def lifespan(app: FastAPI):
     from app.services.setup_monitor_worker import run_monitor
     stop = Event()
+    if os.getenv('JOVADO_FNO_RESTRICTIONS_REFRESH', '1') == '1':
+        from app.services.fno_restrictions import run_restriction_checks
+        Thread(target=run_restriction_checks, args=(stop,), daemon=True, name='fno-restriction-checks').start()
     worker = None
     # The monitor can recalculate every watched symbol once per minute.  That
     # is useful on a dedicated always-on server, but on a laptop it spends

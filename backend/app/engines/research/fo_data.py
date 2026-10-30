@@ -102,23 +102,25 @@ def get_current_expiries_oi(symbol: str, n_expiries: int = 3) -> pd.DataFrame:
         if latest_date is None:
             return pd.DataFrame()
         return pd.read_sql(
-            text(f"SELECT date, expiry, oi, chg_oi, close, volume FROM india.fo_oi "
+            text(f"SELECT date, expiry, instrument, oi, chg_oi, close, volume FROM india.fo_oi "
                  f"WHERE symbol=:symbol AND date=:latest_date "
-                 f"AND instrument IN {_FUTURES_INSTRUMENTS_SQL} "
+                 f"AND instrument IN {_FUTURES_INSTRUMENTS_SQL} AND expiry>=:latest_date "
                  f"ORDER BY expiry ASC LIMIT :n"),
             con, params={"symbol": symbol, "latest_date": latest_date, "n": n_expiries})
 
 
 def _classify_buildup(price_chg_pct: float, oi_chg_pct: float) -> tuple[str, str]:
-    if price_chg_pct > 0 and oi_chg_pct > 0:
-        return "LONG_BUILDUP", "Bulls adding positions"
-    if price_chg_pct < 0 and oi_chg_pct > 0:
-        return "SHORT_BUILDUP", "Bears adding positions"
-    if price_chg_pct > 0 and oi_chg_pct < 0:
-        return "SHORT_COVERING", "Shorts exiting, possible squeeze"
-    if price_chg_pct < 0 and oi_chg_pct < 0:
-        return "LONG_UNWINDING", "Longs exiting, weakness"
-    return "NEUTRAL", "No strong directional bias"
+    from app.domains.research_v2.fno_context import _positioning, DEFAULT_FNO_CONTEXT_CONFIG
+    signal = _positioning(price_chg_pct, oi_chg_pct, DEFAULT_FNO_CONTEXT_CONFIG).value
+    meanings = {
+        "LONG_BUILDUP": "Price and OI increased materially",
+        "SHORT_BUILDUP": "Price decreased while OI increased materially",
+        "SHORT_COVERING": "Price increased while OI decreased materially",
+        "LONG_UNWINDING": "Price and OI decreased materially",
+        "MIXED": "Only one change is material",
+        "NO_MATERIAL_CHANGE": "Price and OI changes are below materiality thresholds",
+    }
+    return signal, meanings[signal]
 
 
 def get_futures_oi_buildup(symbol: str) -> dict:
@@ -132,23 +134,30 @@ def get_futures_oi_buildup(symbol: str) -> dict:
         return {"available": False}
 
     front = cur.iloc[0]
+    from app.domains.fno_metrics import previous_exchange_session, futures_changes
+    day = front["date"]
+    previous_day = previous_exchange_session(day)
+    if previous_day is None:
+        return {"available": False, "reason": "Verified previous exchange session unavailable."}
     with engine.connect() as con:
-        prev_close = con.execute(
-            text(f"SELECT close FROM india.fo_oi WHERE symbol=:symbol "
-                 f"AND expiry=:expiry AND instrument IN {_FUTURES_INSTRUMENTS_SQL} "
-                 f"AND date < :latest_date ORDER BY date DESC LIMIT 1"),
-            {"symbol": symbol, "expiry": front["expiry"], "latest_date": front["date"]}).scalar()
-
-    cur_close = float(front["close"]) if pd.notna(front["close"]) else 0.0
-    prev_close_f = float(prev_close) if prev_close is not None else cur_close
-    price_chg_pct = round((cur_close - prev_close_f) / prev_close_f * 100, 2) if prev_close_f else 0.0
-
-    oi = float(front["oi"]) if pd.notna(front["oi"]) else 0.0
-    chg_oi = float(front["chg_oi"]) if pd.notna(front["chg_oi"]) else 0.0
-    prev_oi = oi - chg_oi
-    oi_chg_pct = round((chg_oi / prev_oi * 100), 2) if prev_oi > 0 else 0.0
-
-    signal, interpretation = _classify_buildup(price_chg_pct, oi_chg_pct)
+        previous = con.execute(text(
+            "SELECT close,oi FROM india.fo_oi WHERE symbol=:symbol AND expiry=:expiry "
+            "AND instrument=:instrument AND date=:previous"),
+            {"symbol": symbol, "expiry": front["expiry"], "instrument": front["instrument"],
+             "previous": previous_day}).mappings().first()
+    if (previous is None or previous["close"] is None or previous["oi"] is None
+            or float(previous["close"]) <= 0 or float(previous["oi"]) <= 0
+            or pd.isna(front["close"]) or float(front["close"]) <= 0
+            or pd.isna(front["oi"]) or float(front["oi"]) < 0):
+        return {"available": False, "as_of": str(day), "expiry": _fmt_date(front["expiry"]),
+                "reason": "Same-contract price/OI baseline for the previous exchange session is unavailable."}
+    oi = float(front["oi"])
+    changes = futures_changes(front["close"], previous["close"], oi, previous["oi"])
+    price_chg_pct, oi_chg_pct = changes["price_change_pct"], changes["oi_change_pct"]
+    signal = changes["group"]
+    _, interpretation = _classify_buildup(
+        (float(front["close"]) / float(previous["close"]) - 1) * 100,
+        float((oi / float(previous["oi"]) - 1) * 100))
 
     expiries = [
         {
@@ -162,7 +171,8 @@ def get_futures_oi_buildup(symbol: str) -> dict:
     ]
 
     return {
-        "available": True, "signal": signal, "interpretation": interpretation,
+        "available": True, "as_of": str(day), "previous_session": str(previous_day),
+        "expiry": _fmt_date(front["expiry"]), "signal": signal, "interpretation": interpretation,
         "price_change_pct": price_chg_pct, "oi_change_pct": oi_chg_pct,
         "oi": int(oi), "volume": int(front["volume"]) if pd.notna(front["volume"]) else None,
         "expiries": expiries,
@@ -197,81 +207,33 @@ def get_rollover(symbol: str) -> dict:
 
 
 def get_options_snapshot(symbol: str) -> dict:
-    """PCR + Max Pain + Option Chain snapshot + OI-by-strike distribution
-    for the nearest options expiry - all four derive from the same
-    nearest-expiry option-chain query, so one function covers all of
-    them rather than four separate near-duplicate queries."""
+    """Shared, dated EOD option report; futures closes are never called spot."""
+    from app.domains.option_metrics import eod_option_snapshot
     with engine.connect() as con:
-        latest_date = con.execute(
-            text(f"SELECT MAX(date) FROM india.fo_oi WHERE symbol=:symbol "
-                 f"AND instrument IN {_OPTIONS_INSTRUMENTS_SQL} AND oi IS NOT NULL AND oi > 0"),
-            {"symbol": symbol}).scalar()
+        latest_date = con.execute(text(
+            f"SELECT MAX(date) FROM india.fo_oi WHERE symbol=:symbol "
+            f"AND instrument IN {_OPTIONS_INSTRUMENTS_SQL}"), {"symbol": symbol}).scalar()
         if latest_date is None:
             return {"available": False}
-
-        opt_df = pd.read_sql(
-            text(f"SELECT expiry, strike, option_type, oi FROM india.fo_oi "
-                 f"WHERE symbol=:symbol AND date=:latest_date "
-                 f"AND instrument IN {_OPTIONS_INSTRUMENTS_SQL} AND oi IS NOT NULL AND oi > 0"),
-            con, params={"symbol": symbol, "latest_date": latest_date})
-
-        spot = con.execute(
-            text(f"SELECT close FROM india.fo_oi WHERE symbol=:symbol AND date=:latest_date "
-                 f"AND instrument IN {_FUTURES_INSTRUMENTS_SQL} ORDER BY expiry ASC LIMIT 1"),
-            {"symbol": symbol, "latest_date": latest_date}).scalar()
-
-    if len(opt_df) == 0:
-        return {"available": False}
-
-    nearest_exp = opt_df["expiry"].min()
-    near = opt_df[opt_df["expiry"] == nearest_exp].copy()
-    near["option_type"] = near["option_type"].str.upper()
-    ce = near[near["option_type"].isin(["CE", "C"])][["strike", "oi"]].dropna()
-    pe = near[near["option_type"].isin(["PE", "P"])][["strike", "oi"]].dropna()
-
-    ce_oi_total = float(ce["oi"].sum())
-    pe_oi_total = float(pe["oi"].sum())
-    pcr = round(pe_oi_total / ce_oi_total, 2) if ce_oi_total > 0 else None
-    pcr_signal = (
-        "OVERSOLD_BULLISH" if pcr is not None and pcr >= 1.3
-        else "OVERBOUGHT_BEARISH" if pcr is not None and pcr <= 0.7
-        else "NEUTRAL"
-    )
-
-    max_pain_strike = resistance_strike = support_strike = None
-    if len(ce) > 0 and len(pe) > 0:
-        strikes = sorted(set(ce["strike"]).union(pe["strike"]))
-        ce_d = dict(zip(ce["strike"], ce["oi"]))
-        pe_d = dict(zip(pe["strike"], pe["oi"]))
-        pain = [
-            (s, sum(o * max(s - k, 0) for k, o in ce_d.items()) + sum(o * max(k - s, 0) for k, o in pe_d.items()))
-            for s in strikes
-        ]
-        max_pain_strike = float(min(pain, key=lambda x: x[1])[0])
-        resistance_strike = float(ce.sort_values("oi", ascending=False).iloc[0]["strike"])
-        support_strike = float(pe.sort_values("oi", ascending=False).iloc[0]["strike"])
-
-    spot_f = float(spot) if spot is not None else None
-    drift_to_max_pain_pct = (
-        round((max_pain_strike - spot_f) / spot_f * 100, 2)
-        if (spot_f and max_pain_strike) else None
-    )
-
-    ce_sorted = ce.sort_values("oi", ascending=False)
-    pe_sorted = pe.sort_values("oi", ascending=False)
-
-    return {
-        "available": True, "expiry": _fmt_date(nearest_exp), "spot": spot_f,
-        "pcr": pcr, "pcr_signal": pcr_signal,
-        "max_pain": max_pain_strike, "drift_to_max_pain_pct": drift_to_max_pain_pct,
-        "resistance_strike": resistance_strike, "support_strike": support_strike,
-        "top_ce": [{"strike": float(r["strike"]), "oi": int(r["oi"])} for _, r in ce_sorted.head(5).iterrows()],
-        "top_pe": [{"strike": float(r["strike"]), "oi": int(r["oi"])} for _, r in pe_sorted.head(5).iterrows()],
-        "oi_by_strike": {
-            "ce": [{"strike": float(r["strike"]), "oi": int(r["oi"])} for _, r in ce.sort_values("strike").iterrows()],
-            "pe": [{"strike": float(r["strike"]), "oi": int(r["oi"])} for _, r in pe.sort_values("strike").iterrows()],
-        },
-    }
+        rows = con.execute(text(
+            f"SELECT expiry,strike,option_type,oi,close FROM india.fo_oi "
+            f"WHERE symbol=:symbol AND date=:day AND instrument IN {_OPTIONS_INSTRUMENTS_SQL}"),
+            {"symbol": symbol, "day": latest_date}).mappings().all()
+        spot = con.execute(text("SELECT close FROM india.prices WHERE symbol=:symbol AND date=:day"),
+                           {"symbol": symbol, "day": latest_date}).scalar()
+    report = eod_option_snapshot(latest_date, rows, symbol=symbol)
+    if report is None:
+        return {"available": False, "reason": "Missing or invalid paired option-chain data."}
+    chain = report["chain"]
+    ce = [{"strike": r["strike"], "oi": r["call"]["oi"]} for r in chain if "oi" in r["call"]]
+    pe = [{"strike": r["strike"], "oi": r["put"]["oi"]} for r in chain if "oi" in r["put"]]
+    spot_f = float(spot) if spot is not None and float(spot) > 0 else None
+    return {**report, "spot": spot_f, "pcr_signal": None,
+            "drift_to_max_pain_pct": round((report["max_pain"] / spot_f - 1) * 100, 2)
+                if report["max_pain"] is not None and spot_f else None,
+            "top_ce": sorted(ce, key=lambda r: (-r["oi"], r["strike"]))[:5],
+            "top_pe": sorted(pe, key=lambda r: (-r["oi"], r["strike"]))[:5],
+            "oi_by_strike": {"ce": ce, "pe": pe}}
 
 
 _BULLISH_BUILDUP_SIGNALS = {"LONG_BUILDUP", "SHORT_COVERING"}
@@ -283,8 +245,7 @@ _PCR_EXTREME_LOW_PCTL = 15
 
 def _pcr_extremity(symbol: str) -> dict:
     """Where today's PCR ranks within THIS stock's own history. Fixed
-    thresholds (Nifty's 1.3/0.7, already used for the options snapshot's
-    own pcr_signal) don't transfer to individual stocks - confirmed
+    thresholds (such as 1.3/0.7) don't transfer to individual stocks - confirmed
     empirically: 7 sampled F&O stocks never touched 1.3 across ~90 days
     of history, and several sit below 0.7 more often than not (their own
     median was already under 0.7). Percentile rank against the stock's
@@ -330,7 +291,7 @@ def _build_fo_summary(futures_buildup: dict, rollover: dict, symbol: str) -> dic
     oi_dir = (
         "BULLISH" if oi_signal in _BULLISH_BUILDUP_SIGNALS
         else "BEARISH" if oi_signal in _BEARISH_BUILDUP_SIGNALS
-        else "NEUTRAL" if oi_signal == "NEUTRAL"
+        else "NEUTRAL" if oi_signal in {"NEUTRAL", "MIXED", "NO_MATERIAL_CHANGE"}
         else None
     )
     oi_interpretation = futures_buildup.get("interpretation")
@@ -459,30 +420,19 @@ def get_oi_price_history(symbol: str, days: int = 60) -> dict:
 
 
 def get_pcr_history(symbol: str, days: int = 30) -> dict:
+    from app.domains.option_metrics import eod_option_snapshot
     with engine.connect() as con:
-        df = pd.read_sql(
-            text(f"SELECT date, expiry, option_type, oi FROM india.fo_oi "
-                 f"WHERE symbol=:symbol AND instrument IN {_OPTIONS_INSTRUMENTS_SQL} "
-                 f"AND oi IS NOT NULL"),
+        df = pd.read_sql(text(
+            f"SELECT date,expiry,strike,option_type,oi FROM india.fo_oi "
+            f"WHERE symbol=:symbol AND instrument IN {_OPTIONS_INSTRUMENTS_SQL}"),
             con, params={"symbol": symbol})
-    if len(df) == 0:
-        return {"available": False, "series": []}
-
-    df["option_type"] = df["option_type"].str.upper()
-    rows = []
-    for date, g in df.groupby("date"):
-        nearest = g["expiry"].min()
-        dx = g[g["expiry"] == nearest]
-        ce_oi = dx[dx["option_type"].isin(["CE", "C"])]["oi"].sum()
-        pe_oi = dx[dx["option_type"].isin(["PE", "P"])]["oi"].sum()
-        if ce_oi > 0:
-            rows.append({"date": date, "pcr": round(float(pe_oi / ce_oi), 2)})
-
-    if not rows:
-        return {"available": False, "series": []}
-
-    pcr_df = pd.DataFrame(rows).sort_values("date").tail(days)
-    return {"available": True, "series": [{"date": _fmt_date(r["date"]), "pcr": r["pcr"]} for _, r in pcr_df.iterrows()]}
+    series = []
+    for day, group in df.groupby("date") if len(df) else []:
+        report = eod_option_snapshot(day, group.to_dict("records"), symbol=symbol, include_max_pain=False)
+        if report and report["pcr"] is not None:
+            series.append({"date": _fmt_date(day), "pcr": report["pcr"]})
+    series = sorted(series, key=lambda row: row["date"])[-days:]
+    return {"available": bool(series), "series": series}
 
 
 def get_oi_buildup_history(symbol: str, days: int = 30) -> dict:
@@ -491,10 +441,15 @@ def get_oi_buildup_history(symbol: str, days: int = 30) -> dict:
         return {"available": False, "series": []}
 
     df = df.sort_values("date").reset_index(drop=True)
-    df["prev_close"] = df["close"].shift(1)
-    df["prev_oi"] = df["oi"].shift(1)
+    df["prev_close"] = df["close"].shift(1).where(df["expiry"] == df["expiry"].shift(1))
+    df["prev_oi"] = df["oi"].shift(1).where(df["expiry"] == df["expiry"].shift(1))
     df["price_chg_pct"] = (df["close"] - df["prev_close"]) / df["prev_close"] * 100
     df["oi_chg_pct"] = (df["oi"] - df["prev_oi"]) / df["prev_oi"] * 100
+    from app.domains.fno_metrics import previous_exchange_session
+    previous_dates = df["date"].shift(1)
+    expected_dates = df["date"].map(previous_exchange_session)
+    df = df[previous_dates == expected_dates]
+    df = df.replace([float("inf"), float("-inf")], float("nan"))
     df = df.dropna(subset=["price_chg_pct", "oi_chg_pct"]).tail(days)
 
     series = []

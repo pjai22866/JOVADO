@@ -208,7 +208,6 @@ def attach_global_history(quotes):
 
 def classify_futures_quote(symbol, contract, raw, baselines, now):
     """OI and prices stay in one named contract; choose a prior trade-session baseline."""
-    from app.domains.research_v2.fno_context import _positioning, DEFAULT_FNO_CONTEXT_CONFIG
     quote = normalise_upstox(symbol, contract["instrument_key"], raw, now,
         contract=contract["trading_symbol"], instrument_type="STOCK_FUTURE", unit="INR")
     trade = quote_timestamp(raw.get("last_trade_time"))
@@ -247,10 +246,9 @@ def classify_futures_quote(symbol, contract, raw, baselines, now):
     if (trade_day-baseline["date"]).days > 4:
         quote["reason"] = "Same-contract baseline is too old"
         return quote
-    price_change = (quote["price"]/float(baseline["close"])-1)*100
-    oi_change = (oi/float(baseline["oi"])-1)*100
-    quote.update(group=_positioning(price_change,oi_change,DEFAULT_FNO_CONTEXT_CONFIG).value,
-        price_change_pct=round(price_change,3),oi_change_pct=round(oi_change,3),
+    from app.domains.fno_metrics import futures_changes
+    changes = futures_changes(quote["price"], baseline["close"], oi, baseline["oi"])
+    quote.update(**changes,
         previous_session=baseline["date"].isoformat(),as_of=trade_day.isoformat(),
         quote_as_of=trade.isoformat(),rollover_window=(expiry-trade_day).days<=7,
         same_contract_baseline=True,

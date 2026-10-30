@@ -1,11 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { GlassCard } from "@/components/ui/GlassCard";
 import { ApiError, getFoSnapshot } from "@/lib/api";
 import type { ContextVerdictInfo, FoSnapshot } from "@/types/stock-profile";
 import { FoNotEligible } from "./FoNotEligible";
-import { FoSummaryCard } from "./FoSummaryCard";
 import { FuturesOiBuildupCard } from "./FuturesOiBuildupCard";
 import { OptionsSnapshotCard } from "./OptionsSnapshotCard";
 import { RolloverCard } from "./RolloverCard";
@@ -14,6 +13,7 @@ import { PcrHistoryChart } from "./PcrHistoryChart";
 import { OiBuildupHistoryChart } from "./OiBuildupHistoryChart";
 import { StrikeOiChangeChart } from "./StrikeOiChangeChart";
 import { ContextVerdictCard } from "../ContextVerdictCard";
+import { FnoRestrictionsPanel } from "@/components/fno/FnoRestrictions";
 
 function SectionCard({ title, caption, children }: { title: string; caption?: string; children: React.ReactNode }) {
   return (
@@ -32,24 +32,17 @@ function SectionCard({ title, caption, children }: { title: string; caption?: st
 }
 
 export function FoDataTab({ symbol, verdict }: { symbol: string; verdict?: ContextVerdictInfo }) {
-  const [snapshot, setSnapshot] = useState<FoSnapshot | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const requestKeyRef = useRef("");
-
+  const [loaded, setLoaded] = useState<{ symbol: string; snapshot: FoSnapshot | null; error: string | null } | null>(null);
+  const snapshot = loaded?.symbol === symbol ? loaded.snapshot : null;
+  const error = loaded?.symbol === symbol ? loaded.error : null;
   useEffect(() => {
-    const key = symbol;
-    requestKeyRef.current = key;
+    let cancelled = false;
     getFoSnapshot(symbol)
-      .then((res) => {
-        if (requestKeyRef.current !== key) return;
-        setSnapshot(res);
-        setError(null);
-      })
+      .then((snapshot) => { if (!cancelled) setLoaded({ symbol, snapshot, error: null }); })
       .catch((e) => {
-        if (requestKeyRef.current !== key) return;
-        setError(e instanceof ApiError ? e.message : "Couldn't load F&O data.");
-        setSnapshot(null);
+        if (!cancelled) setLoaded({ symbol, snapshot: null, error: e instanceof ApiError ? e.message : "Couldn't load F&O data." });
       });
+    return () => { cancelled = true; };
   }, [symbol]);
 
   if (error) {
@@ -85,9 +78,8 @@ export function FoDataTab({ symbol, verdict }: { symbol: string; verdict?: Conte
 
   return (
     <div className="space-y-6">
-      {verdict
-        ? <ContextVerdictCard title="F&amp;O · canonical verdict" verdict={verdict} />
-        : snapshot.summary && <FoSummaryCard summary={snapshot.summary} />}
+      <FnoRestrictionsPanel symbol={symbol} />
+      {verdict && <ContextVerdictCard title="F&amp;O · canonical verdict" verdict={verdict} />}
 
       {verdict && (
         <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
@@ -104,13 +96,13 @@ export function FoDataTab({ symbol, verdict }: { symbol: string; verdict?: Conte
 
       {snapshot.options && (
         <SectionCard title="Options — PCR, Max Pain & Chain">
-          <OptionsSnapshotCard data={snapshot.options} showInterpretation={!verdict} />
+          <OptionsSnapshotCard data={snapshot.options} showInterpretation={false} />
         </SectionCard>
       )}
 
       {snapshot.rollover && (
         <SectionCard title="Rollover">
-          <RolloverCard data={snapshot.rollover} showSignal={!verdict} />
+          <RolloverCard data={snapshot.rollover} showSignal={false} />
         </SectionCard>
       )}
 
@@ -123,9 +115,9 @@ export function FoDataTab({ symbol, verdict }: { symbol: string; verdict?: Conte
       </SectionCard>
 
       <SectionCard
-        title={verdict ? "Legacy OI classification history (30 days)" : "OI Buildup Signal History (30 days)"}
+        title="OI classification history (30 days)"
         caption={verdict
-          ? "Mechanical daily labels for historical exploration; they do not override the canonical current verdict above"
+          ? "Shared materiality rules; expiry transitions are excluded from comparison"
           : "Daily signal classification — spot trend shifts visually"}
       >
         <OiBuildupHistoryChart symbol={symbol} />

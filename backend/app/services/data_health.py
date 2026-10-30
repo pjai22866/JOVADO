@@ -7,7 +7,8 @@ operational view of the master data rather than a second data source.
 from __future__ import annotations
 
 import os
-from datetime import date
+import hashlib
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.base import SessionLocal
-from app.db.models.fo import FoCandle
+from app.db.models.fo import FoCandle, FoOi
 from app.db.models.gcd_cycle_radar import GcdCycleRadarRun
 from app.db.models.index_value_history import IndexValueHistory
 from app.db.models.index_data_audit import IndexDataRecoveryAudit
@@ -85,6 +86,18 @@ def _date_alignment_status(reference: date | None, observed: date | None) -> tup
     return "REVIEW", f"Ahead of the completed cash session by {(observed - reference).days} calendar day(s); not used as same-day confirmation."
 
 
+def _verified_refresh(run, *, expected: str | None, fresh: bool) -> bool:
+    return bool(fresh and expected and run and run.status == 'COMPLETED'
+                and run.completed_at and run.market_date.isoformat() == expected)
+
+
+def _fno_candles_ready(run, summary, latest_date, expected):
+    return bool(run and expected and run.market_date.isoformat() == expected
+                and run.status == 'COMPLETED' and latest_date and latest_date.isoformat() == expected
+                and summary.get('expected_pairs', 0) > 0
+                and summary.get('verified_pairs') == summary.get('expected_pairs'))
+
+
 def _output_readiness(
     *,
     cash_ready: bool,
@@ -102,7 +115,7 @@ def _output_readiness(
     gates only: they never recalculate, copy, or promote any market data.
     """
     gcd_current = bool(gcd_run and gcd_run.as_of_date == latest_price_date and gcd_run.processing_error_count == 0)
-    index_current = bool(latest_price_date and latest_index_date == latest_price_date)
+    index_current = bool(cash_ready and latest_price_date and latest_index_date == latest_price_date)
     return [
         {
             "key": "scanner", "label": "Scanner workspace",
@@ -137,8 +150,8 @@ def _output_readiness(
         {
             "key": "fno", "label": "F&O context",
             "status": "PASS" if fno_ready else "REVIEW",
-            "requires": "Verified provider candles for the F&O-eligible symbol and timeframe.",
-            "detail": "F&O data is ready for eligible instruments." if fno_ready else "This affects only F&O-specific panels; it never blocks cash-market Scanner, Research, GCD or Telegram.",
+            "requires": "Current completed-session F&O underlying candles and futures/options OI reference.",
+            "detail": "Stored F&O sources match the expected session; per-contract and chain coverage still apply. This is not live-feed verification." if fno_ready else "Candle or OI reference freshness needs review. This does not block unrelated cash-market outputs.",
         },
     ]
 
@@ -187,12 +200,27 @@ def _archive_status(summary: dict[str, Any]) -> dict[str, Any]:
     archived = ((summary.get("nse_eod") or {}).get("raw_archive") or {}) if summary else {}
     path_text = archived.get("path")
     path = Path(path_text) if path_text else None
+    verified, reason = False, archived.get('reason')
+    if path and path.is_file():
+        try:
+            digest = hashlib.sha256()
+            with path.open('rb') as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            verified = bool(archived.get('sha256') and digest.hexdigest() == archived['sha256']
+                            and (archived.get('bytes') is None or path.stat().st_size == archived['bytes']))
+            if not verified:
+                reason = 'Saved source checksum/size does not match its recorded audit evidence.'
+        except OSError:
+            reason = 'Saved source file could not be verified.'
+    elif path:
+        reason = 'Recorded source file is missing.'
     return {
-        "status": "READY" if path and path.is_file() else "UNAVAILABLE",
+        "status": "READY" if verified else "UNAVAILABLE",
         "path": path_text,
         "sha256": archived.get("sha256"),
         "bytes": archived.get("bytes"),
-        "reason": archived.get("reason") if not path_text else None,
+        "reason": reason,
     }
 
 
@@ -225,6 +253,8 @@ def _backup_status() -> dict[str, Any]:
 def get_data_health() -> dict[str, Any]:
     """Return coverage, freshness and audit evidence without mutating data."""
     freshness = market_source_freshness()
+    from app.services.fno_restrictions import restrictions_snapshot
+    freshness['fno_restrictions'] = restrictions_snapshot(refresh=False)
     try:
         with SessionLocal() as db:
             latest_price_date = db.scalar(select(func.max(Price.date)))
@@ -259,7 +289,13 @@ def get_data_health() -> dict[str, Any]:
             earliest_fno_bar = db.scalar(select(func.min(FoCandle.ts)))
             fno_rows = int(db.scalar(select(func.count()).select_from(FoCandle)) or 0)
             fno_symbols = int(db.scalar(select(func.count(func.distinct(FoCandle.symbol))).select_from(FoCandle)) or 0)
+            latest_oi_date = db.scalar(select(func.max(FoOi.date)))
+            oi_symbols = int(db.scalar(select(func.count(func.distinct(FoOi.symbol))).where(
+                FoOi.date == latest_oi_date, FoOi.instrument.in_(['STF', 'FUTSTK']))) or 0)
             daily_run = _run_read(db, DAILY_PIPELINE)
+            completed_daily_run = db.execute(select(MarketRefreshRun).where(
+                MarketRefreshRun.pipeline_key == DAILY_PIPELINE, MarketRefreshRun.status == 'COMPLETED',
+                MarketRefreshRun.completed_at.is_not(None)).order_by(MarketRefreshRun.started_at.desc()).limit(1)).scalar_one_or_none()
             fno_run = _run_read(db, FNO_PIPELINE)
             gcd_run = db.execute(
                 select(GcdCycleRadarRun).order_by(GcdCycleRadarRun.as_of_date.desc()).limit(1)
@@ -304,13 +340,18 @@ def get_data_health() -> dict[str, Any]:
     delivery_coverage = round((delivery_rows / price_rows) * 100, 1) if price_rows else 0.0
     expected = freshness.get("expected_market_date")
     latest = freshness.get("latest_price_date")
-    source_ok = bool(freshness.get("fresh")) and daily_run is not None and daily_run.status == "COMPLETED"
-    cash_source = daily_summary.get("cash_data_source") or "Confirmed legacy refresh — direct NSE audit evidence begins on the next refresh"
+    source_ok = _verified_refresh(daily_run, expected=expected, fresh=bool(freshness.get('fresh')))
+    in_progress = bool(daily_run and daily_run.status == 'RUNNING'
+                       and daily_run.market_date.isoformat() == expected)
+    cash_source = daily_summary.get("cash_data_source") or ('Source audit pending while after-market processing continues'
+                  if in_progress else 'Source route not recorded for the latest refresh')
     latest_month_date = date(latest_month.year, latest_month.month, 1) if latest_month else None
     earliest_month_date = date(earliest_month.year, earliest_month.month, 1) if earliest_month else None
     latest_month_text = _iso(latest_month_date)
     earliest_month_text = _iso(earliest_month_date)
     fno_latest_date = latest_fno_bar.date() if latest_fno_bar else None
+    fno_ready = _fno_candles_ready(fno_run, fno_summary, fno_latest_date, expected)
+    oi_ready = bool(latest_oi_date and latest_oi_date.isoformat() == expected and oi_symbols >= 100)
     history_bands = {"under_1y": 0, "1_to_3y": 0, "3_to_5y": 0, "5_to_7y": 0, "7y_plus": 0}
     for _, first_date in history_rows:
         history_bands[_history_band(first_date, latest_price_date)] += 1
@@ -348,7 +389,7 @@ def get_data_health() -> dict[str, Any]:
         {
             "key": "cash_prices",
             "label": "Cash prices",
-            "status": "READY" if source_ok else "STALE" if latest_price_date else "UNAVAILABLE",
+            "status": "READY" if source_ok else "PENDING" if in_progress else "STALE" if latest_price_date else "UNAVAILABLE",
             "as_of": _iso(latest_price_date),
             "detail": f"{price_rows:,} stocks · {cash_source}",
             "source": cash_source,
@@ -372,15 +413,15 @@ def get_data_health() -> dict[str, Any]:
         {
             "key": "indices",
             "label": "Index history",
-            "status": "READY" if latest_index_date else "UNAVAILABLE",
+            "status": "READY" if latest_index_date and latest_index_date.isoformat() == expected else "STALE" if latest_index_date else "UNAVAILABLE",
             "as_of": _iso(latest_index_date),
             "detail": "Official index closes and constituent comparisons",
             "source": "Official index history master",
         },
         {
             "key": "fno",
-            "label": "F&O candles",
-            "status": "READY" if fno_run and fno_run.status == "COMPLETED" else "PARTIAL" if latest_fno_bar else "UNAVAILABLE",
+            "label": "F&O underlying candles",
+            "status": "READY" if fno_ready else "PARTIAL" if latest_fno_bar else "UNAVAILABLE",
             "as_of": latest_fno_bar.isoformat() if latest_fno_bar else None,
             "detail": f"{fno_summary.get('verified_pairs', 0)}/{fno_summary.get('expected_pairs', 0)} verified symbol-timeframe pairs" if fno_run else "No F&O refresh record",
             "source": fno_summary.get("source") or "Upstox confirmed underlying candles",
@@ -394,6 +435,12 @@ def get_data_health() -> dict[str, Any]:
             "source": "Calculated only from the canonical stored daily price history",
         },
     ]
+    components.insert(-1, {
+        'key': 'fno_oi', 'label': 'Futures/options EOD OI reference',
+        'status': 'READY' if oi_ready else 'STALE' if latest_oi_date else 'UNAVAILABLE',
+        'as_of': _iso(latest_oi_date), 'detail': f'{oi_symbols:,} stock-futures symbols; per-contract baseline and option-chain completeness are checked separately.',
+        'source': 'Shared NSE derivatives reference table',
+    })
     history_coverage = [
         {
             "key": "daily_prices",
@@ -421,7 +468,7 @@ def get_data_health() -> dict[str, Any]:
         },
         {
             "key": "fno",
-            "label": "F&O candles",
+            "label": "F&O underlying candles",
             "from": earliest_fno_bar.isoformat() if earliest_fno_bar else None, "to": latest_fno_bar.isoformat() if latest_fno_bar else None,
             "years": _years_between(earliest_fno_bar.date(), fno_latest_date) if earliest_fno_bar and fno_latest_date else None,
             "symbols": fno_symbols, "rows": fno_rows, "sessions": None,
@@ -446,7 +493,7 @@ def get_data_health() -> dict[str, Any]:
         },
         {
             "key": "fno", "label": "F&O provider verification", "value": f"{fno_summary.get('verified_pairs', 0)}/{fno_summary.get('expected_pairs', 0)}",
-            "status": "PASS" if fno_run and fno_run.status == "COMPLETED" else "REVIEW",
+            "status": "PASS" if fno_ready else "REVIEW",
             "detail": "F&O is intentionally limited to eligible symbols and never blocks cash-market outputs.",
         },
     ]
@@ -464,7 +511,7 @@ def get_data_health() -> dict[str, Any]:
         gcd_run=gcd_run,
         latest_price_date=latest_price_date,
         latest_index_date=latest_index_date,
-        fno_ready=bool(fno_run and fno_run.status == "COMPLETED"),
+        fno_ready=fno_ready and oi_ready,
     )
     acquisition_plan = _acquisition_plan(
         security_master_symbols=security_master_symbols,
@@ -474,7 +521,8 @@ def get_data_health() -> dict[str, Any]:
         {
             "run_id": run.run_id,
             "market_date": run.market_date.isoformat(),
-            "status": run.status,
+            "status": 'INTERRUPTED' if run.status == 'RUNNING' and any(
+                other.status == 'COMPLETED' and other.started_at > run.started_at for other in daily_runs) else run.status,
             "completed_at": run.completed_at.isoformat() if run.completed_at else None,
             "source": (run.summary or {}).get("cash_data_source") or "Historical refresh record",
             "message": run.error or ((run.summary or {}).get("nse_eod") or {}).get("reason"),
@@ -482,15 +530,18 @@ def get_data_health() -> dict[str, Any]:
         for run in daily_runs
     ]
     checks = [
+        {"key": "fno_restrictions", "label": "Official F&O restrictions and MWPL", "status": "PASS" if freshness['fno_restrictions']['status'] == 'READY' else "REVIEW", "detail": f"Trade date {freshness['fno_restrictions'].get('effective_date') or '—'} · {freshness['fno_restrictions']['status']}"},
         {"key": "completed_session", "label": "Latest completed NSE session", "status": "PASS" if freshness.get("fresh") else "FAIL", "detail": f"Expected {expected or '—'} · local prices {latest or '—'}"},
-        {"key": "daily_refresh", "label": "Verified after-market refresh", "status": "PASS" if source_ok else "FAIL", "detail": daily_run.status if daily_run else "No daily refresh record"},
+        {"key": "daily_refresh", "label": "Verified after-market refresh", "status": "PASS" if source_ok else "REVIEW" if in_progress else "FAIL", "detail": "Current-session processing continues; the run is not yet confirmed complete." if in_progress else daily_run.status if daily_run else "No daily refresh record"},
         {"key": "delivery_coverage", "label": "Delivery coverage", "status": "PASS" if delivery_coverage >= 80 else "REVIEW", "detail": f"{delivery_coverage:.1f}% of current cash universe"},
         {"key": "source_route", "label": "Source route", "status": "PASS" if daily_summary.get("nse_eod", {}).get("status") == "COMPLETED" else "REVIEW", "detail": cash_source},
     ]
     reconciliation_status = "PASS" if all(check["status"] == "PASS" for check in checks) else "REVIEW"
+    overall_ready = reconciliation_status == 'PASS' and all(row['status'] == 'READY' for row in components)
     return {
-        "status": "READY" if reconciliation_status == "PASS" else "REVIEW",
-        "message": "All confirmed data checks passed." if reconciliation_status == "PASS" else "Some data needs review before treating every output as current.",
+        "status": "READY" if overall_ready else "REVIEW",
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "message": "Core source and component checks passed; per-symbol coverage limits still apply." if overall_ready else "After-market processing is still running. Imported dates and completed outputs are shown separately." if in_progress else "Some data needs review before treating every output as current.",
         "freshness": freshness,
         "last_refresh": {
             "market_date": daily_run.market_date.isoformat() if daily_run else None,
@@ -498,9 +549,17 @@ def get_data_health() -> dict[str, Any]:
             "started_at": daily_run.started_at.isoformat() if daily_run else None,
             "completed_at": daily_run.completed_at.isoformat() if daily_run and daily_run.completed_at else None,
         },
+        "last_completed_refresh": {
+            'market_date': completed_daily_run.market_date.isoformat(),
+            'completed_at': completed_daily_run.completed_at.isoformat(),
+        } if completed_daily_run else None,
         "components": components,
         "reconciliation": {"status": reconciliation_status, "checks": checks},
-        "audit": {"raw_file": _archive_status(daily_summary), "backup": _backup_status()},
+        "audit": {"raw_file": {
+            **_archive_status((completed_daily_run.summary or {}) if in_progress and completed_daily_run else daily_summary),
+            'market_date': completed_daily_run.market_date.isoformat() if in_progress and completed_daily_run
+                else daily_run.market_date.isoformat() if daily_run else None,
+        }, "backup": _backup_status()},
         "history_coverage": history_coverage,
         "history_bands": history_bands,
         "gaps": gaps,

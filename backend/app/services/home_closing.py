@@ -84,31 +84,11 @@ def closing_projection(day, previous, prices, indices, membership, *, fresh=Fals
 
 
 def closing_options(day, rows):
-    """Official EOD index options: OI and closes only; no invented IV/Greeks."""
+    """Home is a projection of the same EOD option report as Research."""
+    from app.domains.option_metrics import eod_option_snapshot
     result = []
     for symbol, name in [('NIFTY', 'Nifty 50'), ('BANKNIFTY', 'Nifty Bank')]:
-        eligible = [dict(r) for r in rows if r['symbol'] == symbol]
-        if not eligible:
-            continue
-        expiry = min(r['expiry'] for r in eligible)
-        selected = [r for r in eligible if r['expiry'] == expiry]
-        chain = defaultdict(dict)
-        invalid = False
-        for row in selected:
-            side = {'CE': 'call', 'PE': 'put'}.get(row['option_type'])
-            strike, oi = numeric(row['strike']), numeric(row['oi'])
-            if side is None or strike is None or strike <= 0 or oi is None or oi < 0 or side in chain[strike]:
-                invalid = True
-                break
-            chain[strike][side] = {'ltp': numeric(row['close']), 'oi': oi}
-        if invalid or not chain:
-            continue
-        paired = sum(set(legs) == {'call', 'put'} for legs in chain.values())
-        call = sum(legs.get('call', {}).get('oi', 0) for legs in chain.values())
-        put = sum(legs.get('put', {}).get('oi', 0) for legs in chain.values())
-        result.append({'name': name, 'status': 'EOD', 'as_of': str(day), 'expiry': str(expiry),
-            'strikes': len(chain), 'call_oi': call, 'put_oi': put,
-            'paired_strikes': paired, 'pcr': round(put/call, 3) if call and paired == len(chain) else None,
-            'chain': [{'strike':strike, 'call':legs.get('call', {}), 'put':legs.get('put', {})} for strike, legs in sorted(chain.items())],
-            'scope': 'Official completed-session NSE bhavcopy, nearest expiry on that historical date. File-covered OI and closing option prices; missing legs remain unavailable and PCR requires every returned strike to be paired. This is not independently verified full listed-strike coverage; IV, Greeks and bid/ask are unavailable in this file. Expired contracts remain dated historical context.'})
+        report = eod_option_snapshot(day, [r for r in rows if r['symbol'] == symbol], symbol=symbol)
+        if report:
+            result.append({**report, 'name': name})
     return result

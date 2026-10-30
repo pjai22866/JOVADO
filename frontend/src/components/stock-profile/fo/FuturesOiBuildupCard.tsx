@@ -7,6 +7,8 @@ const SIGNAL_LABEL: Record<FoBuildupSignal, string> = {
   SHORT_COVERING: "Short Covering",
   LONG_UNWINDING: "Long Unwinding",
   NEUTRAL: "Neutral",
+  MIXED: "Mixed",
+  NO_MATERIAL_CHANGE: "No material change",
 };
 
 const SIGNAL_TONE: Record<FoBuildupSignal, BadgeTone> = {
@@ -15,6 +17,8 @@ const SIGNAL_TONE: Record<FoBuildupSignal, BadgeTone> = {
   SHORT_COVERING: "dim",
   LONG_UNWINDING: "dim",
   NEUTRAL: "neutral",
+  MIXED: "neutral",
+  NO_MATERIAL_CHANGE: "neutral",
 };
 
 function KpiCell({ label, value, sub, color }: { label: string; value: React.ReactNode; sub?: string; color?: string }) {
@@ -39,7 +43,7 @@ export function FuturesOiBuildupCard({ data, showSignal = true }: { data: FoFutu
   if (!data.available || !data.signal) {
     return (
       <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-        No futures data for the latest session.
+        {data.reason || "No verified futures comparison for the latest imported session."}
       </p>
     );
   }
@@ -51,7 +55,7 @@ export function FuturesOiBuildupCard({ data, showSignal = true }: { data: FoFutu
     <div>
       <div className={`grid grid-cols-2 gap-4 ${showSignal ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
         {showSignal && (
-          <KpiCell label="Legacy classification" value={<Badge tone={SIGNAL_TONE[data.signal]}>{SIGNAL_LABEL[data.signal]}</Badge>} sub={data.interpretation} />
+          <KpiCell label="Positioning" value={<Badge tone={SIGNAL_TONE[data.signal]}>{SIGNAL_LABEL[data.signal]}</Badge>} sub={data.interpretation} />
         )}
         <KpiCell
           label="Price Δ"

@@ -148,3 +148,26 @@ def test_review_metadata_and_accounting_standard_survive_database_roundtrip(tmp_
         with history.engine.begin() as conn:
             conn.execute(text('DELETE FROM india.financial_statement_versions WHERE symbol=:s'), {'s': symbol})
             conn.execute(text('DELETE FROM india.financial_source_captures WHERE symbol=:s'), {'s': symbol})
+def test_download_progress_distinguishes_active_waiting_and_unconfirmed_progress():
+    from datetime import datetime, timedelta, timezone
+    from app.engines.research.financial_history import _download_progress
+    now = datetime(2026, 10, 29, 13, 30, tzinfo=timezone.utc)
+    counts = {'QUEUED': 10, 'PARTIAL': 5, 'RETRY': 1}
+    current = _download_progress(counts, active=True, latest_attempt=now, due=11, now=now)
+    assert current['status'] == 'ACTIVE' and current['total'] == 16
+    assert current['queued'] == 10
+    assert _download_progress(counts, active=False, latest_attempt=now, due=11, now=now)['status'] == 'WAITING'
+    assert _download_progress(counts, active=True, latest_attempt=now-timedelta(hours=1), due=11, now=now)['status'] == 'REVIEW'
+
+
+def test_official_download_ledger_is_separate_from_statement_coverage(tmp_path, monkeypatch):
+    import json
+    from app.engines.research import financial_history
+    monkeypatch.setattr(financial_history, 'archive_root', lambda: tmp_path)
+    assert financial_history._official_download_status()['status'] == 'UNAVAILABLE'
+    (tmp_path/'official-downloads.json').write_text(json.dumps({'documents': {
+        'a': {'state':'DOWNLOADED','symbol':'TCS'}, 'b': {'state':'BLOCKED','symbol':'TCS'}}}))
+    report = financial_history._official_download_status()
+    assert report['states'] == {'DOWNLOADED': 1, 'BLOCKED': 1}
+    assert report['symbols'] == ['TCS']
+    assert 'not reviewed' in report['note']

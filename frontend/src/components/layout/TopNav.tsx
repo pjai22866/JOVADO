@@ -16,7 +16,7 @@ const TABS = [
   { label: "Portfolio Overview", href: "/portfolio-overview", active: true },
   { label: "Alerts", href: "/alerts", active: true },
   { label: "Data", href: "/data-health", active: true },
-  { label: "F&O", href: "#", active: false },
+  { label: "F&O", href: "/fno", active: true },
 ] as const;
 
 export function TopNav() {

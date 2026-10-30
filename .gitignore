@@ -16,6 +16,8 @@ pgdata/
 *.log
 data/ws_granularity_logs/
 data/financials/
+data/fno-restrictions/
+data/nse-fno/
 *.db
 *.db-wal
 *.db-shm

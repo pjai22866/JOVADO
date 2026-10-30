@@ -14,6 +14,7 @@ import { HomeOptions, type OptionRow } from "./HomeOptions";
 import { HomeTradingDesk, LiveWatchlist } from "./HomeTradingDesk";
 import { HomeBreadthGauge } from "./HomeBreadthGauge";
 import { apiFetch } from "@/lib/api";
+import { FnoRestrictionsPanel } from "@/components/fno/FnoRestrictions";
 import { formatDisplayDate } from "@/lib/date-format";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
 import s from "./TwinPulseHome.module.css";
@@ -202,7 +203,8 @@ export function TwinPulseHome() {
     <HomeEvidenceDesk snapshot={display} />
     <HomeTradingDesk live={display} reason={breadthReason} />
     <Panel title="Stock market heatmap" meta={`${closing ? "Closing prices" : "Current-session quotes"} · Top 36 by price × volume proxy · ${displayReady ? closing ? day(display?.as_of) : time(display?.as_of) : "Waiting for fresh data"}`} href="/heatmaps"><div className={s.stockGrid}>{(display?.heatmap || [])?.map(r => <Link className={`${s.heatTile} ${tone(r.change_pct)}`} href={profile(r.symbol)} key={r.symbol}><span>{r.symbol}</span><strong>{pct(r.change_pct)}</strong><small>₹{num(r.price)} · {(closing ? day(r.as_of) : clockTime(r.as_of))}</small></Link>)}</div>{!displayReady && <p role="status">{breadthReason}</p>}<p className={s.meta}>Estimated traded value is a ranking proxy. Tiles open full stock research.</p></Panel>
-    <Panel title="F&O positioning map" eyebrow={closing ? "Closing price × open interest" : "Current price × open interest"} meta={closing ? `Completed F&O session ${day(foRows[0]?.as_of)} · Same-contract previous-session comparison` : `Current quotes · Same-contract reference checked separately · ${foRows.length ? time(fnoLive?.as_of) : "Awaiting current data"}`} href="/research/market-maps">
+    <Panel title="F&O positioning map" eyebrow={closing ? "Closing price × open interest" : "Current price × open interest"} meta={closing ? `Completed F&O session ${day(foRows[0]?.as_of)} · Same-contract previous-session comparison` : `Current quotes · Same-contract reference checked separately · ${foRows.length ? time(fnoLive?.as_of) : "Awaiting current data"}`} href="/fno">
+      <FnoRestrictionsPanel compact />
       <p className={s.meta}>Colour identifies the group; stronger emphasis means more review checks passed. Review priority is not a success probability.</p>
       <p className={s.meta}>Daily positioning groups need the exact previous completed-session reference. Changes below use each card’s stated baseline.</p>
       {!!unverifiedFo.length && <div className={s.warning} role="status"><p>Live quotes received for {foRows.length} contracts. {unverifiedFo.length} need a matching price/OI reference{requiredFoReference ? ` for ${day(requiredFoReference)}` : ""} before daily groups can be shown.{latestFoReference && requiredFoReference && latestFoReference < requiredFoReference ? ` Latest stored reference: ${day(latestFoReference)}.` : ""} This is a reference-data gap, not a lost Upstox connection.</p><button className={s.button} onClick={()=>{setFoGroup("UNAVAILABLE");setAllFo(false);}}>View {unverifiedFo.length} unverified contracts</button></div>}

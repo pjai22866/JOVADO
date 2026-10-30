@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from threading import Lock, Thread
 from time import monotonic
 import httpx
+from app.domains.option_metrics import option_oi_metrics
 from app.db.base import SessionLocal
 from app.engines.data.upstox.auth import get_active_token
 from app.services.home_breadth import session_state
@@ -32,10 +33,13 @@ def summarise_chain(name, rows, expiry, observed):
         if any(v is None or v<0 for v in oi): raise ValueError('Missing OI')
         totals[side+'_oi']=sum(oi)
         totals[side+'_oi_change']=sum(oi)-sum(previous) if all(v is not None and v>=0 for v in previous) else None
-    atm=min(rows,key=lambda r:abs(r['strike_price']-spot))
+    if any(number(r.get('underlying_spot_price')) != spot for r in rows):
+        raise ValueError('Inconsistent option-chain spot')
+    oi_chain = [{'strike': r['strike_price'], **{side: {'oi': r[side+'_options']['market_data']['oi']} for side in ('call', 'put')}} for r in rows]
+    metrics = option_oi_metrics(oi_chain, identity=INDEX_KEYS[name], as_of=observed.isoformat(), expiry=expiry)
+    atm=min(rows,key=lambda r:abs(float(r['strike_price'])-spot))
     return {'name':name,'expiry':expiry,'observed_at':observed.isoformat(),'status':'SNAPSHOT',
-        'spot':spot,'strikes':len(rows),**totals,
-        'pcr':round(totals['put_oi']/totals['call_oi'],3) if totals['call_oi'] else None,
+        'spot':spot,**totals,**metrics,
         'chain':[{'strike':r['strike_price'], **{side:{**{key:number(r.get(side+'_options',{}).get('market_data',{}).get(key)) for key in ('ltp','oi','bid_price','ask_price')}, **{key:number(r.get(side+'_options',{}).get('option_greeks',{}).get(key)) for key in ('iv','delta','theta','gamma','vega')}} for side in ('call','put')}} for r in sorted(rows,key=lambda r:r['strike_price'])],
         'atm_strike':atm['strike_price'],
         'call_iv':number(atm.get('call_options',{}).get('option_greeks',{}).get('iv')),

@@ -578,12 +578,15 @@ def _max_pain(
     puts = [(item.strike, item.open_interest) for item in rows if item.option_type == OptionType.PUT]
     if not calls or not puts:
         return None
-    payouts: list[tuple[Decimal, Decimal]] = []
-    for settlement in strikes:
-        call_payout = sum((Decimal(oi) * max(settlement - strike, Decimal("0")) for strike, oi in calls), start=Decimal("0"))
-        put_payout = sum((Decimal(oi) * max(strike - settlement, Decimal("0")) for strike, oi in puts), start=Decimal("0"))
-        payouts.append((settlement, call_payout + put_payout))
-    strike, payout = min(payouts, key=lambda item: (item[1], item[0]))
+    from app.domains.option_metrics import minimum_payout
+    if {strike for strike, _ in calls} != {strike for strike, _ in puts}:
+        return None
+    if sum((Decimal(oi) for _, oi in calls + puts), Decimal(0)) <= 0:
+        return None
+    minimum = minimum_payout([(k, Decimal(oi)) for k, oi in calls], [(k, Decimal(oi)) for k, oi in puts])
+    if minimum is None:
+        return None
+    strike, payout = minimum
     distance = None if spot is None else (float(strike) / float(spot) - 1.0) * 100.0
     return MaxPainEvidence(
         strike=strike,

@@ -20,6 +20,8 @@ def row():
 
 @pytest.fixture
 def cache(monkeypatch):
+    from app.services import fno_restrictions
+    monkeypatch.setattr(fno_restrictions, 'restrictions_snapshot', lambda now=None: {'rows': [], 'status': 'UNKNOWN'})
     for key, value in (('_value', {'rows': [row()], 'session_date': '2026-10-26', 'checked_at': NOW.isoformat()}),
                        ('_busy', True), ('_updated', 1000.0), ('_attempted', 1000.0), ('_failure', None)):
         monkeypatch.setattr(service, key, value)
@@ -37,6 +39,19 @@ def test_current_snapshot_uses_cash_relative_context_without_mutating_cache(cach
     assert result['as_of'] == NOW.isoformat()
     assert result['acquisition_seconds'] == 15 and result['poll_seconds'] == 5
     assert service._value == original
+
+
+def test_official_ban_downgrades_priority_without_removing_genuine_quotes(cache, monkeypatch):
+    from app.services import fno_restrictions
+    monkeypatch.setattr(fno_restrictions, 'restrictions_snapshot', lambda now=None: {
+        'status': 'READY', 'effective_date': '2026-10-26', 'reference_date': '2026-10-23',
+        'rows': [{'symbol': 'TEST', 'ban_status': 'IN_BAN', 'watch': 'IN_BAN'}]})
+    before = deepcopy(service._value)
+    result = service.fno_live_snapshot(NOW)
+    assert result['usable'] and result['rows'][0]['price'] == 100
+    assert result['rows'][0]['priority']['level'] == 'CAUTION'
+    assert result['rows'][0]['restriction']['ban_status'] == 'IN_BAN'
+    assert service._value == before
 
 
 @pytest.mark.parametrize('now', [datetime(2026, 10, 25, 5, tzinfo=timezone.utc),

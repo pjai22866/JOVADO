@@ -1,0 +1,148 @@
+{
+  "checked_at": "2026-10-30T04:55:30.321519+00:00",
+  "upstox_connected": true,
+  "live_futures_checked": 216,
+  "live_futures_universe": 218,
+  "live_futures_arithmetic_mismatches": [],
+  "live_futures_as_of": "2026-10-30T04:50:10.745000+00:00",
+  "live_options": [
+    {
+      "name": "Nifty 50",
+      "expiry": "2026-11-03",
+      "observed_at": "2026-10-30T04:50:06.391256+00:00",
+      "pcr": 1.337,
+      "max_pain": 22950.0,
+      "call_oi": 185476135.0,
+      "put_oi": 247950430.0,
+      "paired": true,
+      "strikes": 104,
+      "matches": true
+    },
+    {
+      "name": "Nifty Bank",
+      "expiry": "2026-11-23",
+      "observed_at": "2026-10-30T04:50:06.572119+00:00",
+      "pcr": 0.972,
+      "max_pain": 55500.0,
+      "call_oi": 12728940.0,
+      "put_oi": 12377490.0,
+      "paired": true,
+      "strikes": 154,
+      "matches": true
+    }
+  ],
+  "closing_option_arithmetic": [
+    {
+      "symbol": "NIFTY",
+      "as_of": "2026-10-29",
+      "expiry": "2026-11-03",
+      "pcr": 1.441,
+      "max_pain": 22900.0,
+      "call_oi": 132419950.0,
+      "put_oi": 190835255.0,
+      "paired": true,
+      "strikes": 104,
+      "matches": true
+    },
+    {
+      "symbol": "BANKNIFTY",
+      "as_of": "2026-10-29",
+      "expiry": "2026-11-23",
+      "pcr": 0.97,
+      "max_pain": 55500.0,
+      "call_oi": 12481350.0,
+      "put_oi": 12104430.0,
+      "paired": true,
+      "strikes": 154,
+      "matches": true
+    }
+  ],
+  "closing_home_research_compared": 218,
+  "closing_home_research_mismatches": [],
+  "closing_options_home_research": [
+    {
+      "symbol": "NIFTY",
+      "matches": true,
+      "home": {
+        "as_of": "2026-10-29",
+        "expiry": "2026-11-03",
+        "pcr": 1.441,
+        "max_pain": 22900.0,
+        "snapshot_id": "c9107bb9c79b9a1937e9"
+      },
+      "research": {
+        "as_of": "2026-10-29",
+        "expiry": "2026-11-03",
+        "pcr": 1.441,
+        "max_pain": 22900.0,
+        "snapshot_id": "c9107bb9c79b9a1937e9"
+      }
+    },
+    {
+      "symbol": "BANKNIFTY",
+      "matches": true,
+      "home": {
+        "as_of": "2026-10-29",
+        "expiry": "2026-11-23",
+        "pcr": 0.97,
+        "max_pain": 55500.0,
+        "snapshot_id": "5a55025329252e6e7c69"
+      },
+      "research": {
+        "as_of": "2026-10-29",
+        "expiry": "2026-11-23",
+        "pcr": 0.97,
+        "max_pain": 55500.0,
+        "snapshot_id": "5a55025329252e6e7c69"
+      }
+    }
+  ],
+  "scope": "Live REST snapshots and matching imported closing observations. Stock Research is EOD, not a live stock option chain.",
+  "final_live_futures": {
+    "as_of": "2026-10-30T04:58:58.291000+00:00",
+    "covered": 217,
+    "universe": 218,
+    "arithmetic_mismatches": [],
+    "excluded_symbols": [
+      "SAIL"
+    ]
+  },
+  "excluded_provider_probe": {
+    "http": 200,
+    "quotes": [
+      {
+        "symbol": "SAIL",
+        "instrument_key": "NSE_FO|61702",
+        "last_trade_at": "2026-10-29T10:05:59+00:00",
+        "age_seconds": 67944.547485,
+        "price": 163.9,
+        "oi": 184009700.0
+      },
+      {
+        "symbol": "KAYNES",
+        "instrument_key": "NSE_FO|61624",
+        "last_trade_at": "2026-10-30T04:57:54.636000+00:00",
+        "age_seconds": 28.911499,
+        "price": 3100.1,
+        "oi": 4187700.0
+      }
+    ]
+  },
+  "refresh_verified": {
+    "first_as_of": "2026-10-30T04:50:10.745000+00:00",
+    "second_as_of": "2026-10-30T04:56:31.681000+00:00",
+    "changed_price_or_oi_rows": 215
+  },
+  "browser": {
+    "workstation_current_rendered": true,
+    "home_current_rendered": true,
+    "home_options_seen_at_ist": "2026-10-30 10:26",
+    "home_option_pcr": [
+      1.325,
+      0.972
+    ],
+    "workstation_options_seen_at_ist": "2026-10-30 10:24",
+    "application_console_errors_observed": 0,
+    "extension_errors_excluded": 3
+  }
+}
