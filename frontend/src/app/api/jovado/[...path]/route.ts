@@ -7,7 +7,7 @@ import { NextRequest } from "next/server";
 const BACKEND_BASE_URL = process.env.API_INTERNAL_BASE_URL ?? "http://localhost:8021";
 
 const FORWARDED_HEADERS = ["accept", "content-type", "authorization"];
-const RESPONSE_HEADERS = ["content-type", "cache-control", "location"];
+const RESPONSE_HEADERS = ["content-type", "content-disposition", "cache-control", "location"];
 
 async function forward(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;

@@ -55,7 +55,7 @@ def normalize_reviewed_values(payload, symbol):
         for period, meta in statement.get('period_metadata', {}).items():
             if period not in periods or not isinstance(meta, dict):
                 raise ValueError('Review metadata must refer to a supplied period')
-            if meta.get('period_kind') not in {None, 'DISCRETE_QUARTER', 'ANNUAL', 'CUMULATIVE_YTD'}:
+            if meta.get('period_kind') not in {None, 'DISCRETE_QUARTER', 'ANNUAL', 'CUMULATIVE_YTD', 'INSTANT'}:
                 raise ValueError('Unsupported financial period kind')
             if 'eps_comparable' in meta and not isinstance(meta['eps_comparable'], bool):
                 raise ValueError('EPS comparability must be an explicit boolean')

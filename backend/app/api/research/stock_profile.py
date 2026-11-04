@@ -27,6 +27,16 @@ from app.engines.smart_engine.cache import get_latest_verdict
 router = APIRouter(prefix="/api/research/stock-profile", tags=["stock-profile"])
 
 
+@router.get('/financial-history/official-inventory/{kind}')
+def official_financial_inventory(kind: Literal['coverage','review']):
+    from fastapi.responses import FileResponse
+    from app.engines.research.financial_history import archive_root
+    filename='official-financial-coverage.csv' if kind=='coverage' else 'official-financial-review-files.csv'
+    path=archive_root()/filename
+    if not path.is_file():raise HTTPException(status_code=404,detail='The official coverage audit is not available yet.')
+    return FileResponse(path,media_type='text/csv',filename=filename)
+
+
 @router.get("/financial-history/status")
 def financial_history_status():
     from app.engines.research.financial_history import history_status

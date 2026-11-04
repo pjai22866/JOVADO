@@ -25,11 +25,11 @@ def statement_view(frame, *, currency: str | None, today: str) -> dict:
 
 
 def get_company_financials(symbol: str) -> dict:
-    from app.engines.research.financial_history import load_history, save_capture, safe_symbol
+    from app.engines.research.financial_history import load_preferred_history, save_capture, safe_symbol
     from sqlalchemy.exc import ProgrammingError
     symbol = safe_symbol(symbol)
     try:
-        saved = load_history(symbol)
+        saved = load_preferred_history(symbol)
         if saved:
             return saved
     except ProgrammingError:

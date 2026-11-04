@@ -56,7 +56,7 @@ def backup(root):
     temporary=target.with_suffix('.part')
     with tempfile.TemporaryDirectory(prefix='financial-snapshot-') as tmp:
         snapshots=[]
-        for filename in ('official-structured.sqlite3','official-bse.sqlite3'):
+        for filename in ('official-structured.sqlite3','official-bse.sqlite3','official-normalization.sqlite3'):
             if not (root/filename).is_file():continue
             source=sqlite3.connect(f'file:{root/filename}?mode=ro',uri=True)
             snap=Path(tmp)/filename;dest=sqlite3.connect(snap);source.backup(dest);dest.close();source.close();snapshots.append(snap)
@@ -64,7 +64,7 @@ def backup(root):
             for p in root.rglob('*'):
                 if not p.is_file() or p.is_symlink():continue
                 relative=p.relative_to(root)
-                if relative.parts[0] in {'backups','download-runs'} or p.suffix not in {'.gz','.pdf','.xlsx','.xls','.csv','.json'}:continue
+                if relative.parts[0] in {'backups','download-runs'} or p.suffix not in {'.gz','.pdf','.xlsx','.xls','.csv','.json','.snapshot','.html','.js'}:continue
                 out.write(p,str(relative))
             for p in snapshots:out.write(p,p.name)
         with zipfile.ZipFile(temporary) as check:
@@ -81,7 +81,7 @@ def main():
     while True:
         with ExitStack() as locks:
             try:
-                for name in ('official-structured.lock','official-bse.lock'):
+                for name in ('official-structured.lock','official-bse.lock','official-details.lock','official-json.lock'):
                     f=locks.enter_context((root/name).open('a'));fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:
                 if not args.wait or time.monotonic()-started>args.max_wait_seconds:

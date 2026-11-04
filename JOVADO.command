@@ -653,12 +653,7 @@ echo "Web log: $frontend_log"
 open_dashboard() {
   # Some Macs have no default handler registered for localhost URLs. Use an
   # installed browser explicitly before falling back to macOS' default route.
-  local browser chrome_executable
-  chrome_executable="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-  if [[ -x "$chrome_executable" ]]; then
-    "$chrome_executable" --new-window "$dashboard_url" >/dev/null 2>&1 &
-    return 0
-  fi
+  local browser
   for browser in "Google Chrome" "Safari" "Microsoft Edge"; do
     if open -Ra "$browser" >/dev/null 2>&1 && open -a "$browser" "$dashboard_url"; then
       return 0

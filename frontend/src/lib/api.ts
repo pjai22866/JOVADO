@@ -289,7 +289,7 @@ export interface CompanyFinancials {
   history_coverage?: FinancialCoverage;
   storage?: string;
   symbol: string; status: string; source: string; retrieved_at: string; currency: string | null; basis: string; reason: string | null;
-  statements: Record<string, { status: string; periods: string[]; rows: Array<{ label: string; values: Array<number | null>; unit?: string }>; reason: string | null }>;
+  statements: Record<string, { status: string; periods: string[]; period_metadata?: Record<string,{period_kind?:string;start_date?:string|null;eps_comparable?:boolean;withheld_metrics?:string[]}>; rows: Array<{ label: string; values: Array<number | null>; unit?: string }>; reason: string | null }>;
 }
 
 export function getCompanyFinancials(symbol: string, sourceId?: string): Promise<CompanyFinancials> {

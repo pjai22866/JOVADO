@@ -163,7 +163,7 @@ def build_observation(fin, quote, *, industry, model, today):
                     {'label': 'Ordinary shares', 'value': shares, 'period': balance_period, 'unit': 'COUNT'}]},
     ]
     return {'symbol': fin.get('symbol'), 'industry': industry, 'model': model,
-            'source_family': 'Yahoo Finance' if fin.get('source') == 'Yahoo Finance' else 'Reviewed issuer reports',
+            'source_family': 'Yahoo Finance' if fin.get('source') == 'Yahoo Finance' else 'Official structured filings' if str(fin.get('source','')).startswith(('NSE official structured · ','BSE official structured · ')) else 'Reviewed issuer reports',
             'basis': fin.get('basis'), 'accounting_standard': fin.get('accounting_standard'),
             'currency': fin.get('currency'), 'price_date': price_date, 'period': ttm['period'],
             'balance_period': balance_period, 'metrics': metrics, 'issues': list(dict.fromkeys(issues)),

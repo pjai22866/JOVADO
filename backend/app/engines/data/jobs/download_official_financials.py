@@ -21,6 +21,9 @@ from app.engines.research.financial_history import archive_root
 from app.engines.data.jobs.import_financial_report import archive_document
 
 REGISTRY = {
+    'J&KBANK': {'hosts': {'www.jkb.bank.in','jkb.bank.in'},
+                'pages': ['https://jkb.bank.in/Investor/financial-information/financial-results'],
+                'seeds': ['https://www.jkb.bank.in/sites/default/files/2025-04/Financials_08022022_17022022.pdf']},
     'TCS': {'hosts': {'www.tcs.com', 'www.ar.tcs.com'}, 'pages': ['https://www.tcs.com/investor-relations/financial-statements'],
             'seeds': ['https://www.ar.tcs.com/files/TCS_Annual_Report_2025-26.pdf',
                       'https://www.tcs.com/content/dam/tcs/pdf/discover-tcs/investor-relations/tcs-data-sheet/TCS-Data-Sheet-Q2FY27.xlsx']},

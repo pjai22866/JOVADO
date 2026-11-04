@@ -98,7 +98,10 @@ def archive(root,symbol,raw,kind):
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--max-seconds',type=int,default=86400);ap.add_argument('--delay-seconds',type=float,default=1);args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--max-seconds',type=int,default=86400);ap.add_argument('--delay-seconds',type=float,default=1)
+    ap.add_argument('--symbols',nargs='+',help='Restrict recovery to exact inventory symbols')
+    ap.add_argument('--retry-source-errors',action='store_true',help='Retry transient source errors, never identity or access holds')
+    args=ap.parse_args()
     if args.max_seconds<1 or not 0<=args.delay_seconds<=60:ap.error('Positive time bound and delay 0 to 60 required')
     root=archive_root();root.mkdir(parents=True,exist_ok=True)
     with (root/'official-bse.lock').open('a') as lock:
@@ -111,11 +114,15 @@ def main():
         session=requests.Session();session.headers.update({'User-Agent':'Mozilla/5.0','Referer':'https://www.bseindia.com/'})
         coverage=json.loads((root/'structured-period-coverage.json').read_text())
         candidates=[r['symbol'] for r in coverage if not r['structured_files_planned'] and not r['instrument_review']]
+        if args.symbols:
+            requested={safe_symbol(symbol) for symbol in args.symbols}
+            candidates=[symbol for symbol in candidates if symbol in requested]
         started=time.monotonic();failures=0
         for symbol in candidates:
             if time.monotonic()-started>args.max_seconds:break
             existing=db.execute('SELECT state,metadata FROM issuers WHERE symbol=?',(symbol,)).fetchone()
-            if existing and existing[0] in {'IDENTITY_REVIEW','BLOCKED','NO_STRUCTURED_LINKS','SOURCE_REVIEW'}:continue
+            if existing and (existing[0] in {'IDENTITY_REVIEW','BLOCKED','NO_STRUCTURED_LINKS'} or existing[0]=='SOURCE_REVIEW' and not args.retry_source_errors):continue
+            retained_metadata=existing[1] if existing else None
             try:
                 if existing and existing[0]=='ATTEMPTED':
                     previous=json.loads(existing[1]);match,links=previous['identity'],previous['links']
@@ -128,14 +135,19 @@ def main():
                     raw,url=fetch(session,INDEX,{'SCRIP_CD':str(match['scripcode']),'FlagDur':'7','HFQ':'','ISUBGROUP_CODE':'','segment':'C'})
                     archive(root,symbol,raw,'index.json')
                     links=report_links(json.loads(raw).get('Table',[]),match)
+                retained_metadata=json.dumps({'identity':match,'links':links})
+                db.execute('INSERT OR REPLACE INTO issuers VALUES(?,?,?,?,?)',(symbol,'SOURCE_REVIEW',retained_metadata,'Collection in progress',now()));db.commit()
                 for r in links:
+                    if time.monotonic()-started>args.max_seconds:break
                     key=digest(f"{symbol}:{r['url']}".encode());stored=db.execute('SELECT state,sha256,artifact_path FROM documents WHERE key=?',(key,)).fetchone()
                     if stored:
                         state,sha,p=stored
                         if state=='DOWNLOADED' and p and (root/p).is_file() and digest(gzip.decompress((root/p).read_bytes()))==sha:continue
-                        if state!='DOWNLOADED':continue
+                        if state!='DOWNLOADED' and not (args.retry_source_errors and state=='RETRY_REVIEW'):continue
                     time.sleep(args.delay_seconds)
                     try:original,resolved=fetch(session,r['url'])
+                    except (requests.ReadTimeout,requests.ConnectTimeout) as exc:
+                        db.execute('INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?,?,?,?,?,?)',(key,symbol,r['url'],json.dumps(r),'RETRY_REVIEW',None,None,None,f'{type(exc).__name__}: {str(exc)[:180]}',now()));db.commit();continue
                     except requests.HTTPError as exc:
                         if exc.response.status_code in {401,403,429} or exc.response.status_code>=500:raise
                         db.execute('INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?,?,?,?,?,?)',(key,symbol,r['url'],json.dumps(r),'SOURCE_UNAVAILABLE',None,None,None,f'HTTP {exc.response.status_code}',now()));db.commit();continue
@@ -144,13 +156,14 @@ def main():
                         facts=parse(original,match);_,fp=archive(root,symbol,json.dumps(facts).encode(),'facts.json');state,reason='DOWNLOADED',None
                     except (ValueError,ET.ParseError) as exc:state,reason,fp='DATA_REVIEW',str(exc),None
                     db.execute('INSERT OR REPLACE INTO documents VALUES(?,?,?,?,?,?,?,?,?,?)',(key,symbol,r['url'],json.dumps(r),state,sha,p,fp,reason,now()));db.commit()
-                state='ATTEMPTED' if links else 'NO_STRUCTURED_LINKS'
-                db.execute('INSERT OR REPLACE INTO issuers VALUES(?,?,?,?,?)',(symbol,state,json.dumps({'identity':match,'links':links}),None,now()));db.commit();failures=0
+                pending=db.execute("SELECT count(*) FROM documents WHERE symbol=? AND state='RETRY_REVIEW'",(symbol,)).fetchone()[0]
+                state='SOURCE_REVIEW' if pending else 'ATTEMPTED' if links else 'NO_STRUCTURED_LINKS'
+                db.execute('INSERT OR REPLACE INTO issuers VALUES(?,?,?,?,?)',(symbol,state,json.dumps({'identity':match,'links':links}),f'{pending} source files remain unavailable after bounded attempt' if pending else None,now()));db.commit();failures=0
                 print(json.dumps({'symbol':symbol,'state':state,'selected_files':len(links)}),flush=True)
             except (requests.RequestException,ValueError,OSError) as exc:
                 code=exc.response.status_code if isinstance(exc,requests.HTTPError) else None
                 state='BLOCKED' if code in {401,403,429} else 'SOURCE_REVIEW'
-                db.execute('INSERT OR REPLACE INTO issuers VALUES(?,?,?,?,?)',(symbol,state,None,f'{type(exc).__name__}: {str(exc)[:180]}',now()));db.commit();failures+=1
+                db.execute('INSERT OR REPLACE INTO issuers VALUES(?,?,?,?,?)',(symbol,state,retained_metadata,f'{type(exc).__name__}: {str(exc)[:180]}',now()));db.commit();failures+=1
                 print(json.dumps({'symbol':symbol,'state':state,'reason':str(exc)[:100]}),flush=True)
                 if state=='BLOCKED' or failures>=3:break
             finally:

@@ -25,10 +25,6 @@
 	<dict>
 		<key>Resources/Assets.car</key>
 		<dict>
-			<key>hash</key>
-			<data>
-			OII6VSiIlzCgEuyYAh8BDOhjOZE=
-			</data>
 			<key>hash2</key>
 			<data>
 			Rpn0xOzw5hIlzilJOWf2MXLppK/3HeT4Aw1ScEqI+Z4=
@@ -36,10 +32,6 @@
 		</dict>
 		<key>Resources/Scripts/main.scpt</key>
 		<dict>
-			<key>hash</key>
-			<data>
-			EuJeIlq4YAhoYeQDcQqQzfaRGRo=
-			</data>
 			<key>hash2</key>
 			<data>
 			80W24Z1sno7FCWdSqgGPzOqUDFoDmQO3pVH05mXrjf8=
@@ -47,10 +39,6 @@
 		</dict>
 		<key>Resources/applet.icns</key>
 		<dict>
-			<key>hash</key>
-			<data>
-			CymnISHkDGTpYC+B2UFbK274PTM=
-			</data>
 			<key>hash2</key>
 			<data>
 			cKwKNJdw/Q4LBp/l8/UitT/9YdrYnCAn+tJUUoKMXaY=
@@ -58,10 +46,6 @@
 		</dict>
 		<key>Resources/applet.rsrc</key>
 		<dict>
-			<key>hash</key>
-			<data>
-			eJ3aQbt5cszA3OiVpvxQVhVrrmU=
-			</data>
 			<key>hash2</key>
 			<data>
 			xaCSnguwy/87WzZ/J5XvvUUA9lgQxBoX+8IydHbue6Y=

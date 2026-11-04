@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { getCompanyFinancials, type CompanyFinancials } from "@/lib/api";
+import { getCompanyFinancials, getFinancialSources, type CompanyFinancials } from "@/lib/api";
 import { compareFinancialSources } from "@/lib/research-card-metrics";
 import { formatFinancialValue, financialExactValue } from "@/lib/financial-format";
 import { displayResearchDate } from "@/lib/research-snapshot";
@@ -13,7 +13,12 @@ export function FinancialSourceComparison({data}:{data:CompanyFinancials}) {
   async function read() {
     if(loading||reference)return;
     setLoading(true);setError(false);
-    try{setReference(await getCompanyFinancials(data.symbol));}catch{setError(true);}finally{setLoading(false);}
+    try{
+      const sources=await getFinancialSources(data.symbol);
+      const provider=sources.sources.find(item=>item.source==="Yahoo Finance"&&item.currency===data.currency) || sources.sources.find(item=>item.source==="Yahoo Finance");
+      if(!provider)throw new Error("No saved provider partition");
+      setReference(await getCompanyFinancials(data.symbol,provider.id));
+    }catch{setError(true);}finally{setLoading(false);}
   }
   return <details className="mt-3 rounded-lg border p-3" style={{borderColor:"var(--border)"}} onToggle={event=>{if(event.currentTarget.open)void read();}}>
     <summary className="min-h-11 cursor-pointer text-sm font-semibold">Compare with saved provider figures</summary>

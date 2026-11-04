@@ -197,10 +197,10 @@ def get_financial_health(symbol, source_id=None):
     from sqlalchemy import text
     from zoneinfo import ZoneInfo
     from app.db.base import engine
-    from app.engines.research.financial_history import load_history, load_selected_history, safe_symbol, list_history_sources
+    from app.engines.research.financial_history import load_history, load_preferred_history, load_selected_history, safe_symbol, list_history_sources
     from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
     symbol=safe_symbol(symbol)
-    fin=load_selected_history(symbol,source_id) if source_id else load_history(symbol)
+    fin=load_selected_history(symbol,source_id) if source_id else load_preferred_history(symbol)
     if source_id and fin is None:raise LookupError('Saved financial source is unavailable for this stock.')
     now=datetime.now(UTC);today=now.astimezone(ZoneInfo('Asia/Kolkata')).date()
     try:

@@ -171,3 +171,49 @@ def test_official_download_ledger_is_separate_from_statement_coverage(tmp_path, 
     assert report['states'] == {'DOWNLOADED': 1, 'BLOCKED': 1}
     assert report['symbols'] == ['TCS']
     assert 'not reviewed' in report['note']
+
+
+def test_preferred_source_uses_one_consolidated_official_partition(monkeypatch):
+    monkeypatch.setattr(history,'list_history_sources',lambda symbol:[
+        {'source':'Yahoo Finance','basis':'UNDECLARED','currency':'INR','latest_period':'2026-09-30','periods':8},
+        {'source':'NSE official structured · IND_AS','basis':'STANDALONE','currency':'INR','latest_period':'2026-09-30','periods':20},
+        {'source':'NSE official structured · IND_AS','basis':'CONSOLIDATED','currency':'INR','latest_period':'2026-06-30','periods':16}])
+    monkeypatch.setattr(history,'load_history',lambda symbol,**partition:partition)
+    assert history.load_preferred_history('TCS')=={'source':'NSE official structured · IND_AS','basis':'CONSOLIDATED','currency':'INR'}
+
+
+def test_structured_collection_reads_existing_ledger_without_creating_missing_stores(tmp_path, monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(history,'archive_root',lambda:tmp_path)
+    db=sqlite3.connect(tmp_path/'official-structured.sqlite3')
+    db.execute('CREATE TABLE documents(symbol TEXT,state TEXT)')
+    db.executemany('INSERT INTO documents VALUES(?,?)',[('TCS','DOWNLOADED'),('TCS','QUEUED'),('INFY','IDENTITY_REVIEW')]);db.commit();db.close()
+    report=history.structured_collection_status()
+    assert report['stores']['NSE']['states']=={'DOWNLOADED':1,'QUEUED':1,'IDENTITY_REVIEW':1}
+    assert report['stores']['NSE']['symbols']==1
+    assert report['stores']['normalization']['status']=='UNAVAILABLE'
+    assert not (tmp_path/'official-normalization.sqlite3').exists()
+
+
+@pytest.mark.skipif(os.getenv('JOVADO_FINANCIAL_INTEGRATION_TESTS') != '1',reason='Explicit local PostgreSQL integration run only')
+def test_official_partial_revision_does_not_relabel_previous_file_values(tmp_path,monkeypatch):
+    monkeypatch.setenv('JOVADO_FINANCIAL_DATA_DIR',str(tmp_path))
+    symbol='ZZOFFICIALTEST';source='NSE official structured · IND_AS'
+    def report(day,metrics):
+        from app.engines.research.official_financial_xbrl import VERSION
+        return {'symbol':symbol,'source':source,'currency':'INR','retrieved_at':f'2026-10-{day}T01:00:00+00:00','reported_on':f'2026-10-{day}',
+                'normalization_version':VERSION,
+                'statements':{'annual_income':statement(['2026-03-31'],**metrics),
+                              'annual_balance':statement(['2026-09-30'],Total_Assets=[100])}}
+    try:
+        history.save_capture(report('20',{'Total_Revenue':[100],'Net_Income':[10]}),basis='CONSOLIDATED')
+        history.save_capture(report('21',{'Net_Income':[11]}),basis='CONSOLIDATED')
+        saved=history.load_history(symbol,source=source,basis='CONSOLIDATED',currency='INR')
+        assert saved['statements']['annual_income']['rows']==[{'label':'Net Income','values':[11]}]
+        assert saved['statements']['annual_balance']['status']=='UNAVAILABLE'
+        with history.engine.connect() as conn:
+            assert conn.execute(text('SELECT count(*) FROM india.financial_statement_versions WHERE symbol=:s'),{'s':symbol}).scalar()==3
+    finally:
+        with history.engine.begin() as conn:
+            conn.execute(text('DELETE FROM india.financial_statement_versions WHERE symbol=:s'),{'s':symbol})
+            conn.execute(text('DELETE FROM india.financial_source_captures WHERE symbol=:s'),{'s':symbol})
