@@ -21,6 +21,7 @@ from app.domains.chart_intelligence.contracts import (
     FrozenAnalysisInput,
     ProviderKind as SourceProviderKind,
     SeriesStatus,
+    SessionWindowMetadata,
     Timeframe as SourceTimeframe,
 )
 from app.domains.chart_intelligence.providers import DataGateway
@@ -76,6 +77,7 @@ class AcquiredResearchSnapshot(ContractModel):
     snapshot: CanonicalMarketSnapshot
     market_session_state: MarketSessionState
     acquisitions: tuple[ResearchTimeframeAcquisition, ...]
+    session_window: SessionWindowMetadata | None = None
 
 
 _TIMEFRAME_MAP = {
@@ -440,9 +442,13 @@ def _acquisitions(frozen: FrozenSnapshot) -> tuple[ResearchTimeframeAcquisition,
 class UpstoxResearchSnapshotService:
     """Acquire closed candle facts and convert them to Research v2 contracts."""
 
-    def __init__(self, client: UpstoxCandleClient, instruments: Mapping[str, str]):
+    def __init__(self, client: UpstoxCandleClient, instruments: Mapping[str, str], *, session_policy=None):
         self._client = client
         self._instruments = {symbol.upper(): key for symbol, key in instruments.items()}
+        if session_policy is None:
+            from app.services.equity_session_membership import archived_session_policy
+            session_policy = archived_session_policy()
+        self._session_policy = session_policy
 
     def acquire(
         self,
@@ -466,18 +472,22 @@ class UpstoxResearchSnapshotService:
         adapter = UpstoxChartIntelligenceAdapter(
             self._client,
             MappingInstrumentKeyResolver({instrument_key: instrument_key}),
+            session_policy=self._session_policy,
         )
         frozen = assemble_frozen_snapshot(
             DataGateway({SourceProviderKind.UPSTOX: adapter}),
             instrument=source_instrument,
             as_of=as_of,
         )
+        daily_calendar = self._session_policy.calendar(normalized_symbol, calendar, daily_finality=True, instrument_type=source_instrument.instrument_type) if calendar is not None else None
+        continuous_calendar = self._session_policy.calendar(normalized_symbol, calendar, instrument_type=source_instrument.instrument_type) if calendar is not None else None
         return AcquiredResearchSnapshot(
             snapshot=convert_raw_acquisition_snapshot(
                 frozen.analysis_input,
                 instrument_key=instrument_key,
-                calendar=calendar,
+                calendar=daily_calendar,
             ),
-            market_session_state=market_session_state(as_of, calendar),
+            market_session_state=market_session_state(as_of, continuous_calendar),
             acquisitions=_acquisitions(frozen),
+            session_window=next((s.session_window for s in frozen.analysis_input.series if s.timeframe == SourceTimeframe.FIFTEEN_MINUTES), None),
         )

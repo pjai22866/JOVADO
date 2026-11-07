@@ -15,6 +15,8 @@ REGULAR_CLOSE = time(15, 30)
 CM_2026_HOLIDAY_CIRCULAR = "https://nsearchives.nseindia.com/content/circulars/CMTR71775.pdf"
 CM_2026_ELECTION_ADDENDUM = "https://nsearchives.nseindia.com/content/circulars/CMTR72260.pdf"
 CM_2026_BUDGET_SESSION = "https://nsearchives.nseindia.com/content/circulars/CMTR72349.pdf"
+CM_2026_MUHURAT_DATE = date(2026, 11, 8)
+CM_2026_MUHURAT = "https://nsearchives.nseindia.com/content/circulars/CMTR76941.pdf"
 NSE_HOLIDAY_PAGE = "https://www.nseindia.com/resources/exchange-communication-holidays"
 
 
@@ -72,8 +74,8 @@ _ELECTION_HOLIDAY_2026 = CalendarHoliday(
 
 NSE_CM_2026 = NseCalendarManifest(
     year=2026,
-    schedule_version="NSE-CM-2026-CMTR71775+72260+72349@2026-09-08",
-    verified_on=date(2026, 9, 8),
+    schedule_version="NSE-CM-2026-CMTR71775+72260+72349+76941@2026-11-07",
+    verified_on=date(2026, 11, 7),
     holidays=tuple(
         sorted(
             (
@@ -98,18 +100,19 @@ NSE_CM_2026 = NseCalendarManifest(
             opens_at=REGULAR_OPEN,
             closes_at=REGULAR_CLOSE,
         ),
-    ),
-    pending_special_sessions=(
         SpecialSessionNotice(
-            trading_date=date(2026, 11, 8),
-            description="Diwali Muhurat trading; exact timings pending official circular",
-            source_ref=CM_2026_HOLIDAY_CIRCULAR,
+            trading_date=CM_2026_MUHURAT_DATE,
+            description="Diwali Muhurat trading, exchange-wide continuous envelope",
+            source_ref=CM_2026_MUHURAT,
+            opens_at=time(14, 20),
+            closes_at=time(15, 30),
         ),
     ),
     source_refs=(
         CM_2026_HOLIDAY_CIRCULAR,
         CM_2026_ELECTION_ADDENDUM,
         CM_2026_BUDGET_SESSION,
+        CM_2026_MUHURAT,
         NSE_HOLIDAY_PAGE,
     ),
 )

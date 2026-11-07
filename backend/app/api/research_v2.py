@@ -74,7 +74,15 @@ from app.domains.research_v2.orchestrator import (
     build_canonical_research_report,
 )
 
+from app.domains.research_v2.execution_replay import ExecutionReplayRequest, ExecutionReplayResult, replay_plan
+
 router = APIRouter(prefix="/api/v1/research-v2", tags=["research-v2"])
+
+
+@router.post("/execution-replay", response_model=ExecutionReplayResult)
+def execution_replay(value: ExecutionReplayRequest) -> ExecutionReplayResult:
+    """Offline hypothetical replay using supplied evidence and explicit assumptions."""
+    return replay_plan(value.release, value.candles)
 
 
 @router.post("/report", response_model=CanonicalResearchReport)

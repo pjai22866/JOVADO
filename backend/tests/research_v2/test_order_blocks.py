@@ -144,7 +144,7 @@ def test_api_is_deterministic_and_has_no_score_or_trade_signal() -> None:
     response = TestClient(app).post("/api/v1/research-v2/order-blocks", json=canonical.model_dump(mode="json"))
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-order-blocks-1.0.0"
+    assert payload["engine_version"] == "jovado-order-blocks-1.0.1"
     assert payload["trade_authorization"] is False
     serialized = str(payload).lower()
     assert "score" not in serialized and "confidence" not in serialized
@@ -154,3 +154,14 @@ def test_clean_room_order_block_module_has_no_legacy_import() -> None:
     source = (Path(__file__).parents[2] / "app/domains/research_v2/order_blocks.py").read_text(encoding="utf-8")
     assert "app.engines" not in source
     assert "app.domains.chart_intelligence" not in source
+
+
+def test_incomplete_reaction_window_does_not_release_grade_or_use_touch_wick():
+    item = frame(MarketTimeframe.HOURLY, [105.0]*8, half_range=0.5)
+    bars = list(item.confirmed_candles)
+    bars[6] = bars[6].model_copy(update={"open":Decimal("102"), "high":Decimal("120"), "low":Decimal("101"), "close":Decimal("102")})
+    item = item.model_copy(update={"confirmed_candles":tuple(bars)})
+    state, reaction, _ = _reaction_and_state(OrderBlockDirection.BULLISH,100,102,99.7,5,item,[2.0]*8,DEFAULT_ORDER_BLOCK_CONFIG)
+    assert state == OrderBlockLifecycle.MIDPOINT_REACHED
+    assert reaction.outcome_at is None
+    assert reaction.favorable_excursion_atr == 0

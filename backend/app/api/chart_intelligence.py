@@ -39,6 +39,7 @@ from app.domains.research_v2.nse_calendar import (
     nse_capital_market_manifest,
 )
 from app.integrations.market_data.upstox_live import UpstoxLiveCandleService
+from app.services.equity_session_membership import database_session_policy
 
 router = APIRouter(prefix="/api/v1/chart-intelligence", tags=["chart-intelligence"])
 
@@ -81,12 +82,21 @@ def _access_token_source(db: Session) -> _ResolvedAccessTokenSource:
     )
 
 
-def _session_clock_state(now: datetime) -> str:
+def _session_clock_state(now: datetime, symbol: str | None = None) -> str:
     ist_now = now.astimezone(ZoneInfo("Asia/Kolkata"))
     try:
         calendar = build_nse_capital_market_calendar(ist_now.year)
     except ValueError:
         return "EXPECTED_CLOSED"
+    if symbol:
+        from app.services.equity_session_membership import archived_session_policy
+        try:
+            session = archived_session_policy().resolve(symbol, ist_now.date())
+        except ValueError:
+            return 'EXPECTED_CLOSED'
+        if session.membership.eligible is None and session.continuous_close <= ist_now < session.daily_final_at:
+            return 'UNKNOWN'
+        return 'EXPECTED_OPEN' if session.opens_at <= ist_now < session.continuous_close else 'EXPECTED_CLOSED'
     return "EXPECTED_OPEN" if calendar.is_open_at(ist_now) else "EXPECTED_CLOSED"
 
 
@@ -151,6 +161,7 @@ def analyze_live_chart_intelligence(
     adapter = UpstoxChartIntelligenceAdapter(
         HttpUpstoxCandleClient(token_source),
         MappingInstrumentKeyResolver({instrument.instrument_id: instrument_key}),
+        session_policy=database_session_policy(db),
     )
     snapshot = assemble_frozen_snapshot(
         DataGateway({ProviderKind.UPSTOX: adapter}),
@@ -177,7 +188,7 @@ def chart_intelligence_live_quote(
         return {
             "symbol": symbol,
             "status": "TOKEN_REQUIRED",
-            "session_clock_state": _session_clock_state(now),
+            "session_clock_state": _session_clock_state(now, symbol),
             "message": "Generate and save a fresh Upstox access token to enable live LTP.",
         }
     try:
@@ -186,7 +197,7 @@ def chart_intelligence_live_quote(
         return {
             "symbol": symbol,
             "status": "UNAVAILABLE",
-            "session_clock_state": _session_clock_state(now),
+            "session_clock_state": _session_clock_state(now, symbol),
             "message": f"Instrument catalogue unavailable ({type(exc).__name__}).",
         }
     if instrument_key is None:
@@ -200,7 +211,7 @@ def chart_intelligence_live_quote(
         return {
             "symbol": symbol,
             "status": "TOKEN_INVALID" if token_invalid else "UNAVAILABLE",
-            "session_clock_state": _session_clock_state(now),
+            "session_clock_state": _session_clock_state(now, symbol),
             "message": (
                 "Saved Upstox token is expired or invalid. Generate a fresh token to restore live LTP."
                 if token_invalid
@@ -213,7 +224,7 @@ def chart_intelligence_live_quote(
     return {
         "symbol": symbol,
         "status": "LIVE",
-        "session_clock_state": _session_clock_state(now),
+        "session_clock_state": _session_clock_state(now, symbol),
         "ltp": quote.last_price,
         "previous_close": quote.previous_close,
         "change": round(change, 2) if change is not None else None,
@@ -268,7 +279,7 @@ def chart_intelligence_live_candle(
         raise HTTPException(status_code=404, detail=f"NSE equity symbol {symbol} was not found.")
 
     try:
-        return UpstoxLiveCandleService(HttpUpstoxCandleClient(token_source)).fetch(
+        return UpstoxLiveCandleService(HttpUpstoxCandleClient(token_source), session_policy=database_session_policy(db)).fetch(
             symbol=symbol,
             instrument_key=instrument_key,
             timeframe=value.timeframe,

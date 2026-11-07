@@ -54,7 +54,7 @@ def test_daily_response_returns_no_developing_bar_after_market_close() -> None:
         instrument_key=INSTRUMENT_KEY,
         timeframe=MarketTimeframe.DAILY,
         rows=(_row(day, time(0), close=103),),
-        observed_at=_at(day, time(15, 31)),
+        observed_at=_at(day, time(15, 36)),
     )
 
     assert response.status == LivePulseStatus.MARKET_CLOSED

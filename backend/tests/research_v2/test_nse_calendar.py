@@ -54,12 +54,14 @@ def test_union_budget_sunday_is_an_actual_special_trading_session() -> None:
     assert session.closes_at == datetime(2026, 2, 1, 15, 30, tzinfo=IST)
 
 
-def test_pending_muhurat_timing_is_exposed_without_inventing_a_session() -> None:
+def test_muhurat_session_uses_verified_exchange_hours() -> None:
     calendar = build_nse_capital_market_calendar(2026)
     period = calendar.period_window(MarketTimeframe.WEEKLY, date(2026, 11, 6))
 
-    assert period.pending_special_session_dates == (date(2026, 11, 8),)
-    assert calendar.session_for(date(2026, 11, 8)) is None
+    assert period.pending_special_session_dates == ()
+    session = calendar.session_for(date(2026, 11, 8))
+    assert session.opens_at == datetime(2026, 11, 8, 14, 20, tzinfo=IST)
+    assert session.closes_at == datetime(2026, 11, 8, 15, 30, tzinfo=IST)
 
 
 def test_session_clock_respects_holiday_and_special_sunday() -> None:
@@ -76,7 +78,8 @@ def test_calendar_manifest_endpoint_exposes_sources_and_pending_session() -> Non
     payload = response.json()
     assert payload["schedule_version"].startswith("NSE-CM-2026-")
     assert len(payload["holidays"]) == 16
-    assert payload["pending_special_sessions"][0]["trading_date"] == "2026-11-08"
+    assert payload["pending_special_sessions"] == []
+    assert any(session["trading_date"] == "2026-11-08" for session in payload["special_sessions"])
     assert all(source.startswith("https://") for source in payload["source_refs"])
 
 

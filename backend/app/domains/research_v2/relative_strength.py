@@ -438,8 +438,15 @@ def analyze_timeframe_relative_strength(
                 f"benchmark_adjustment:{benchmark_frame.source.adjustment_mode.value}",
             ),
         )
-    benchmark_by_end = {candle.end_at: candle for candle in benchmark_frame.confirmed_candles}
-    aligned = [(candle, benchmark_by_end[candle.end_at]) for candle in stock_frame.confirmed_candles if candle.end_at in benchmark_by_end]
+    # Reported daily/weekly/monthly closes may finalize at different clock times
+    # for CAS cash stocks and benchmarks. Match the trading period, never shift
+    # an intraday bar or use an unconfirmed benchmark.
+    def alignment_key(candle):
+        if stock_frame.timeframe in {MarketTimeframe.DAILY, MarketTimeframe.WEEKLY, MarketTimeframe.MONTHLY}:
+            return candle.end_at.date()
+        return candle.end_at
+    benchmark_by_end = {alignment_key(candle): candle for candle in benchmark_frame.confirmed_candles}
+    aligned = [(candle, benchmark_by_end[alignment_key(candle)]) for candle in stock_frame.confirmed_candles if alignment_key(candle) in benchmark_by_end]
     minimum = config.short_window + 1
     if len(aligned) < minimum:
         return TimeframeRelativeStrength(

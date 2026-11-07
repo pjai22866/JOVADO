@@ -6,6 +6,9 @@ calculate trading setups, invent missing context, or contain market formulas.
 
 from __future__ import annotations
 
+from app.domains.research_v2.simple_support_resistance import VERSION as SIMPLE_SR_VERSION, SimpleSupportResistanceReport, analyze_simple_support_resistance
+from app.domains.research_v2.level_validation import LevelValidationReport, validate_level_calculations
+
 from datetime import date, datetime
 from enum import StrEnum
 from hashlib import sha256
@@ -281,6 +284,8 @@ class CanonicalResearchReport(ContractModel):
     timeframe_coverage: tuple[TimeframeCoverage, ...]
     sections: tuple[ResearchSectionSummary, ...]
     reports: ResearchReports
+    simple_support_resistance: SimpleSupportResistanceReport | None = None
+    level_validation: LevelValidationReport | None = None
     trade_setup: TradeSetupGate
     strategy_registry: MultiStrategySetupReport
     quality_flags: tuple[str, ...] = ()
@@ -288,6 +293,14 @@ class CanonicalResearchReport(ContractModel):
 
     @model_validator(mode="after")
     def validate_report_lineage(self) -> CanonicalResearchReport:
+        if self.simple_support_resistance is not None and self.simple_support_resistance.snapshot_id != self.snapshot_id:
+            raise ValueError("simple zones must describe this snapshot")
+        if self.level_validation is not None and (
+            self.level_validation.snapshot_id != self.snapshot_id
+            or self.level_validation.level_report_id != self.reports.support_resistance.report_id
+            or tuple(item.timeframe for item in self.level_validation.timeframes) != TIMEFRAME_ORDER
+        ):
+            raise ValueError("level validation must describe this snapshot and level report")
         if tuple(item.timeframe for item in self.timeframe_coverage) != TIMEFRAME_ORDER:
             raise ValueError("timeframe coverage must use canonical timeframe order")
         if tuple(item.name for item in self.sections) != SECTION_ORDER:
@@ -735,6 +748,7 @@ def build_canonical_research_report(
 
     report_id = _stable_id(
         RESEARCH_ORCHESTRATOR_VERSION,
+        SIMPLE_SR_VERSION,
         snapshot.snapshot_id,
         request.market_session_state.value,
         *(item.report_id or f"missing:{item.name.value}" for item in summaries),
@@ -755,6 +769,8 @@ def build_canonical_research_report(
         timeframe_coverage=_timeframe_coverage(snapshot),
         sections=summaries,
         reports=reports,
+        simple_support_resistance=analyze_simple_support_resistance(snapshot),
+        level_validation=validate_level_calculations(snapshot, reports.support_resistance),
         trade_setup=trade_setup,
         strategy_registry=strategy_registry,
         quality_flags=tuple(quality_flags),

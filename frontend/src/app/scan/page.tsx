@@ -1,5 +1,6 @@
 "use client";
 
+import { ScreenerLibrarySection } from "@/components/scan/ScreenerLibrarySection";
 import { useState } from "react";
 import { ScanSubTabs, type ScanTabLabel } from "@/components/scan/ScanSubTabs";
 import { ScanHubSection } from "@/components/scan/ScanHubSection";
@@ -9,7 +10,7 @@ import { ScannerWorkspaceSection } from "@/components/scan/ScannerWorkspaceSecti
 import { GcdCycleSection } from "@/components/scan/GcdCycleSection";
 
 export default function ScanPage() {
-  const [activeTab, setActiveTab] = useState<ScanTabLabel>("Scan Hub");
+  const [activeTab, setActiveTab] = useState<ScanTabLabel>("Screener");
 
   return (
     <div className="mx-auto max-w-[1800px] space-y-6 px-6 py-8">
@@ -19,6 +20,7 @@ export default function ScanPage() {
 
       <ScanSubTabs activeTab={activeTab} onTabChange={setActiveTab} />
 
+      {activeTab === "Screener" && <ScreenerLibrarySection />}
       {activeTab === "Scan Hub" && <ScanHubSection />}
       {activeTab === "GCD Cycles" && <GcdCycleSection />}
       {activeTab === "Scanner Workspace" && <ScannerWorkspaceSection />}

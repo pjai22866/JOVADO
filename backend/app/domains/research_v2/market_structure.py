@@ -648,8 +648,11 @@ def _layer_assessment(
     projected: ProjectedExternalSwing | None,
     config: MarketStructureConfig,
 ) -> StructureLayerAssessment:
-    points = points[-config.max_swings_per_layer :]
+    # Retention limits apply to presentation, not to the causal event replay.
+    # Dropping earlier swings first resets last_direction and can turn a
+    # historical CHOCH into BOS as newer swings push it out of the window.
     events, wicks = _events_and_wicks(candles, atr_series, points, layer, config)
+    points = points[-config.max_swings_per_layer :]
     events = events[-config.max_events_per_layer :]
     wicks = wicks[-config.max_events_per_layer :]
     latest_high, previous_high = _latest_pair(points, SwingKind.HIGH)

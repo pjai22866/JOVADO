@@ -121,7 +121,7 @@ def test_api_is_deterministic_and_never_issues_trade_signal() -> None:
     response = TestClient(app).post("/api/v1/research-v2/fair-value-gaps", json=canonical.model_dump(mode="json"))
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-fvg-1.0.0"
+    assert payload["engine_version"] == "jovado-fvg-1.0.1"
     assert payload["trade_authorization"] is False
     assert "score" not in str(payload).lower()
 
@@ -130,3 +130,16 @@ def test_clean_room_fvg_module_has_no_legacy_import() -> None:
     source = (Path(__file__).parents[2] / "app/domains/research_v2/fair_value_gaps.py").read_text(encoding="utf-8")
     assert "app.engines" not in source
     assert "app.domains.chart_intelligence" not in source
+
+
+def test_inversion_retest_beyond_buffer_preserves_first_break():
+    from app.domains.research_v2.fair_value_gaps import _history_state, DEFAULT_FAIR_VALUE_GAP_CONFIG
+    for direction, closes, highs, lows in (
+        (FvgDirection.BULLISH, [99, 98], [99.5, 100.5], [98.5, 97.5]),
+        (FvgDirection.BEARISH, [103, 104], [103.5, 104.5], [102.5, 101.5]),
+    ):
+        item = frame(MarketTimeframe.HOURLY, closes, half_range=0.5)
+        bars = tuple(c.model_copy(update={"high":Decimal(str(h)), "low":Decimal(str(l))}) for c,h,l in zip(item.confirmed_candles,highs,lows))
+        result = _history_state(direction, 100, 102, bars, 0, [1.0, 1.0], DEFAULT_FAIR_VALUE_GAP_CONFIG)
+        assert result[0] == FvgLifecycle.INVERTED
+        assert result[-2:] == (0, 1)

@@ -425,14 +425,6 @@ def _hierarchy(sources: list[LevelSourceEvidence]) -> LevelHierarchy:
     return LevelHierarchy.TACTICAL
 
 
-def _role_from_side(close: float, lower: float, upper: float, fallback: LevelRole) -> LevelRole:
-    if close > upper:
-        return LevelRole.SUPPORT
-    if close < lower:
-        return LevelRole.RESISTANCE
-    return fallback
-
-
 def _volume_ratio(candles: tuple[CanonicalCandle, ...], index: int) -> Decimal | None:
     if candles[index].volume is None:
         return None
@@ -453,9 +445,11 @@ def _reactions(
     config: SupportResistanceConfig,
 ) -> list[LevelReaction]:
     candles, result = frame.confirmed_candles, []
-    index, last_side = confirmed_index + 1, origin_role
+    index = confirmed_index + 1
+    breaks = _breaks(zone_id, frame, lower, upper, origin_role, confirmed_index, atrs, config)
     while index < len(candles):
-        last_side = _role_from_side(float(candles[index - 1].close), lower, upper, last_side)
+        prior_breaks = [event for event in breaks if event.confirmed_at < candles[index].end_at]
+        last_side = prior_breaks[-1].potential_new_role if prior_breaks else origin_role
         entry = candles[index]
         if float(entry.high) < lower or float(entry.low) > upper:
             index += 1
@@ -491,7 +485,12 @@ def _reactions(
                 wick = wick or (float(candle.high) > boundary and float(candle.close) <= boundary)
                 if departure_index is None and float(candle.close) <= lower - atr * float(config.valid_reaction_atr):
                     departure_index = outcome_index
-        resolution = failure_index if failure_index is not None else departure_index if departure_index is not None else window_end
+        # Strength/wick classification observes the whole reaction window.
+        # Do not date it at an earlier departure, or publish a partial window
+        # that can change when later confirmed candles arrive.
+        if failure_index is None and index + config.reaction_window_bars >= len(candles):
+            break
+        resolution = failure_index if failure_index is not None else window_end
         if failed:
             kind = ReactionKind.FAILED_REACTION
         elif wick:
@@ -523,6 +522,11 @@ def _reactions(
                 close_crossed_invalidation=failed,
             )
         )
+        if failed:
+            # A confirmed break can be followed immediately by an opposite-
+            # side retest. Do not skip that retest while seeking another exit.
+            index = resolution + 1
+            continue
         scan = resolution + 1
         while scan < len(candles):
             close = float(candles[scan].close)
@@ -576,7 +580,7 @@ def _breaks(
     return result
 
 
-def _weakening(reactions: list[LevelReaction], frame: TimeframeSnapshot, lower: float, upper: float, config: SupportResistanceConfig) -> tuple[str, ...]:
+def _weakening(reactions: list[LevelReaction], frame: TimeframeSnapshot, lower: float, upper: float, config: SupportResistanceConfig, confirmed_index: int = 0) -> tuple[str, ...]:
     flags: list[str] = []
     if len(reactions) >= 3:
         moves = [float(item.favorable_excursion_atr) for item in reactions[-3:]]
@@ -587,7 +591,7 @@ def _weakening(reactions: list[LevelReaction], frame: TimeframeSnapshot, lower: 
         gaps = [b.entry_index - a.entry_index for a, b in zip(recent, recent[1:])]
         if gaps[0] > gaps[1] > gaps[2]:
             flags.append("test_intervals_compressing")
-    inside = sum(lower <= float(c.close) <= upper for c in frame.confirmed_candles[-config.weakening_inside_lookback:])
+    inside = sum(lower <= float(c.close) <= upper for c in frame.confirmed_candles[max(confirmed_index + 1, len(frame.confirmed_candles) - config.weakening_inside_lookback):])
     if inside >= config.weakening_inside_closes:
         flags.append("repeated_recent_closes_inside_zone")
     if len(reactions) >= 2 and all(item.kind == ReactionKind.WEAK_REACTION for item in reactions[-2:]):
@@ -645,17 +649,21 @@ def _live_probe(frame: TimeframeSnapshot, role: LevelRole, lower: float, upper: 
 
 
 def _lifecycle(origin: LevelRole, current: LevelRole, reactions: list[LevelReaction], breaks: list[LevelBreakEvidence], weakening: tuple[str, ...], inside: bool, final_at: datetime, probe: LiveLevelProbe | None) -> LevelLifecycle:
+    # Confirmed breaks survive a return inside the zone and live probes.
+    # Every flip, including a flip back to the original role, needs a retest.
+    if len(breaks) >= 3:
+        return LevelLifecycle.RETIRED
+    if breaks:
+        event = breaks[-1]
+        held = any(r.role_at_test == current and r.entered_at > event.confirmed_at
+                   and r.resolved_at <= final_at
+                   and r.kind in {ReactionKind.STRONG_REACTION, ReactionKind.VALID_REACTION, ReactionKind.WICK_SWEEP_RECLAIM}
+                   for r in reactions)
+        if not held:
+            return LevelLifecycle.BROKEN if event.confirmed_at == final_at else LevelLifecycle.ROLE_FLIP_PENDING
+        return LevelLifecycle.FLIPPED_SUPPORT if current == LevelRole.SUPPORT else LevelLifecycle.FLIPPED_RESISTANCE
     if probe is not None and probe.state == LiveLevelState.PENDING_CLOSE_BREAK:
         return LevelLifecycle.BREAK_PENDING
-    if current != origin:
-        event = next((item for item in reversed(breaks) if item.potential_new_role == current), None)
-        if event is not None:
-            held = any(r.role_at_test == current and r.entered_at > event.confirmed_at and r.kind in {ReactionKind.STRONG_REACTION, ReactionKind.VALID_REACTION, ReactionKind.WICK_SWEEP_RECLAIM} for r in reactions)
-            if held:
-                return LevelLifecycle.FLIPPED_SUPPORT if current == LevelRole.SUPPORT else LevelLifecycle.FLIPPED_RESISTANCE
-            if event.confirmed_at == final_at:
-                return LevelLifecycle.BROKEN
-            return LevelLifecycle.ROLE_FLIP_PENDING
     if inside:
         return LevelLifecycle.TESTING
     if weakening:
@@ -665,8 +673,6 @@ def _lifecycle(origin: LevelRole, current: LevelRole, reactions: list[LevelReact
         return LevelLifecycle.ESTABLISHED
     if held_count == 1:
         return LevelLifecycle.HELD
-    if len(breaks) >= 3:
-        return LevelLifecycle.RETIRED
     return LevelLifecycle.FRESH
 
 
@@ -674,12 +680,12 @@ def _build_zone(group: list[_Candidate], frame: TimeframeSnapshot, atrs: list[fl
     sources = sorted((item.evidence for item in group), key=lambda item: (item.confirmed_at, item.source_id))
     lower, upper, center = _zone_bounds(group, config)
     origin = _origin_role(sources)
-    current = _role_from_side(float(frame.confirmed_candles[-1].close), lower, upper, origin)
-    confirmed_index = min(source.confirmed_index for source in sources)
+    confirmed_index = max(source.confirmed_index for source in sources)
     zone_id = _stable_id(SUPPORT_RESISTANCE_ENGINE_VERSION, frame.timeframe, *(source.source_id for source in sources))
     reactions = _reactions(zone_id, frame, lower, upper, origin, confirmed_index, atrs, config)
     breaks = _breaks(zone_id, frame, lower, upper, origin, confirmed_index, atrs, config)
-    weakening = _weakening(reactions, frame, lower, upper, config)
+    current = breaks[-1].potential_new_role if breaks else origin
+    weakening = _weakening(reactions, frame, lower, upper, config, confirmed_index)
     final_atr = atrs[-1] or median(float(source.atr14) for source in sources)
     probe = _live_probe(frame, current, lower, upper, final_atr, config)
     lifecycle = _lifecycle(
@@ -717,7 +723,7 @@ def _build_zone(group: list[_Candidate], frame: TimeframeSnapshot, atrs: list[fl
         wick_sweep_reclaims=counts[ReactionKind.WICK_SWEEP_RECLAIM],
         latest_reaction=reactions[-1] if reactions else None,
         weakening_evidence=weakening,
-        confirmed_at=min(source.confirmed_at for source in sources),
+        confirmed_at=max(source.confirmed_at for source in sources),
         last_interaction_at=reactions[-1].entered_at if reactions else None,
         invalidation_close=rounded(lower - buffer) if current == LevelRole.SUPPORT else None,
         breakout_acceptance_close=rounded(upper + buffer) if current == LevelRole.RESISTANCE else None,

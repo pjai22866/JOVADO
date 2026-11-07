@@ -19,8 +19,8 @@ function formatTime(value: string | null | undefined) {
   }).format(new Date(value));
 }
 
-function countdown(seconds: number | null) {
-  if (seconds == null) return "Market session closed";
+function countdown(seconds: number | null, sessionVerified: boolean) {
+  if (seconds == null) return sessionVerified ? "Regular session closed" : "Session time unavailable";
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds % 60;
   return `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")} to 15m close`;
@@ -38,11 +38,13 @@ export function LiveMarketPulse({
   secondsToClose,
   latestConfirmedAt,
   latestConfirmedClose,
+  sessionVerified = false,
 }: {
   quote: LiveChartQuote;
   secondsToClose: number | null;
   latestConfirmedAt: string | null;
   latestConfirmedClose: number | null;
+  sessionVerified?: boolean;
 }) {
   const changeTone = (quote.change ?? 0) > 0 ? "positive" : (quote.change ?? 0) < 0 ? "negative" : "neutral";
   const needsToken = quote.status === "TOKEN_INVALID" || quote.status === "TOKEN_REQUIRED";
@@ -61,7 +63,7 @@ export function LiveMarketPulse({
         <div><dt>Today volume</dt><dd>{quote.volume?.toLocaleString("en-IN") ?? "—"}</dd></div>
         <div><dt>Quote checked</dt><dd>{formatTime(quote.retrieved_at)}</dd></div>
         <div><dt>Last confirmed 15m</dt><dd>{money(latestConfirmedClose)} · {formatTime(latestConfirmedAt)}</dd></div>
-        <div><dt>Next analysis</dt><dd>{countdown(secondsToClose)}</dd></div>
+        <div><dt>Next analysis</dt><dd>{countdown(secondsToClose, sessionVerified)}</dd></div>
       </dl>
       <div className={styles.livePulseRule}>
         <span><b>Live preview</b> follows LTP.</span>

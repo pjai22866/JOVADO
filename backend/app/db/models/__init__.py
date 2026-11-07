@@ -154,3 +154,4 @@ __all__ = [
     "TelegramCommandSession",
     "TelegramWatchlistState",
 ]
+from app.db.models.research_replay import ResearchReplayPlan

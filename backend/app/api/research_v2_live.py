@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import lru_cache
+import logging
 from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -12,7 +13,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.api.chart_intelligence import _access_token_source, _nse_equity_instruments
+from app.domains.chart_intelligence.contracts import SessionWindowMetadata
 from app.engines.data.upstox.instruments import fetch_nse_fno_underlying_symbols, fetch_nse_index_instruments
+from app.services.equity_session_membership import database_session_policy
 from app.domains.research_v2.relative_strength import BenchmarkSnapshot, BenchmarkKind
 from app.integrations.market_data.research_v2_context import acquire_official_events
 from app.db.base import get_db
@@ -45,6 +48,7 @@ from app.integrations.market_data.research_v2_supplemental import (
 from app.integrations.market_data.upstox import HttpUpstoxCandleClient
 from app.services.setup_monitor_store import list_recent_events, record_observation
 from app.services.research_comparison import compare_engines as _compare_engines
+from app.services.research_replay_store import ReplayHistory, load_replays, observe_replays
 
 router = APIRouter(prefix="/api/v1/research-v2", tags=["research-v2"])
 
@@ -97,6 +101,7 @@ class ResearchTimeframeChart(ContractModel):
     available: bool
     bars: tuple[ResearchChartBar, ...] = ()
     reason: str | None = None
+    quality_flags: tuple[str, ...] = ()
 
 
 class HistoricalLaneValidation(ContractModel):
@@ -118,6 +123,8 @@ class SymbolResearchResponse(ContractModel):
     comparison: dict | None = None
     context_sources: tuple[dict, ...] = ()
     historical_validation: tuple[HistoricalLaneValidation, ...] = ()
+    cash_session: SessionWindowMetadata | None = None
+    execution_history: ReplayHistory | None = None
 
 
 class SymbolMonitorResponse(ContractModel):
@@ -156,6 +163,7 @@ def _chart_projection(snapshot: CanonicalMarketSnapshot) -> tuple[ResearchTimefr
                 available=bool(bars),
                 bars=bars,
                 reason=frame.reason,
+                quality_flags=frame.quality_flags,
             )
         )
     if tuple(item.timeframe for item in output) != TIMEFRAME_ORDER:
@@ -166,9 +174,8 @@ def _chart_projection(snapshot: CanonicalMarketSnapshot) -> tuple[ResearchTimefr
 def _historical_validation(report: CanonicalResearchReport, snapshot: CanonicalMarketSnapshot) -> tuple[HistoricalLaneValidation, ...]:
     """Validate the currently released plan against candles after its entry.
 
-    The live report uses the latest confirmed candle, so this is normally OPEN
-    until later candles arrive; it becomes a concrete outcome on a historical
-    replay or a subsequent refresh.
+    This endpoint checks the current plan only. It does not persist an older
+    entry across refreshes and cannot certify fills or completed trade returns.
     """
     registry = report.strategy_registry
     output: list[HistoricalLaneValidation] = []
@@ -185,7 +192,10 @@ def _historical_validation(report: CanonicalResearchReport, snapshot: CanonicalM
             candles=frame.confirmed_candles,
             entry_index=max(0, len(frame.confirmed_candles) - 1),
         )
-        output.append(HistoricalLaneValidation(timeframe=lane.timeframe, family=candidate.family.value, direction=candidate.direction.value, outcome=result.outcome, bars_elapsed=result.bars_elapsed, note=result.note))
+        note = result.note
+        if result.outcome == HistoricalOutcome.OPEN and result.bars_elapsed == 0:
+            note = "Current plan only: no later confirmed candles are available. Entry fill, historical trade performance and costs are not verified."
+        output.append(HistoricalLaneValidation(timeframe=lane.timeframe, family=candidate.family.value, direction=candidate.direction.value, outcome=result.outcome, bars_elapsed=result.bars_elapsed, note=note))
     return tuple(output)
 
 
@@ -238,6 +248,7 @@ def get_research_snapshot_service(
     return UpstoxResearchSnapshotService(
         HttpUpstoxCandleClient(token_source),
         instruments,
+        session_policy=database_session_policy(db),
     )
 
 
@@ -336,6 +347,16 @@ def _build_symbol_research(
         )
     )
     report = CanonicalResearchReport.model_validate(_native_json(report.model_dump(mode="python")))
+    execution_history = ReplayHistory(storage="UNAVAILABLE", note="Persistent paper history is unavailable for this response; no entry fill is assumed.")
+    if db is not None:
+        try:
+            execution_history = observe_replays(db, report, acquisition.snapshot, observed_at=as_of)
+        except Exception as exc:
+            db.rollback()
+            logging.getLogger(__name__).warning("Paper-plan persistence unavailable (%s)", type(exc).__name__)
+            # Preserve the research response during migration/storage outages.
+            # Never fall back to a volatile history presented as persistent.
+            execution_history = ReplayHistory(storage="UNAVAILABLE", note="Saved paper-plan storage could not be updated. Existing observations are not replaced; retry after database health is restored.")
     return SymbolResearchResponse(
         report=report,
         supplemental=supplemental.response_view(),
@@ -344,7 +365,20 @@ def _build_symbol_research(
         comparison=_compare_engines(acquisition.snapshot, report) if value.include_comparison else None,
         context_sources=tuple(context_sources),
         historical_validation=_historical_validation(report, acquisition.snapshot),
+        cash_session=acquisition.session_window,
+        execution_history=execution_history,
     )
+
+
+@router.get("/paper-history", response_model=ReplayHistory)
+def paper_history(
+    symbol: str = Query(pattern=r"^[A-Z0-9&.-]+$", max_length=64),
+    limit: int = Query(default=12, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> ReplayHistory:
+    """Read saved plans offline, without refreshing the provider or placing orders."""
+    return load_replays(db, symbol, limit, offset)
 
 
 @router.post("/symbol-report", response_model=SymbolResearchResponse)

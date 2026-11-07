@@ -7,17 +7,15 @@ import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
 import { QuickLookChart } from "@/components/indices/QuickLookChart";
 import { TrendAnalyzerGrid } from "@/components/trend-analyzer/TrendAnalyzerGrid";
 import { TopDownSummaryBanner } from "@/components/trend-analyzer/TopDownSummaryBanner";
-import { DecisionRibbon } from "@/components/trend-analyzer/DecisionRibbon";
+import { SimpleSupportResistance } from "@/components/trend-analyzer/SimpleSupportResistance";
 import { HistoricalValidationCard } from "@/components/trend-analyzer/HistoricalValidationCard";
 import { MultiTimeframeContextMatrix } from "@/components/trend-analyzer/MultiTimeframeContextMatrix";
-import { TimeframeIntelligenceCards } from "@/components/trend-analyzer/TimeframeIntelligenceCards";
 import { UnifiedTechnicalChart } from "@/components/trend-analyzer/UnifiedTechnicalChart";
 import {
   CanonicalCoveragePanel,
   CanonicalLevelSummary,
   CanonicalSetupPanel,
   CanonicalTechnicalGrid,
-  CanonicalTopDownBanner,
   PossibleSetupGuidance,
   canonicalChartLevels,
 } from "@/components/trend-analyzer/CanonicalTechnicalWorkspace";
@@ -34,7 +32,7 @@ import {
 import type { QuicklookTimeframe } from "@/types/all-index";
 import type { StockProfileOverview } from "@/types/stock-profile";
 import type { TrendAnalysisResponse, TrendTimeframe } from "@/types/trend-analyzer";
-import type { SymbolResearchResponse } from "@/types/research-v2";
+import type { ResearchTimeframe, SymbolResearchResponse } from "@/types/research-v2";
 
 // QuickLookChart's own candle sizes now match Trend Analyzer's own
 // timeframes 1:1 (15m/1h/1d/1w/1m -- "5m" was replaced by "15m" as the
@@ -96,6 +94,7 @@ function deriveHeader(overview: StockProfileOverview | IndexValue | null, market
 
 export default function TrendAnalyzerPage() {
   const router = useRouter();
+  const [chartTimeframe, setChartTimeframe] = useState<ResearchTimeframe>("D");
   const [symbol, setSymbol] = useState<string | null>(null);
   const [market, setMarket] = useState<Market>("stock");
   const [overview, setOverview] = useState<StockProfileOverview | IndexValue | null>(null);
@@ -105,6 +104,7 @@ export default function TrendAnalyzerPage() {
   const [loading, setLoading] = useState(false);
 
   const handleSelect = useCallback((picked: string, type: Market) => {
+    setChartTimeframe("D");
     setSymbol(picked);
     setMarket(type);
     setOverview(null);
@@ -229,11 +229,11 @@ export default function TrendAnalyzerPage() {
         <GlassCard className="max-w-3xl p-5">
           <p className="text-[10px] font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Start here</p>
           <h2 className="mt-1 font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>Search a stock or index</h2>
-          <p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Choose a symbol above. JOVADO will then show the action, preferred timeframe, chart, buying or sell range, invalidation and confirmation levels first.</p>
+          <p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Choose a symbol above to see its monthly, weekly, daily, hourly and 15-minute support and resistance zones together.</p>
           <div className="mt-4 grid gap-3 text-xs sm:grid-cols-3">
             <div><strong style={{ color: "var(--text-primary)" }}>1. Search</strong><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Type the symbol or company name.</p></div>
             <div><strong style={{ color: "var(--text-primary)" }}>2. Select</strong><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Pick the matching stock or index.</p></div>
-            <div><strong style={{ color: "var(--text-primary)" }}>3. Decide</strong><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Read the setup map before opening evidence.</p></div>
+            <div><strong style={{ color: "var(--text-primary)" }}>3. Observe</strong><p className="mt-1" style={{ color: "var(--text-secondary)" }}>Compare the zones and watch how price reacts at the next test.</p></div>
           </div>
         </GlassCard>
       )}
@@ -263,10 +263,12 @@ export default function TrendAnalyzerPage() {
 
       {market === "stock" && canonicalData && header && !loading && (
         <>
-          <CanonicalTopDownBanner report={canonicalData.report} />
-          <DecisionRibbon report={canonicalData.report} />
-          <TimeframeIntelligenceCards report={canonicalData.report} />
-          <UnifiedTechnicalChart key={symbol} response={canonicalData} />
+          <SimpleSupportResistance report={canonicalData.report} onViewChart={(timeframe) => { setChartTimeframe(timeframe); document.getElementById("timeframe-chart")?.scrollIntoView({ block: "start" }); }} />
+          <UnifiedTechnicalChart simpleZones key={symbol} response={canonicalData} selectedTimeframe={chartTimeframe} onTimeframeChange={setChartTimeframe} />
+          <details className="rounded-2xl border px-5 py-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
+            <summary className="cursor-pointer text-sm font-semibold">Advanced structure &amp; paper plans · separate method</summary>
+            <p className="mt-3 text-sm" style={{ color: "var(--text-secondary)" }}>These existing strategy studies use structural levels. They do not generate the simple zones shown above.</p>
+            <div className="mt-4 space-y-4">
           <CanonicalTechnicalGrid report={canonicalData.report} />
           <CanonicalLevelSummary report={canonicalData.report} />
           <details className="rounded-2xl border px-5 py-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
@@ -278,7 +280,9 @@ export default function TrendAnalyzerPage() {
             <div className="mt-4"><CanonicalSetupPanel report={canonicalData.report} /></div>
           </details>
           <PossibleSetupGuidance report={canonicalData.report} />
-          <HistoricalValidationCard validations={canonicalData.historical_validation} />
+          <HistoricalValidationCard validations={canonicalData.historical_validation} execution={canonicalData.execution_history} />
+            </div>
+          </details>
           <details className="rounded-2xl border px-5 py-4" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}>
             <summary className="cursor-pointer text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Data coverage & availability</summary>
             <div className="mt-4"><CanonicalCoveragePanel report={canonicalData.report} /></div>
@@ -297,16 +301,9 @@ export default function TrendAnalyzerPage() {
       )}
 
       {market === "stock" && legacyData && header && !loading && (
-        <>
-          <GlassCard className="!p-4">
-            <p className="text-xs font-semibold" style={{ color: "var(--text-secondary)" }}>Showing JOVADO&apos;s saved completed-candle analysis for this scanner symbol. The live provider did not resolve it on this request.</p>
-          </GlassCard>
-          <TopDownSummaryBanner summary={legacyData.top_down_summary} />
-          <GlassCard>
-            <QuickLookChart kind={market} name={header.name} statLabel={header.statLabel} statValue={header.statValue} srLevels={srLevels} />
-          </GlassCard>
-          <TrendAnalyzerGrid data={legacyData} />
-        </>
+        <GlassCard className="!p-4">
+          <p role="status" className="text-sm" style={{ color: "var(--text-secondary)" }}>Support and resistance zones are unavailable for this symbol. Retry when confirmed history is available.</p>
+        </GlassCard>
       )}
     </div>
   );

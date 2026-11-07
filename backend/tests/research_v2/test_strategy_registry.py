@@ -90,3 +90,18 @@ def test_registry_lineage_reuses_the_canonical_evidence_reports() -> None:
         reports.candle_confirmation.report_id,
         reports.volatility_risk.report_id,
     )
+
+
+def test_released_candidate_rejects_wrong_direction_or_inconsistent_risk():
+    import pytest
+    from app.domains.research_v2.strategy_registry import StrategyCandidate
+    base = _report().strategy_registry.lanes[0].candidates[0].model_dump(mode="json")
+    base.update(direction="LONG", state="ENTRY_READY", entry_ready=True,
+        plan=dict(entry_price="100", structural_invalidation_price="96", buffered_stop_price="95",
+                  target_price="110", risk_per_share="5", reward_to_risk="2"))
+    assert StrategyCandidate.model_validate(base).entry_ready
+    for changes in ({"direction":"NEUTRAL"}, {"direction":"SHORT"},
+                    {"plan":{**base['plan'],"risk_per_share":"4"}},
+                    {"plan":{**base['plan'],"reward_to_risk":"3"}}):
+        with pytest.raises(ValueError):
+            StrategyCandidate.model_validate({**base,**changes})

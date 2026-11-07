@@ -20,8 +20,11 @@ from app.domains.chart_intelligence.contracts import (
     MarketDataRequest,
     ProviderKind,
     SeriesStatus,
+    SessionObservation,
+    SessionWindowMetadata,
     Timeframe,
 )
+from app.domains.market_data.equity_sessions import CashSession, EquitySessionPolicy
 
 HISTORICAL_CANDLE_URL = (
     "https://api.upstox.com/v3/historical-candle/"
@@ -50,8 +53,6 @@ INTRADAY_DURATIONS = {
 }
 
 IST = ZoneInfo("Asia/Kolkata")
-NSE_REGULAR_OPEN = time(9, 15)
-NSE_LAST_REGULAR_BAR_OPEN = time(15, 15)
 NSE_REGULAR_CLOSE = time(15, 30)
 
 
@@ -270,9 +271,13 @@ class HttpUpstoxCandleClient:
 class UpstoxChartIntelligenceAdapter:
     provider = ProviderKind.UPSTOX
 
-    def __init__(self, client: UpstoxCandleClient, resolver: InstrumentKeyResolver):
+    def __init__(self, client: UpstoxCandleClient, resolver: InstrumentKeyResolver, *, session_policy: EquitySessionPolicy | None = None):
         self._client = client
         self._resolver = resolver
+        if session_policy is None:
+            from app.services.equity_session_membership import archived_session_policy
+            session_policy = archived_session_policy()
+        self._session_policy = session_policy
 
     def fetch_closed_series(self, request: MarketDataRequest) -> CandleSeries:
         if request.instrument.exchange.upper() != "NSE":
@@ -340,6 +345,7 @@ class UpstoxChartIntelligenceAdapter:
                 batch=batch,
                 instrument_key=instrument_key,
                 additional_quality_flags=current_session_flags,
+                session_policy=self._session_policy,
             )
 
         duration = INTRADAY_DURATIONS[request.timeframe]
@@ -347,9 +353,26 @@ class UpstoxChartIntelligenceAdapter:
         dropped_invalid = 0
         dropped_open = 0
         duplicates = 0
+        session_observations = []
+        session_flags: set[str] = set()
         for row in batch.rows:
             try:
-                candle = _normalize_intraday_row(request.timeframe, row, duration)
+                opened_at = datetime.fromisoformat(str(row[0]))
+                if opened_at.tzinfo is None:
+                    raise ValueError('timezone required')
+                day = opened_at.astimezone(IST).date()
+                try:
+                    session = self._session_policy.resolve(request.instrument.symbol, day, instrument_type=request.instrument.instrument_type)
+                except ValueError as exc:
+                    session_flags.add(str(exc))
+                    session_observations.append(SessionObservation(provider_timestamp=opened_at, phase='UNVERIFIED_SESSION', raw_row=tuple(row)))
+                    continue
+                session_flags.update(session.flags)
+                phase = session.classify(opened_at)
+                if phase != 'CONTINUOUS':
+                    session_observations.append(SessionObservation(provider_timestamp=opened_at, phase=phase, raw_row=tuple(row)))
+                    continue
+                candle = _normalize_intraday_row(request.timeframe, row, duration, session=session)
             except (IndexError, TypeError, ValueError):
                 dropped_invalid += 1
                 continue
@@ -370,9 +393,9 @@ class UpstoxChartIntelligenceAdapter:
             )
             if count
         )
-        quality_flags += current_session_flags
-        if request.timeframe == Timeframe.HOURLY:
-            quality_flags += ("regular_nse_session_close_assumed",)
+        quality_flags += current_session_flags + tuple(sorted(session_flags))
+        if session_observations:
+            quality_flags += (f'excluded_non_continuous_rows:{len(session_observations)}',)
         if not candles:
             return CandleSeries(
                 timeframe=request.timeframe,
@@ -383,6 +406,8 @@ class UpstoxChartIntelligenceAdapter:
                 adjustment_mode=AdjustmentMode.RAW,
                 quality_flags=quality_flags,
                 reason="no_valid_closed_candles_at_as_of",
+                session_observations=tuple(session_observations),
+                session_window=_session_window(self._session_policy, request),
             )
 
         return CandleSeries(
@@ -395,24 +420,37 @@ class UpstoxChartIntelligenceAdapter:
             adjustment_mode=AdjustmentMode.RAW,
             candles=candles,
             quality_flags=quality_flags,
+            session_observations=tuple(session_observations),
+            session_window=_session_window(self._session_policy, request),
         )
+
+
+def _session_window(policy: EquitySessionPolicy, request: MarketDataRequest) -> SessionWindowMetadata | None:
+    day = request.as_of.astimezone(IST).date()
+    try:
+        session = policy.resolve(request.instrument.symbol, day, instrument_type=request.instrument.instrument_type)
+    except ValueError:
+        return None
+    return SessionWindowMetadata(trading_date=day, opens_at=session.opens_at, continuous_close=session.continuous_close,
+        daily_final_at=session.daily_final_at, cas_eligible=session.membership.eligible, policy_version=session.version, membership_source=session.membership.source)
 
 
 def _normalize_intraday_row(
     timeframe: Timeframe,
     row: Sequence[Any],
     duration: timedelta,
+    *,
+    session: CashSession,
 ) -> CanonicalCandle:
     opened_at = datetime.fromisoformat(str(row[0]))
     if opened_at.tzinfo is None or opened_at.utcoffset() is None:
         raise ValueError("Upstox candle timestamp must include a timezone")
-    opened_ist = opened_at.astimezone(IST)
-    if not NSE_REGULAR_OPEN <= opened_ist.time().replace(tzinfo=None) <= NSE_LAST_REGULAR_BAR_OPEN:
+    if session.classify(opened_at) != 'CONTINUOUS':
         raise ValueError("Upstox candle timestamp is outside the regular NSE session")
-    closed_at = opened_at + duration
-    if timeframe == Timeframe.HOURLY:
-        regular_close = datetime.combine(opened_ist.date(), NSE_REGULAR_CLOSE, tzinfo=IST)
-        closed_at = min(closed_at, regular_close)
+    offset = opened_at - session.opens_at
+    if offset.total_seconds() % duration.total_seconds() != 0:
+        raise ValueError('Upstox candle is not aligned to the session interval')
+    closed_at = min(opened_at + duration, session.continuous_close)
     open_interest = int(row[6]) if len(row) > 6 and row[6] is not None else None
     return CanonicalCandle(
         timeframe=timeframe,
@@ -434,14 +472,19 @@ def _daily_plus_series(
     batch: UpstoxObservationBatch,
     instrument_key: str,
     additional_quality_flags: tuple[str, ...] = (),
+    session_policy: EquitySessionPolicy,
 ) -> CandleSeries:
     daily_by_date: dict[date, CanonicalCandle] = {}
     dropped_invalid = 0
     dropped_open = 0
     duplicates = 0
+    session_flags: set[str] = set()
     for row in batch.rows:
         try:
             candle = _normalize_daily_row(row)
+            session = session_policy.resolve(request.instrument.symbol, candle.trading_date, instrument_type=request.instrument.instrument_type)
+            session_flags.update(session.flags)
+            candle = candle.model_copy(update={'closed_at': session.daily_final_at})
         except (IndexError, TypeError, ValueError):
             dropped_invalid += 1
             continue
@@ -457,13 +500,19 @@ def _daily_plus_series(
     if request.timeframe == Timeframe.DAILY:
         candles = daily
     else:
+        try:
+            close_boundary = _current_period_close_boundary(request.as_of, request.timeframe, session_policy=session_policy, instrument=request.instrument)
+        except ValueError:
+            close_boundary = datetime.max.replace(tzinfo=UTC)
+            session_flags.add('current_period_session_timing_unverified')
         candles, current_period_excluded = _resample_completed_periods(
             daily,
             target=request.timeframe,
             as_of=request.as_of,
+            close_boundary=close_boundary,
         )
 
-    quality_flags = ["upstox_daily_adjustment_unverified", *additional_quality_flags]
+    quality_flags = ["upstox_daily_adjustment_unverified", *additional_quality_flags, *sorted(session_flags)]
     if request.timeframe != Timeframe.DAILY:
         quality_flags.append("derived_from_upstox_daily")
     if current_period_excluded:
@@ -497,6 +546,7 @@ def _daily_plus_series(
         adjustment_mode=AdjustmentMode.UNKNOWN,
         candles=candles,
         quality_flags=tuple(quality_flags),
+        session_window=_session_window(session_policy, request),
     )
 
 
@@ -529,7 +579,7 @@ def _period_key(value: date, timeframe: Timeframe) -> tuple[int, int]:
     raise ValueError("Only Weekly and Monthly resampling is supported")
 
 
-def _current_period_close_boundary(as_of: datetime, timeframe: Timeframe) -> datetime:
+def _current_period_close_boundary(as_of: datetime, timeframe: Timeframe, *, session_policy: EquitySessionPolicy | None = None, instrument: InstrumentRef | None = None) -> datetime:
     """Return the regular-session boundary that confirms the current W/M candle.
 
     Weekly candles become final after Friday's NSE close. Monthly candles become
@@ -547,6 +597,14 @@ def _current_period_close_boundary(as_of: datetime, timeframe: Timeframe) -> dat
             boundary_date -= timedelta(days=1)
     else:
         raise ValueError("Only Weekly and Monthly close boundaries are supported")
+    if session_policy is not None and instrument is not None:
+        from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
+        calendar = build_nse_capital_market_calendar(boundary_date.year)
+        first = local_date - timedelta(days=local_date.weekday()) if timeframe == Timeframe.WEEKLY else local_date.replace(day=1)
+        candidates = [s.trading_date for s in calendar.sessions if first <= s.trading_date <= boundary_date]
+        if any(first <= d <= boundary_date for d in calendar.pending_special_session_dates) or not candidates:
+            raise ValueError('period_session_boundary_unverified')
+        return session_policy.resolve(instrument.symbol, candidates[-1], instrument_type=instrument.instrument_type).daily_final_at
     return datetime.combine(boundary_date, NSE_REGULAR_CLOSE, tzinfo=IST)
 
 
@@ -555,13 +613,14 @@ def _resample_completed_periods(
     *,
     target: Timeframe,
     as_of: datetime,
+    close_boundary: datetime | None = None,
 ) -> tuple[tuple[CanonicalCandle, ...], bool]:
     groups: dict[tuple[int, int], list[CanonicalCandle]] = {}
     for candle in daily:
         groups.setdefault(_period_key(candle.trading_date, target), []).append(candle)
 
     current_key = _period_key(as_of.astimezone(IST).date(), target)
-    current_period_is_closed = as_of.astimezone(IST) >= _current_period_close_boundary(as_of, target)
+    current_period_is_closed = as_of.astimezone(IST) >= (close_boundary or _current_period_close_boundary(as_of, target))
     current_period_excluded = current_key in groups and not current_period_is_closed
     output = []
     for key in sorted(groups):

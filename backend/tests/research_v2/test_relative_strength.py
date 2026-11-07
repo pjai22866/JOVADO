@@ -245,7 +245,7 @@ def test_api_is_deterministic_and_exposes_no_score_confidence_or_trade_call() ->
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-relative-strength-1.0.0"
+    assert payload["engine_version"] == "jovado-relative-strength-1.0.1"
     serialized = str(payload).lower()
     assert "score" not in serialized and "confidence" not in serialized
     assert payload["trade_authorization"] is False
@@ -258,3 +258,16 @@ def test_clean_room_relative_strength_module_has_no_legacy_import() -> None:
     ).read_text(encoding="utf-8")
     assert "app.engines" not in source
     assert "app.domains.chart_intelligence" not in source
+
+
+def test_daily_cas_finality_clock_does_not_destroy_same_day_benchmark_alignment():
+    from datetime import timedelta
+    from app.domains.research_v2.relative_strength import analyze_timeframe_relative_strength
+    for timeframe, expected in ((MarketTimeframe.DAILY, DataStatus.READY), (MarketTimeframe.FIFTEEN_MINUTES, DataStatus.INSUFFICIENT_DATA)):
+        stock = frame(timeframe, [100 + i for i in range(30)])
+        benchmark = frame(timeframe, [100 + i * .5 for i in range(30)])
+        shifted = tuple(c.model_copy(update={'end_at': c.end_at + timedelta(minutes=5)}) for c in stock.confirmed_candles)
+        stock = stock.model_copy(update={'confirmed_candles': shifted, 'confirmed_through': shifted[-1].end_at})
+        result = analyze_timeframe_relative_strength(stock, benchmark)
+        assert result.status == expected
+        assert result.aligned_candles == (30 if timeframe == MarketTimeframe.DAILY else 0)

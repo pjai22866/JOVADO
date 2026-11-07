@@ -191,6 +191,7 @@ export function AnalysisCandlestickChart({
   toolbarStatus,
   canonicalZones = EMPTY_ZONES,
   allowDrawings = true,
+  shadeCanonicalZones = false,
 }: {
   candles: ChartCandle[];
   label: string;
@@ -203,6 +204,7 @@ export function AnalysisCandlestickChart({
   toolbarLead?: ReactNode;
   toolbarStatus?: ReactNode;
   canonicalZones?: CanonicalChartZone[];
+  shadeCanonicalZones?: boolean;
   /** Trend is read-only; Research keeps manual drawing controls. */
   allowDrawings?: boolean;
 }) {
@@ -216,6 +218,7 @@ export function AnalysisCandlestickChart({
   const levelsButtonRef = useRef<HTMLButtonElement>(null);
   const drawButtonRef = useRef<HTMLButtonElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const canonicalBoxRefs = useRef(new Map<string, HTMLDivElement>());
   const supportBoxRef = useRef<HTMLDivElement>(null);
   const resistanceBoxRef = useRef<HTMLDivElement>(null);
   const demandObBoxRef = useRef<HTMLDivElement>(null);
@@ -229,7 +232,7 @@ export function AnalysisCandlestickChart({
   const [chartApi, setChartApi] = useState<IChartApi | null>(null);
   const [seriesApi, setSeriesApi] = useState<ISeriesApi<"Candlestick"> | null>(null);
   const [drawingContainer, setDrawingContainer] = useState<HTMLDivElement | null>(null);
-  const [layers, setLayers] = useState(DEFAULT_LAYER_VISIBILITY);
+  const [layers, setLayers] = useState(() => shadeCanonicalZones ? { ...DEFAULT_LAYER_VISIBILITY, rsi: false, volume: false } : DEFAULT_LAYER_VISIBILITY);
   const [levelMode, setLevelMode] = useState<LevelMode>("focus");
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const [levelTimeframes, setLevelTimeframes] = useState<Record<LevelTimeframe, boolean>>({
@@ -654,7 +657,7 @@ export function AnalysisCandlestickChart({
         const color = zone.timeframe
           ? timeframeColors[zone.timeframe]
           : token(zone.role === "support" ? "--color-positive" : zone.role === "resistance" ? "--color-negative" : "--color-info");
-        const prices = levelMode === "all" ? [zone.lower, zone.upper] : [(zone.lower + zone.upper) / 2];
+        const prices = shadeCanonicalZones || levelMode === "all" ? [zone.lower, zone.upper] : [(zone.lower + zone.upper) / 2];
         for (const price of prices) series.createPriceLine({
           price,
           color,
@@ -777,6 +780,10 @@ export function AnalysisCandlestickChart({
     let disposed = false;
     const positionZones = () => {
       if (disposed) return;
+      for (const zone of canonicalZones) {
+        const visible = shadeCanonicalZones && levelMode !== "off" && (zone.role === "support" ? layers.support : zone.role === "resistance" ? layers.resistance : layers.orderblocks);
+        positionZone(zone, canonicalBoxRefs.current.get(zone.id) ?? null, visible);
+      }
       positionZone(support, supportBoxRef.current, layers.support && levelMode !== "off");
       positionZone(resistance, resistanceBoxRef.current, layers.resistance && levelMode !== "off");
       positionZone(
@@ -812,6 +819,8 @@ export function AnalysisCandlestickChart({
       }
     }
     schedulePositionZones();
+    container.addEventListener("pointermove", schedulePositionZones);
+    container.addEventListener("wheel", schedulePositionZones);
     chart.timeScale().subscribeVisibleLogicalRangeChange(positionZones);
     const observer = new ResizeObserver(() => {
       if (disposed) return;
@@ -823,6 +832,8 @@ export function AnalysisCandlestickChart({
     return () => {
       disposed = true;
       observer.disconnect();
+      container.removeEventListener("pointermove", schedulePositionZones);
+      container.removeEventListener("wheel", schedulePositionZones);
       if (zoneAnimationFrame !== null) cancelAnimationFrame(zoneAnimationFrame);
       if (hoverAnimationFrame !== null) cancelAnimationFrame(hoverAnimationFrame);
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
@@ -838,7 +849,7 @@ export function AnalysisCandlestickChart({
       setDrawingContainer(null);
       chart.remove();
     };
-  }, [candles, canonicalZones, collapsedTimeframeLevels, demandOrderBlock, focusTime, focusTimeframeLevels, layers, levelMap, levelMode, liquidityEvents, resistance, supplyOrderBlock, support, themeRevision]);
+  }, [candles, canonicalZones, shadeCanonicalZones, collapsedTimeframeLevels, demandOrderBlock, focusTime, focusTimeframeLevels, layers, levelMap, levelMode, liquidityEvents, resistance, supplyOrderBlock, support, themeRevision]);
 
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
@@ -1026,8 +1037,13 @@ export function AnalysisCandlestickChart({
           ref={containerRef}
           className={styles.chartCanvas}
           role="img"
-          aria-label={`${label} candlestick chart with ${candles.length} confirmed candles${developingCandle ? " and one separately labelled developing candle" : ""}. ${isPlainChart ? "Plain price view" : "Selected indicators and price zones are shown"}. Manual drawing tools are available. Latest displayed close ${displayedCandle.close}.`}
+          aria-label={`${label} candlestick chart with ${candles.length} confirmed candles${developingCandle ? " and one separately labelled developing candle" : ""}. ${isPlainChart ? "Plain price view" : "Selected indicators and price zones are shown"}. ${allowDrawings ? "Manual drawing tools are available." : "Support and resistance zones are read-only."} Latest displayed close ${displayedCandle.close}.`}
         />
+        {shadeCanonicalZones && canonicalZones.map(zone => <div key={zone.id}
+          ref={element => { if (element) canonicalBoxRefs.current.set(zone.id, element); else canonicalBoxRefs.current.delete(zone.id); }}
+          className={styles.priceZoneBox} data-role={zone.role} hidden aria-hidden="true">
+          <span>{zone.label} · {formatPrice(zone.lower)}–{formatPrice(zone.upper)}</span>
+        </div>)}
         <div ref={supportBoxRef} className={styles.priceZoneBox} data-role="support" aria-hidden="true"><span>BUY REACTION ZONE</span></div>
         <div ref={resistanceBoxRef} className={styles.priceZoneBox} data-role="resistance" aria-hidden="true"><span>SELL / SUPPLY ZONE</span></div>
         <div ref={demandObBoxRef} className={styles.orderBlockZone} data-role="demand" aria-hidden="true"><span>{demandOrderBlock?.source_timeframe.toUpperCase()} DEMAND OB</span></div>

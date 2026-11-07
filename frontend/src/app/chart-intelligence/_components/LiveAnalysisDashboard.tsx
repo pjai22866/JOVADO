@@ -6,6 +6,7 @@ import { analyzeLiveChartIntelligence, getLiveChartCandle, getLiveChartQuote } f
 import type {
   AdvancedChartIntelligenceReport,
   LevelTimeframe,
+  MarketSessionWindow,
   LiveCandlePulse,
   LiveChartQuote,
   LiquiditySweepEvent,
@@ -138,27 +139,15 @@ function nextDecisionStep(report: AdvancedChartIntelligenceReport) {
   return "Wait for price to reach an execution zone and print a closed-candle trigger with volume and structure confirmation.";
 }
 
-function millisecondsToNextFifteenMinuteClose(now = new Date()) {
-  const formatter = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Kolkata",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
-  const parts = Object.fromEntries(formatter.formatToParts(now).map((part) => [part.type, part.value]));
-  if (["Sat", "Sun"].includes(parts.weekday)) return null;
-  const hour = Number(parts.hour);
-  const minute = Number(parts.minute);
-  const second = Number(parts.second);
-  const currentMinute = hour * 60 + minute;
-  const sessionOpen = 9 * 60 + 15;
-  const sessionClose = 15 * 60 + 30;
-  if (currentMinute < sessionOpen || currentMinute >= sessionClose) return null;
-  const nextMinute = sessionOpen + (Math.floor((currentMinute - sessionOpen) / 15) + 1) * 15;
-  if (nextMinute > sessionClose) return null;
-  return Math.max(1_000, (nextMinute - currentMinute) * 60_000 - second * 1_000);
+function millisecondsToNextFifteenMinuteClose(session: MarketSessionWindow | null | undefined, now = new Date()) {
+  if (!session || session.cas_eligible == null) return null;
+  const start = Date.parse(session.opens_at);
+  const end = Date.parse(session.continuous_close);
+  const current = now.getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || current < start || current >= end) return null;
+  const interval = 15 * 60_000;
+  const next = Math.min(end, start + (Math.floor((current - start) / interval) + 1) * interval);
+  return Math.max(1_000, next - current);
 }
 
 export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
@@ -179,6 +168,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
   const isPageVisible = usePageVisibility();
 
   const selected = report?.timeframes[selectedTimeframe];
+  const regularSession = report?.foundation.instrument.symbol === symbol ? report.timeframes["15m"].session_context?.current_session : null;
   const lineageByTimeframe = useMemo(
     () => new Map(report?.foundation.lineage.map((item) => [item.timeframe, item]) ?? []),
     [report]
@@ -242,7 +232,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
         const pulse = await getLiveChartCandle(symbol, timeframe);
         if (cancelled) return;
         setLiveCandlePulse(pulse);
-        const marketIsOpen = millisecondsToNextFifteenMinuteClose() != null;
+        const marketIsOpen = millisecondsToNextFifteenMinuteClose(regularSession) != null;
         timeoutId = setTimeout(poll, marketIsOpen && pulse.status === "DEVELOPING" ? 15_000 : 60_000);
       } catch {
         if (cancelled) return;
@@ -272,25 +262,25 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
       if (timeoutId) clearTimeout(timeoutId);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [isPageVisible, selectedTimeframe, symbol]);
+  }, [isPageVisible, regularSession, selectedTimeframe, symbol]);
 
   useEffect(() => {
     if (!isPageVisible) return;
     const updateCountdown = () => {
-      const milliseconds = millisecondsToNextFifteenMinuteClose();
+      const milliseconds = millisecondsToNextFifteenMinuteClose(regularSession);
       setSecondsToClose(milliseconds == null ? null : Math.max(0, Math.ceil(milliseconds / 1_000)));
     };
     updateCountdown();
     const intervalId = window.setInterval(updateCountdown, 1_000);
     return () => window.clearInterval(intervalId);
-  }, [isPageVisible]);
+  }, [isPageVisible, regularSession]);
 
   useEffect(() => {
     if (!symbol || !isPageVisible) return;
     let cancelled = false;
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     const schedule = () => {
-      const milliseconds = millisecondsToNextFifteenMinuteClose();
+      const milliseconds = millisecondsToNextFifteenMinuteClose(regularSession);
       if (milliseconds == null) return;
       timeoutId = setTimeout(async () => {
         if (cancelled) return;
@@ -303,7 +293,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
       cancelled = true;
       if (timeoutId) clearTimeout(timeoutId);
     };
-  }, [isPageVisible, runAnalysis, symbol]);
+  }, [isPageVisible, regularSession, runAnalysis, symbol]);
 
   function showTimeframeChart(timeframe: LegacyTimeframe, scrollToChart = true) {
     setChartFocusTime(null);
@@ -356,6 +346,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
       <LiveMarketPulse
         quote={liveQuote}
         secondsToClose={secondsToClose}
+        sessionVerified={(regularSession != null && regularSession.cas_eligible != null) || liveQuote.session_clock_state === "EXPECTED_CLOSED"}
         latestConfirmedAt={levelMap.timeframe_trade_map?.["15m"]?.latest_closed_at ?? null}
         latestConfirmedClose={levelMap.timeframe_trade_map?.["15m"]?.current_price ?? null}
       />
@@ -499,6 +490,16 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
 
       {selected && (
         <article ref={chartPanelRef} id="selected-timeframe-chart" className={styles.chartPanel}>
+          {selected.session_context?.basis === "continuous_session_only" && (
+            <p className={styles.chartSessionNote}>
+              <strong>Regular trading candles</strong>
+              {regularSession && regularSession.cas_eligible != null
+                ? ` · Session ends ${new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" }).format(new Date(regularSession.continuous_close))} IST.`
+                : " · Session reference is incomplete; the countdown is paused."}
+              {selected.session_context.excluded_rows.length > 0 && ` ${selected.session_context.excluded_rows.length} late-session records are kept separately from these calculations.`}
+              {selected.session_context.quality_flags.includes("cas_membership_unknown_conservative_boundary") && " Some historical session references are unverified."}
+            </p>
+          )}
           <div id="chart-price-workspace" role="tabpanel" aria-labelledby="chart-timeframe-title">
             <AnalysisCandlestickChart
               key={selectedTimeframe}

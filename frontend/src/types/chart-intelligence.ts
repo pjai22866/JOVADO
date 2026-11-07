@@ -113,7 +113,23 @@ export interface LiveCandlePulse {
   message: string;
 }
 
+export interface MarketSessionWindow {
+  trading_date: string;
+  opens_at: string;
+  continuous_close: string;
+  daily_final_at: string;
+  cas_eligible: boolean | null;
+  policy_version: string;
+  membership_source: string;
+}
+
 export interface AdvancedTimeframeAnalysis {
+  session_context?: {
+    current_session: MarketSessionWindow | null;
+    quality_flags: string[];
+    excluded_rows: Array<{ provider_timestamp: string; phase: string; raw_row: Array<string | number | null> }>;
+    basis: "continuous_session_only" | "reported_daily_close";
+  };
   overall: string;
   timeframe_summary: LegacyCriterion;
   market_structure: LegacyCriterion;
@@ -411,7 +427,7 @@ export interface MarketPlaybook {
 export interface LiveChartQuote {
   symbol: string;
   status: "CONNECTING" | "LIVE" | "TOKEN_REQUIRED" | "TOKEN_INVALID" | "UNAVAILABLE";
-  session_clock_state?: "EXPECTED_OPEN" | "EXPECTED_CLOSED";
+  session_clock_state?: "EXPECTED_OPEN" | "EXPECTED_CLOSED" | "UNKNOWN";
   ltp?: number | null;
   previous_close?: number | null;
   change?: number | null;

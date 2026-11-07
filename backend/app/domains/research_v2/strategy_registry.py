@@ -180,6 +180,22 @@ class StrategyCandidate(ContractModel):
         )
         if self.entry_ready and any(item is None for item in released):
             raise ValueError("ENTRY_READY strategy candidate requires complete price geometry")
+        if self.entry_ready:
+            entry, invalidation, stop, target, risk, rr = released
+            assert all(value is not None for value in released)
+            if self.direction == StrategyDirection.LONG:
+                valid = stop <= invalidation < entry < target
+            elif self.direction == StrategyDirection.SHORT:
+                valid = target < entry < invalidation <= stop
+            else:
+                valid = False
+            if not valid:
+                raise ValueError("ENTRY_READY requires directional stop/invalidation/entry/target geometry")
+            expected_risk = abs(entry - stop)
+            if abs(risk - expected_risk) > Decimal("0.0002"):
+                raise ValueError("risk_per_share must match entry and buffered stop")
+            if abs(rr - abs(target - entry) / expected_risk) > Decimal("0.011"):
+                raise ValueError("reward_to_risk must match released prices")
         if not self.entry_ready and any(item is not None for item in released):
             raise ValueError("non-ready strategy candidate cannot release price geometry")
         return self
@@ -458,7 +474,14 @@ def _ready_or_blocked(
     target = None
     target_zone: LevelZone | None = None
     rr = None
-    if risk > 0:
+    valid_structure = (
+        0 < stop <= invalidation < entry
+        if direction == StrategyDirection.LONG
+        else 0 < entry < invalidation <= stop
+        if direction == StrategyDirection.SHORT
+        else False
+    )
+    if valid_structure and risk > 0:
         for zone in _objective_candidates(levels, entry, direction, config.target_policy):
             candidate_target = zone.lower if direction == StrategyDirection.LONG else zone.upper
             reward = candidate_target - entry if direction == StrategyDirection.LONG else entry - candidate_target
@@ -468,10 +491,10 @@ def _ready_or_blocked(
                 target_zone = zone
                 rr = candidate_rr
                 break
-    if target is None:
+    if not valid_structure or risk <= 0:
+        reason = "Structural invalidation does not produce valid directional stop geometry."
+    elif target is None:
         reason = "No opposing swing/major level provides the configured minimum reward-to-risk."
-    elif risk <= 0:
-        reason = "Structural invalidation does not produce valid stop geometry."
     elif rr is None or rr < config.minimum_reward_to_risk:
         reason = f"No valid opposing level provides at least 1:{config.minimum_reward_to_risk}."
     else:

@@ -180,7 +180,9 @@ def _history_state(
                 filled_at = index
                 lifecycle = FvgLifecycle.FILLED
 
-        if crossed:
+        # A retest can close beyond the inversion buffer as well. Preserve the
+        # first confirming close and evaluate later bars before starting it.
+        if crossed and inversion_close is None:
             inversion_close = index
             lifecycle = FvgLifecycle.INVERSION_PENDING
             continue

@@ -46,6 +46,9 @@ from app.integrations.market_data.upstox import (
     UpstoxObservationBatch,
 )
 from app.main import app
+from app.domains.market_data.equity_sessions import EquitySessionPolicy, Membership
+
+NON_CAS_POLICY = EquitySessionPolicy(lambda symbol, day: Membership(False, "fixture_non_cas"))
 
 AS_OF = datetime(2026, 8, 31, 18, 0, tzinfo=UTC)
 INSTRUMENT = InstrumentRef(instrument_id="NSE_EQ:RELIANCE", symbol="RELIANCE")
@@ -440,6 +443,7 @@ def test_upstox_adapter_normalizes_sorts_and_drops_not_yet_closed_candles():
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(batch),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(
@@ -459,7 +463,7 @@ def test_upstox_adapter_normalizes_sorts_and_drops_not_yet_closed_candles():
     )
     assert series.latest_closed_at == datetime(2026, 8, 31, 15, 15, tzinfo=IST)
     assert "dropped_not_closed_at_as_of:1" in series.quality_flags
-    assert "regular_nse_session_close_assumed" in series.quality_flags
+    assert any(flag.startswith("session_policy:") for flag in series.quality_flags)
 
 
 def test_final_hourly_bar_closes_at_nse_session_close_not_one_hour_later():
@@ -471,6 +475,7 @@ def test_final_hourly_bar_closes_at_nse_session_close_not_one_hour_later():
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(batch),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(
@@ -517,6 +522,7 @@ def test_upstox_daily_series_excludes_current_not_yet_closed_session():
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(batch),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(
@@ -548,6 +554,7 @@ def test_upstox_adapter_merges_current_session_after_market_close():
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(historical, current),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(
@@ -573,6 +580,7 @@ def test_upstox_monthly_series_is_derived_from_daily_and_excludes_current_month(
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(batch),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(
@@ -600,6 +608,7 @@ def test_upstox_weekly_series_includes_friday_close_when_run_on_sunday():
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(batch),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(
@@ -626,6 +635,7 @@ def test_upstox_weekly_series_keeps_current_week_unconfirmed_before_friday_close
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(batch),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(
@@ -650,6 +660,7 @@ def test_upstox_monthly_series_includes_month_after_final_weekday_close():
     adapter = UpstoxChartIntelligenceAdapter(
         FakeUpstoxClient(batch),
         MappingInstrumentKeyResolver({INSTRUMENT.instrument_id: "NSE_EQ|INE002A01018"}),
+        session_policy=NON_CAS_POLICY,
     )
 
     series = adapter.fetch_closed_series(

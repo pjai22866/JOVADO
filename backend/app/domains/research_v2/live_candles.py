@@ -17,6 +17,7 @@ from app.domains.research_v2.contracts import (
     _is_aware,
 )
 from app.domains.research_v2.normalizers.upstox import normalize_upstox_candle_row
+from app.domains.market_data.equity_sessions import CashSession, EquitySessionPolicy
 
 IST = ZoneInfo("Asia/Kolkata")
 NSE_OPEN = time(9, 15)
@@ -99,17 +100,17 @@ def _view(
 def _intraday_period(
     timeframe: MarketTimeframe,
     provider_timestamp: datetime,
+    session: CashSession,
 ) -> tuple[datetime, datetime]:
     opened_at = provider_timestamp.astimezone(IST)
     if timeframe == MarketTimeframe.FIFTEEN_MINUTES:
-        return opened_at, opened_at + timedelta(minutes=15)
+        return opened_at, min(opened_at + timedelta(minutes=15), session.continuous_close)
     if timeframe == MarketTimeframe.HOURLY:
-        regular_close = datetime.combine(opened_at.date(), NSE_CLOSE, tzinfo=IST)
-        return opened_at, min(opened_at + timedelta(hours=1), regular_close)
+        return opened_at, min(opened_at + timedelta(hours=1), session.continuous_close)
     if timeframe == MarketTimeframe.DAILY:
         return (
-            datetime.combine(opened_at.date(), NSE_OPEN, tzinfo=IST),
-            datetime.combine(opened_at.date(), NSE_CLOSE, tzinfo=IST),
+            session.opens_at,
+            session.daily_final_at,
         )
     raise ValueError("intraday period supports 15m, 1H, and D only")
 
@@ -122,6 +123,7 @@ def build_intraday_live_response(
     rows: Sequence[Sequence[object]],
     observed_at: datetime,
     source: str = "upstox_intraday_candle_v3",
+    session_policy: EquitySessionPolicy | None = None,
 ) -> LiveCandleResponse:
     """Select the one provider bar that is genuinely open at ``observed_at``."""
 
@@ -136,12 +138,20 @@ def build_intraday_live_response(
 
     candidates: list[tuple[datetime, Sequence[object], datetime, datetime]] = []
     dropped_invalid = 0
+    session_policy = session_policy or EquitySessionPolicy()
+    session_flags: set[str] = set()
+    excluded = 0
     for row in rows:
         try:
             provider_timestamp = datetime.fromisoformat(str(row[0]))
             if not _is_aware(provider_timestamp):
                 raise ValueError
-            start_at, end_at = _intraday_period(timeframe, provider_timestamp)
+            session = session_policy.resolve(symbol, provider_timestamp.astimezone(IST).date(), instrument_type='index' if instrument_key.startswith('NSE_INDEX|') else 'equity')
+            session_flags.update(session.flags)
+            if timeframe != MarketTimeframe.DAILY and session.classify(provider_timestamp) != 'CONTINUOUS':
+                excluded += 1
+                continue
+            start_at, end_at = _intraday_period(timeframe, provider_timestamp, session)
         except (IndexError, TypeError, ValueError):
             dropped_invalid += 1
             continue
@@ -149,6 +159,9 @@ def build_intraday_live_response(
             candidates.append((start_at, row, start_at, end_at))
 
     flags = ["visual_preview_only", "excluded_from_confirmed_decisions"]
+    flags.extend(sorted(session_flags))
+    if excluded:
+        flags.append(f'excluded_non_continuous_rows:{excluded}')
     if dropped_invalid:
         flags.append(f"dropped_invalid_rows:{dropped_invalid}")
     if not candidates:

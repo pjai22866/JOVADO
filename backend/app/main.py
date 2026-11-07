@@ -5,7 +5,7 @@ import os
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from app.api import chart_intelligence, notifications, research_v2, research_v2_live, scan_workspace, home
+from app.api import chart_intelligence, notifications, research_v2, research_v2_live, scan_workspace, home, technical_screener
 from app.api.data import upstox_auth
 from app.api.footprint import footprint
 from app.api.research import all_index, big_movers, bullish_swing, chart_drawings, consolidation_21d, css, cup_pattern, daily_breakout, gcd, ind_strong, inside_bar, ipo, pattern_alerts, ppc, rvb_breakout, scan_hub_matches, sector_heatmap, seasonality, setup, shoot_demand, shortlist, sr_swave, staircase_alerts, stock_profile, symbols, tight_base_3w, tight_close_3w, twenty_ema, vcp_daily, vcp_weekly
@@ -32,6 +32,8 @@ async def lifespan(app: FastAPI):
     if os.getenv("JOVADO_LIVE_COLLECTOR_ENABLED", "0") == "1":
         from app.services.live_market_collector import start_collector
         live_worker=start_collector(stop)
+        from app.services.sma_hourly_sync import run_hourly_sync
+        Thread(target=run_hourly_sync, args=(stop,), daemon=True, name="sma-hourly-sync").start()
     try:
         yield
     finally:
@@ -102,6 +104,7 @@ app.include_router(chart_intelligence.router)
 app.include_router(research_v2.router)
 app.include_router(research_v2_live.router)
 app.include_router(scan_workspace.router)
+app.include_router(technical_screener.router)
 app.include_router(notifications.router)
 app.include_router(home.router)
 

@@ -1,3 +1,5 @@
+import type { MarketSessionWindow } from "./chart-intelligence";
+
 export type ResearchTimeframe = "M" | "W" | "D" | "1H" | "15m";
 export type DataStatus = "READY" | "STALE" | "INSUFFICIENT_DATA" | "UNAVAILABLE" | "INVALID";
 export type SnapshotStatus = "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
@@ -662,9 +664,46 @@ export interface SymbolMonitorResponse {
   live_quote_included: false;
 }
 
+export interface SimpleSupportResistanceZone {
+  zone_id: string;
+  timeframe: ResearchTimeframe;
+  role: "SUPPORT" | "RESISTANCE";
+  lower: string;
+  upper: string;
+  established_at: string;
+  turning_point_ids: string[];
+  state: "ESTABLISHED" | "FLIPPED" | "AWAITING_RETEST" | "RETIRED";
+  break_at: string | null;
+  retest_at: string | null;
+  crosses: number;
+}
+export interface SimpleSupportResistanceFrame {
+  timeframe: ResearchTimeframe;
+  status: DataStatus;
+  confirmed_through: string | null;
+  last_close: string | null;
+  bars_used: number;
+  zones: SimpleSupportResistanceZone[];
+  support: SimpleSupportResistanceZone | null;
+  resistance: SimpleSupportResistanceZone | null;
+  reason: string | null;
+}
+
 export interface CanonicalResearchReport {
+  simple_support_resistance?: { version: string; snapshot_id: string; source: string; timeframes: SimpleSupportResistanceFrame[] } | null;
+  level_validation?: {
+    version: string;
+    snapshot_id: string;
+    level_report_id: string;
+    input_sha256: string;
+    settings_sha256: string;
+    external_indicator_parity: "NOT_VERIFIED";
+    scope: string;
+    timeframes: Array<{ timeframe: ResearchTimeframe; status: "CHECKS_PASSED" | "REVIEW_REQUIRED" | "FAILED" | "UNAVAILABLE"; zones_checked: number; source_candles_checked: number; errors: string[]; warnings: string[] }>;
+  } | null;
   schema_version: string;
   report_id: string;
+  snapshot_id: string;
   symbol: string;
   as_of: string;
   exchange_session_date: string;
@@ -762,6 +801,7 @@ export interface ResearchTimeframeAcquisition {
 }
 
 export interface ResearchTimeframeChart {
+  quality_flags?: string[];
   timeframe: ResearchTimeframe;
   status: DataStatus;
   available: boolean;
@@ -786,7 +826,32 @@ export interface HistoricalLaneValidation {
   note: string;
 }
 
+export interface PaperReplayHistory {
+  storage: "AVAILABLE" | "UNAVAILABLE";
+  note: string;
+  plans: Array<{
+    release: {
+      plan_id: string; symbol: string; timeframe: ResearchTimeframe; family: string;
+      direction: "LONG" | "SHORT"; released_at: string; signal_confirmed_at: string;
+      plan: { entry_price: NumericValue; buffered_stop_price: NumericValue; target_price: NumericValue };
+      assumptions?: { minimum_entry_reward_to_risk: NumericValue | null };
+    };
+    result: {
+      state: string; actual_fill_verified: false;
+      entry_price: NumericValue | null; exit_price: NumericValue | null;
+      entry_at: string | null; observed_through: string | null;
+      entry_reward_to_risk?: NumericValue | null;
+      gross_per_share: NumericValue | null; net_per_share: NumericValue | null;
+      assumed_cost_per_share: NumericValue | null;
+      assumed_slippage_bps: NumericValue; assumed_all_in_cost_bps: NumericValue | null;
+      note: string;
+    };
+  }>;
+}
+
 export interface SymbolResearchResponse {
+  execution_history?: PaperReplayHistory | null;
+  cash_session?: MarketSessionWindow | null;
   context_sources?: { name: string; status: string; reason: string | null }[];
   comparison?: { snapshot_id: string; as_of: string; same_confirmed_candles: boolean; note: string; rows: { timeframe: string; candles: number; confirmed_through: string | null; legacy_trend: string; canonical_trend: string; canonical_health: string | null; canonical_rsi: NumericValue | null; legacy_error: string | null; legacy_evidence: { sr_proximity?: { detail?: string }; timeframe_summary?: { detail?: string } } }[] } | null;
   report: CanonicalResearchReport;

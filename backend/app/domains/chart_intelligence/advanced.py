@@ -342,6 +342,12 @@ def analyze_advanced_input(
         frame = _series_frame(series)
         frames[legacy_tf] = frame
         timeframes[legacy_tf] = _timeframe_criteria(frame, legacy_tf)
+        timeframes[legacy_tf]['session_context'] = {
+            'current_session': series.session_window.model_dump(mode='json') if series.session_window else None,
+            'quality_flags': list(series.quality_flags),
+            'excluded_rows': [item.model_dump(mode='json') for item in series.session_observations],
+            'basis': 'continuous_session_only' if series.timeframe in {Timeframe.HOURLY, Timeframe.FIFTEEN_MINUTES} else 'reported_daily_close',
+        }
         if series.timeframe == Timeframe.DAILY:
             daily_frame = frame
 

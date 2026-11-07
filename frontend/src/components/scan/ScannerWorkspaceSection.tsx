@@ -77,8 +77,8 @@ function SmallStat({ label, value, detail }: { label: string; value: string; det
   );
 }
 
-export function ScannerWorkspaceSection() {
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("Scanners");
+export function ScannerWorkspaceSection({ initialTab = "Scanners" }: { initialTab?: WorkspaceTab } = {}) {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(initialTab);
   const [catalog, setCatalog] = useState<ScannerCatalogItem[]>([]);
   const [radar, setRadar] = useState<RadarSymbol[]>([]);
   const [strategies, setStrategies] = useState<StrategyListItem[]>([]);

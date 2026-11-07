@@ -1,6 +1,7 @@
-import { Badge, type BadgeTone } from "@/components/ui/Badge";
+import { finiteLevel, timeframeLevels, timeframeReadiness, levelReviewNotes } from "@/lib/timeframe-level-reading";
+import { Badge } from "@/components/ui/Badge";
 import { GlassCard } from "@/components/ui/GlassCard";
-import type { CanonicalLevelZone, CanonicalResearchReport, NumericValue, ResearchTimeframe, StrategyCandidate } from "@/types/research-v2";
+import type { CanonicalLevelZone, CanonicalResearchReport, NumericValue, ResearchTimeframe } from "@/types/research-v2";
 
 const TIMEFRAMES: ResearchTimeframe[] = ["M", "W", "D", "1H", "15m"];
 
@@ -17,10 +18,7 @@ function humanize(value: string | null | undefined): string {
   return value.toLowerCase().replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-function number(value: NumericValue | null | undefined): number | null {
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
+const number = finiteLevel;
 
 function price(value: NumericValue | null | undefined): string {
   const parsed = number(value);
@@ -33,31 +31,7 @@ function range(zone: CanonicalLevelZone | null): string {
 
 function compactDate(value: string | null | undefined): string {
   if (!value) return "No confirmed close";
-  return new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }).format(new Date(value));
-}
-
-function levelReferences(report: CanonicalResearchReport, timeframe: ResearchTimeframe) {
-  const frame = report.reports.support_resistance.timeframes.find((item) => item.timeframe === timeframe);
-  const selected = frame?.selected;
-  if (selected) return selected;
-  // Safe fallback for an older saved report while the backend is restarting.
-  const active = (role: "SUPPORT" | "RESISTANCE") => (frame?.zones ?? [])
-    .filter((zone) => zone.current_role === role && !["BROKEN", "RETIRED", "ROLE_FLIP_PENDING"].includes(zone.lifecycle));
-  const nearest = (role: "SUPPORT" | "RESISTANCE") => active(role)
-    .sort((left, right) => Number(left.distance_from_spot_pct) - Number(right.distance_from_spot_pct))[0] ?? null;
-  const major = (role: "SUPPORT" | "RESISTANCE", close: CanonicalLevelZone | null) => active(role)
-    .filter((zone) => zone.hierarchy.includes("MAJOR") && zone.zone_id !== close?.zone_id)
-    .sort((left, right) => Number(left.distance_from_spot_pct) - Number(right.distance_from_spot_pct))[0]
-    ?? active(role).filter((zone) => zone.hierarchy.includes("MAJOR"))[0]
-    ?? null;
-  const nearestSupport = nearest("SUPPORT");
-  const nearestResistance = nearest("RESISTANCE");
-  return {
-    nearest_support: nearestSupport,
-    nearest_resistance: nearestResistance,
-    next_major_support: major("SUPPORT", nearestSupport),
-    next_major_resistance: major("RESISTANCE", nearestResistance),
-  };
+  return new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date(value));
 }
 
 function proximity(zone: CanonicalLevelZone | null): string {
@@ -69,39 +43,6 @@ function proximity(zone: CanonicalLevelZone | null): string {
   if (state === "PENDING_CLOSE_BREAK") return "Close pending";
   const distance = number(zone.distance_from_spot_pct);
   return distance === null ? "Reference level" : `${distance.toFixed(distance < 1 ? 2 : 1)}% away`;
-}
-
-function candidateFor(report: CanonicalResearchReport, timeframe: ResearchTimeframe): StrategyCandidate | null {
-  if (timeframe !== "D" && timeframe !== "1H" && timeframe !== "15m") return null;
-  const lane = report.strategy_registry?.lanes.find((item) => item.timeframe === timeframe);
-  if (!lane) return null;
-  const selectedId = lane.preferred_candidate_id ?? lane.focus_candidate_id;
-  return lane.candidates.find((item) => item.candidate_id === selectedId)
-    ?? lane.candidates.find((item) => ["ENTRY_READY", "ARMED", "TRIGGER_PENDING", "WATCH"].includes(item.state))
-    ?? null;
-}
-
-type TradeAction = { label: string; detail: string; tone: BadgeTone };
-
-function actionNow(
-  support: CanonicalLevelZone | null,
-  resistance: CanonicalLevelZone | null,
-  candidate: StrategyCandidate | null,
-  next: string,
-): TradeAction {
-  if (candidate?.entry_ready) {
-    return { label: "ENTRY READY", detail: candidate.headline ?? next, tone: "up" };
-  }
-  if (["INSIDE_ZONE", "WICK_PROBE", "APPROACHING"].includes(support?.live_probe?.state ?? "")) {
-    return { label: "WATCH BUY ZONE", detail: "Wait for a bullish candle close before considering entry.", tone: "up" };
-  }
-  if (["INSIDE_ZONE", "WICK_PROBE", "APPROACHING"].includes(resistance?.live_probe?.state ?? "")) {
-    return { label: "WATCH SELL ZONE", detail: "Do not chase a fresh long into resistance; wait for acceptance or rejection.", tone: "warning" };
-  }
-  if (candidate && ["ARMED", "TRIGGER_PENDING", "WATCH"].includes(candidate.state)) {
-    return { label: humanize(candidate.state), detail: candidate.pending_confirmations[0] ?? candidate.headline ?? next, tone: "warning" };
-  }
-  return { label: "BETWEEN ZONES", detail: "No fresh entry now. Wait for the buy zone or a confirmed bullish close above resistance.", tone: "neutral" };
 }
 
 function TradeLevel({
@@ -126,7 +67,7 @@ function TradeLevel({
 }
 
 /** One readable, non-scored dossier per canonical timeframe. */
-export function TimeframeIntelligenceCards({ report }: { report: CanonicalResearchReport }) {
+export function TimeframeIntelligenceCards({ report, onViewChart }: { report: CanonicalResearchReport; onViewChart?: (timeframe: ResearchTimeframe) => void }) {
   return (
     <section aria-labelledby="timeframe-intelligence-title">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
@@ -136,7 +77,7 @@ export function TimeframeIntelligenceCards({ report }: { report: CanonicalResear
             Five timeframe cards
           </h2>
           <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
-            Monthly context → Weekly direction → Daily setup → 1H confirmation → 15m timing. Each card uses the same confirmed snapshot; no score is calculated.
+            Monthly context → Weekly direction → Daily setup → 1H confirmation → 15m timing. Chart and cards use the same selected zones. Each condition requires that timeframe’s candle close; a wick is not confirmation.
           </p>
         </div>
         <span className="text-[11px]" style={{ color: "var(--text-secondary)" }}>Data through {report.exchange_session_date}</span>
@@ -157,16 +98,7 @@ export function TimeframeIntelligenceCards({ report }: { report: CanonicalResear
           const volatility = report.reports.volatility_risk.timeframes.find((item) => item.timeframe === timeframe);
           const liquidityFrame = report.reports.liquidity.timeframes.find((item) => item.timeframe === timeframe);
           const liquidity = liquidityFrame?.pools.filter((item) => item.event).sort((left, right) => (right.event?.swept_at ?? "").localeCompare(left.event?.swept_at ?? ""))[0] ?? null;
-          const levels = levelReferences(report, timeframe);
-          const candidate = candidateFor(report, timeframe);
-          const next = candidate?.pending_confirmations[0]
-            ?? candidate?.blockers[0]
-            ?? context?.blockers[0]
-            ?? context?.pending_confirmations[0]
-            ?? candidate?.headline
-            ?? context?.headline
-            ?? trend?.reason
-            ?? "No confirmed next condition.";
+          const levels = timeframeLevels(report, timeframe);
           const candle = formation?.primary_pattern
             ? humanize(formation.primary_pattern.pattern)
             : formation?.latest_anatomy
@@ -177,10 +109,10 @@ export function TimeframeIntelligenceCards({ report }: { report: CanonicalResear
             : volatility?.range_state
               ? humanize(volatility.range_state)
               : "No confirmed compression";
-          const action = actionNow(levels.nearest_support, levels.nearest_resistance, candidate, next);
+          const action = timeframeReadiness(report, timeframe);
           const spot = price(report.reports.support_resistance.spot);
-          const bullishAbove = price(levels.nearest_resistance?.breakout_acceptance_close ?? levels.nearest_resistance?.upper);
-          const bearishBelow = price(levels.nearest_support?.invalidation_close ?? levels.nearest_support?.lower);
+          const bullishAbove = price(levels.bullishAbove);
+          const bearishBelow = price(levels.bearishBelow);
 
           return (
             <GlassCard key={timeframe} className="flex min-h-[430px] flex-col p-4" style={{ borderTop: `3px solid ${meta.color}` }}>
@@ -192,20 +124,34 @@ export function TimeframeIntelligenceCards({ report }: { report: CanonicalResear
                 <Badge tone={action.tone}>{action.label}</Badge>
               </div>
 
-              <p className="mt-2 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>Spot {spot} · confirmed {compactDate(context?.confirmed_through ?? trend?.confirmed_through)}</p>
+              <p className="mt-2 text-[10px] tabular-nums" style={{ color: "var(--text-secondary)" }}>Shared confirmed spot {spot} · {report.reports.support_resistance.spot_timeframe ?? "—"}<br />{meta.label} confirmed through {compactDate(levels.frame?.confirmed_through ?? context?.confirmed_through ?? trend?.confirmed_through)} IST</p>
 
               <div className="mt-3 rounded-lg border p-2.5" style={{ borderColor: "var(--border)", backgroundColor: "color-mix(in srgb, var(--surface) 70%, var(--bg))" }}>
-                <p className="text-[9px] font-semibold uppercase tracking-[0.12em]" style={{ color: action.tone === "up" ? "var(--accent-up-text)" : action.tone === "warning" ? "var(--warning-text)" : "var(--text-secondary)" }}>What to do now</p>
+                <p className="text-[9px] font-semibold uppercase tracking-[0.12em]" style={{ color: action.tone === "warning" ? "var(--warning-text)" : "var(--text-secondary)" }}>What to do now</p>
                 <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-primary)" }}>{action.detail}</p>
               </div>
 
               <div className="mt-3 grid grid-cols-2 gap-2">
-                <TradeLevel label="Buy range" value={range(levels.nearest_support)} helper={proximity(levels.nearest_support)} accent="up" />
-                <TradeLevel label="Sell range" value={range(levels.nearest_resistance)} helper={proximity(levels.nearest_resistance)} accent="down" />
+                <TradeLevel label="Support / buy-watch zone" value={range(levels.nearest_support)} helper={proximity(levels.nearest_support)} accent="up" />
+                <TradeLevel label="Resistance / sell-watch zone" value={range(levels.nearest_resistance)} helper={proximity(levels.nearest_resistance)} accent="down" />
                 <TradeLevel label="Bullish close above" value={bullishAbove} helper="Breakout acceptance" accent="up" />
                 <TradeLevel label="Bearish close below" value={bearishBelow} helper="Support invalidation" accent="down" />
               </div>
 
+              <p className="mt-3 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
+                {levels.overlap ? "The close thresholds below describe each zone separately; they do not resolve this overlap or confirm an entry. " : levels.bullishAbove != null ? `After a ${meta.label} close above ${bullishAbove}, review bullish acceptance or a retest. ` : "Bullish acceptance level is not established. "}
+                {!levels.overlap && (levels.bearishBelow != null ? `A ${meta.label} close below ${bearishBelow} invalidates this support reference; review downside structure.` : "Support invalidation level is not established.")}
+              </p>
+              {onViewChart && <button type="button" className="mt-3 min-h-11 rounded-lg border px-3 text-sm font-semibold" style={{ borderColor: "var(--border)", color: "var(--text-primary)" }} onClick={() => onViewChart(timeframe)}>View {meta.label} chart</button>}
+              <details className="mt-3 rounded-lg border p-2.5 text-xs leading-5" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}>
+                <summary className="min-h-6 cursor-pointer font-semibold" style={{ color: levels.validation?.status === "CHECKS_PASSED" ? "var(--accent-up-text)" : "var(--warning-text)" }}>Level checks · {humanize(levels.validation?.status ?? "PENDING")}</summary>
+                <div className="mt-2 space-y-2">
+                  <p>{levels.validation ? `${levels.validation.zones_checked} zones and ${levels.validation.source_candles_checked} source-candle references checked against this snapshot.` : "Refresh this saved report to run calculation checks."}</p>
+                  <p>Checks cover source prices, confirmation times, zone boundaries, buffered breaks and retest timing. External indicator comparison is not yet verified.</p>
+                  {levels.validation?.errors.length ? <p role="status">Calculation mismatch: affected levels are withheld.</p> : null}
+                  {levels.validation?.warnings.length ? <p>Review notes: {levelReviewNotes(levels.validation.warnings).join("; ")}.</p> : null}
+                </div>
+              </details>
               <div className="mt-auto pt-4">
                 <details className="border-t pt-3" style={{ borderColor: "var(--border)" }}>
                   <summary className="cursor-pointer text-[10px] font-semibold uppercase tracking-[0.12em]" style={{ color: "var(--text-secondary)" }}>Structure, momentum & evidence</summary>

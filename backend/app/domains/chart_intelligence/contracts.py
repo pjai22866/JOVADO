@@ -139,6 +139,24 @@ class CanonicalCandle(ContractModel):
         return self
 
 
+class SessionObservation(ContractModel):
+    """Raw provider evidence excluded from continuous-session calculations."""
+
+    provider_timestamp: datetime
+    phase: str
+    raw_row: tuple[str | int | float | None, ...]
+
+
+class SessionWindowMetadata(ContractModel):
+    trading_date: date
+    opens_at: datetime
+    continuous_close: datetime
+    daily_final_at: datetime
+    cas_eligible: bool | None
+    policy_version: str
+    membership_source: str
+
+
 class CandleSeries(ContractModel):
     timeframe: Timeframe
     status: SeriesStatus
@@ -150,6 +168,8 @@ class CandleSeries(ContractModel):
     candles: tuple[CanonicalCandle, ...] = ()
     quality_flags: tuple[str, ...] = ()
     reason: str | None = None
+    session_observations: tuple[SessionObservation, ...] = ()
+    session_window: SessionWindowMetadata | None = None
 
     @model_validator(mode="after")
     def validate_series(self) -> CandleSeries:

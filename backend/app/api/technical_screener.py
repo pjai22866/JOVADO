@@ -1,0 +1,228 @@
+"""Read-only technical screening over stored NSE data."""
+from collections import defaultdict
+from datetime import datetime, timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.db.base import get_db
+from app.db.models.index_constituents import IndexConstituent, IndexMeta
+from app.db.models.nse_symbols import NseSymbol
+from app.db.models.prices import Price
+from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
+from app.domains.technical_screener.custom import CustomSma, evaluate_custom
+from app.domains.technical_screener.delivery import DELIVERY_CONDITIONS, evaluate_delivery
+from app.domains.technical_screener.hourly import MINUTE, hourly_close, hourly_duration, hourly_windows, read_hourly_closes
+from app.domains.technical_screener.sma import PERIODS_BY_TIMEFRAME, SMA_CONDITIONS, SMA_PERIODS, evaluate_sma, valid_close, validate
+
+from app.services.market_data_freshness import latest_completed_market_date
+
+router = APIRouter(prefix='/api/technical-screener', tags=['technical-screener'])
+IST = ZoneInfo('Asia/Kolkata')
+
+
+@router.get('/catalog')
+def catalog():
+    return {
+        'families': [{
+            'id': 'sma', 'label': 'Simple moving average', 'periods': SMA_PERIODS,
+            'periods_by_timeframe': PERIODS_BY_TIMEFRAME,
+            'conditions': [{'id': key, 'label': label} for key, label in SMA_CONDITIONS],
+        }, {
+            'id': 'delivery', 'label': 'Delivery', 'timeframes': ['1D'],
+            'conditions': [rule.card() for rule in DELIVERY_CONDITIONS.values()],
+        }],
+        'timeframes': list(PERIODS_BY_TIMEFRAME),
+        'source': 'NSE daily and Upstox hourly candles stored in JOVADO',
+    }
+
+
+def screen_universe(db, index_name, target_date):
+    if index_name:
+        if db.get(IndexMeta, index_name) is None:
+            raise ValueError('Unknown index universe')
+        symbols = list(db.scalars(select(IndexConstituent.symbol)
+                                  .where(IndexConstituent.index_name == index_name)
+                                  .order_by(IndexConstituent.symbol)))
+        if not symbols:
+            raise ValueError('Constituents are unavailable for this index; choose another universe')
+        return symbols
+    return list(db.scalars(select(NseSymbol.symbol)
+                           .where(NseSymbol.listed.is_(None) | (NseSymbol.listed <= target_date))
+                           .order_by(NseSymbol.symbol)))
+
+
+def _daily_window(db, now, needed):
+    # Bhavcopy contains final daily data. Hold today's row until the daily
+    # session/auction has finished, including when an importer writes early.
+    ceiling = now.date() if (now.hour, now.minute) >= (16, 0) else now.date() - timedelta(days=1)
+    return list(reversed(list(db.scalars(select(Price.date)
+                                        .where(Price.date <= ceiling)
+                                        .distinct().order_by(Price.date.desc()).limit(needed)))))
+
+
+def _read_daily_closes(db, symbols, dates):
+    histories = defaultdict(dict)
+    if symbols and dates:
+        statement = select(Price.symbol, Price.date, Price.close).where(
+            Price.symbol.in_(symbols), Price.date.between(dates[0], dates[-1]),
+        )
+        for symbol, day, close in db.execute(statement).yield_per(5000):
+            histories[symbol][day] = close
+    return histories
+
+
+def screen_sma(db, *, condition, period, long_period, proximity_pct, index_name, timeframe='1D', as_of=None):
+    validate(condition, period, long_period, proximity_pct, timeframe)
+    longest = max(period, long_period) if condition.startswith('ma_') else period
+    needed = longest + int('cross' in condition)
+    settings = {
+        'condition': condition, 'period': period,
+        'long_period': long_period if condition.startswith('ma_') else None,
+        'proximity_pct': proximity_pct if condition.startswith('near_') else None,
+        'timeframe': timeframe,
+    }
+
+    def evaluate(closes):
+        return evaluate_sma(closes, condition=condition, period=period, long_period=long_period,
+                            proximity_pct=proximity_pct, timeframe=timeframe)
+
+    return _screen(db, timeframe, index_name, needed, evaluate, settings, as_of)
+
+
+def _screen(db, timeframe, index_name, needed, evaluate, settings, as_of=None):
+    now = as_of.astimezone(IST) if as_of else datetime.now(IST)
+    hourly = timeframe == '1H'
+    window = hourly_windows(now, needed) if hourly else _daily_window(db, now, needed)
+    universe = index_name or 'All stocks'
+    if not window:
+        return {
+            'as_of_date': None, 'rows': [], 'universe': universe, 'status': 'NO_DATA',
+            'coverage': {'total': 0, 'evaluated': 0, 'needs_data': 0, 'matches': 0},
+        }
+    target = window[-1]
+    target_close = hourly_close(target) if hourly else None
+    target_date = target.date() if hourly else target
+    previous = window[-2] if len(window) > 1 else None
+    previous_date = previous.date() if hourly and previous is not None else previous
+    previous_time = hourly_close(previous).isoformat() if hourly and previous is not None else None
+    symbols = screen_universe(db, index_name, target_date)
+    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name)).all())
+    histories = read_hourly_closes(db, symbols, window, now) if hourly else _read_daily_closes(db, symbols, window)
+    rows = []
+    unit = 'hourly' if hourly else 'daily'
+    signal_time = target_close.isoformat() if target_close else None
+    for symbol in symbols:
+        history = histories.get(symbol, {})
+        closes = [history.get(stamp) for stamp in window]
+        result = evaluate(closes)
+        if result['status'] == 'DATA_REQUIRED':
+            missing = [
+                hourly_close(stamp).strftime('%Y-%m-%d %H:%M IST') if hourly else str(stamp)
+                for stamp, close in zip(window, closes) if close is None
+            ]
+            if missing:
+                more = f" (+{len(missing) - 3} more)" if len(missing) > 3 else ''
+                result['reason'] = f"Missing {unit} closes: {', '.join(missing[:3])}{more}"
+        close = valid_close(history.get(target))
+        previous_close = valid_close(history.get(previous))
+        change = close - previous_close if close is not None and previous_close is not None else None
+        rows.append({
+            'symbol': symbol, 'name': names.get(symbol), 'as_of_date': str(target_date),
+            'as_of_time': signal_time, 'close': close, 'prev_close': previous_close,
+            'previous_date': str(previous_date) if previous_date else None, 'previous_time': previous_time,
+            'change': change, 'change_pct': change / previous_close * 100 if change is not None else None,
+            **result,
+        })
+    counts = {key: sum(row['status'] == key for row in rows) for key in ('MATCH', 'NO_MATCH', 'DATA_REQUIRED')}
+    return {
+        'as_of_date': str(target_date), 'as_of_time': signal_time,
+        'as_of_duration_minutes': int(hourly_duration(target) / MINUTE) if hourly else None,
+        'checked_at': now.isoformat(), 'status': 'COMPLETE' if rows else 'NO_DATA',
+        'universe': universe, 'rows': rows,
+        'coverage': {
+            'total': len(rows), 'evaluated': counts['MATCH'] + counts['NO_MATCH'],
+            'needs_data': counts['DATA_REQUIRED'], 'matches': counts['MATCH'],
+        },
+        'settings': settings,
+        'source': (
+            'Stored Upstox hourly bars and complete minute buckets' if hourly
+            else 'india.prices · stored NSE daily closes · no split adjustment applied here'
+        ),
+    }
+
+
+@router.get('/sma')
+def sma_results(condition: str = 'cross_above', period: int = 20, long_period: int = 200,
+                proximity_pct: float = Query(1.0, gt=0, le=10), index_name: str | None = None,
+                timeframe: Literal['1D', '1H'] = '1D', db: Session = Depends(get_db)):
+    try:
+        return screen_sma(db, condition=condition, period=period, long_period=long_period,
+                          proximity_pct=proximity_pct, index_name=index_name, timeframe=timeframe)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+@router.post('/sma/custom')
+def custom_results(settings: CustomSma, db: Session = Depends(get_db)):
+    def evaluate(closes):
+        return evaluate_custom(closes, settings)
+
+    try:
+        return _screen(db, settings.timeframe, settings.index_name, settings.required_bars,
+                       evaluate, settings.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+@router.get('/delivery')
+def delivery_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+    rule = DELIVERY_CONDITIONS.get(condition)
+    if rule is None:
+        raise HTTPException(status_code=422, detail='Unknown delivery condition')
+    now = datetime.now(IST)
+    expected, _ = latest_completed_market_date(now)
+    dates = _daily_window(db, now, 21)
+    if not dates:
+        return {
+            'as_of_date': None, 'expected_date': expected, 'rows': [],
+            'coverage': {'total': 0, 'evaluated': 0, 'needs_data': 0, 'matches': 0},
+        }
+    target = dates[-1]
+    try:
+        years = {day.year for day in dates}
+        verified_dates = [
+            session.trading_date for year in sorted(years)
+            for session in build_nse_capital_market_calendar(year).sessions
+            if session.trading_date <= target
+        ]
+        if target in verified_dates and len(verified_dates) >= 21:
+            dates = verified_dates[-21:]
+    except ValueError:
+        # Preserve stored session coverage for years without a verified calendar.
+        pass
+    try:
+        symbols = screen_universe(db, index_name, target)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name)).all())
+    prices = defaultdict(dict)
+    query = select(Price.symbol, Price.date, Price.close, Price.volume, Price.deliv_pct).where(
+        Price.symbol.in_(symbols), Price.date.in_(dates),
+    )
+    for row in db.execute(query).yield_per(5000):
+        prices[row.symbol][row.date] = row
+    rows = [
+        {'symbol': symbol, 'name': names.get(symbol),
+         **evaluate_delivery(rule, [prices[symbol].get(day) for day in dates])}
+        for symbol in symbols
+    ]
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {
+        'as_of_date': target, 'expected_date': expected, 'rows': rows,
+        'coverage': {
+            'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+            'matches': sum(row['status'] == 'MATCH' for row in rows),
+        },
+    }

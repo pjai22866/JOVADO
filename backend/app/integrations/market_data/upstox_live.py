@@ -12,6 +12,7 @@ from app.domains.research_v2.live_candles import (
 )
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.integrations.market_data.upstox import UpstoxCandleClient, UpstoxObservationBatch
+from app.domains.market_data.equity_sessions import EquitySessionPolicy
 
 
 LEGACY_TIMEFRAME: dict[MarketTimeframe, Timeframe] = {
@@ -47,8 +48,12 @@ def _merge_daily_batches(
 class UpstoxLiveCandleService:
     """Thin provider orchestrator for display-only developing candles."""
 
-    def __init__(self, client: UpstoxCandleClient):
+    def __init__(self, client: UpstoxCandleClient, *, session_policy: EquitySessionPolicy | None = None):
         self._client = client
+        if session_policy is None:
+            from app.services.equity_session_membership import archived_session_policy
+            session_policy = archived_session_policy()
+        self._session_policy = session_policy
 
     def fetch(
         self,
@@ -77,7 +82,7 @@ class UpstoxLiveCandleService:
                 timeframe=timeframe,
                 daily_rows=batch.rows,
                 observed_at=batch.retrieved_at,
-                calendar=build_nse_capital_market_calendar(anchor.year),
+                calendar=self._session_policy.calendar(symbol, build_nse_capital_market_calendar(anchor.year), daily_finality=True, instrument_type='index' if instrument_key.startswith('NSE_INDEX|') else 'equity'),
             )
 
         batch = self._client.fetch_intraday(
@@ -90,4 +95,5 @@ class UpstoxLiveCandleService:
             timeframe=timeframe,
             rows=batch.rows,
             observed_at=batch.retrieved_at,
+            session_policy=self._session_policy,
         )

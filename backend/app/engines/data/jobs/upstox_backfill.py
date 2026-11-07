@@ -23,6 +23,7 @@ after the pilot's output has been validated.
 """
 from __future__ import annotations
 
+import argparse
 import logging
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -33,7 +34,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import SessionLocal, engine
 from app.db.models.intraday_candle import IntradayCandle
-from app.engines.data.upstox.candles import fetch_historical_candles
+from app.domains.market_data.equity_sessions import IST
+from app.domains.technical_screener.hourly import HOUR, hourly_windows
+from app.domains.technical_screener.sma import valid_close
+from app.engines.data.upstox.auth import get_active_token
+from app.engines.data.upstox.candles import NotConnectedError, fetch_historical_candles
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +212,59 @@ def run_backfill(symbols: list[str], from_date: date, to_date: date) -> dict:
     return summary
 
 
+def backfill_sma_hours(symbols: list[str], *, history_bars: int = 201, request_delay: float = REQUEST_DELAY_SECONDS) -> dict:
+    """Fetch only the completed history needed for SMA 200 crossovers."""
+    now = datetime.now(IST)
+    before_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    windows = hourly_windows(before_today, history_bars)
+    keys = _get_instrument_keys(symbols)
+    with SessionLocal() as db:
+        if get_active_token(db) is None:
+            raise NotConnectedError("Reconnect Upstox in JOVADO to download hourly history.")
+        with engine.connect() as con:
+            rows = con.execute(text("""
+                SELECT symbol, ts FROM india.intraday_candles
+                WHERE symbol = ANY(:symbols) AND timeframe = '60minute'
+                AND source = 'upstox_v3' AND ts BETWEEN :start AND :end
+                AND fetched_at >= ts + interval '1 hour' AND fetched_at <= :now
+                AND close > 0 AND close < 'Infinity'
+            """), {"symbols": list(keys), "start": windows[0], "end": windows[-1], "now": now})
+            stored = {}
+            for symbol, ts in rows:
+                stored.setdefault(symbol, set()).add(ts)
+        errors = []
+        downloaded = 0
+        for symbol, key in keys.items():
+            missing = set(windows) - stored.get(symbol, set())
+            if not missing:
+                continue
+            try:
+                candles = _fetch_with_retry(db, key, "hours", "1", min(missing).astimezone(IST).date(),
+                                            max(missing).astimezone(IST).date())
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in (401, 403):
+                    raise NotConnectedError("Upstox declined hourly access. Reconnect and try again.") from None
+                errors.append({"symbol": symbol, "status": exc.response.status_code})
+            else:
+                confirmed = [bar for bar in candles if bar["ts"] in missing
+                             and bar["ts"] + HOUR <= now and valid_close(bar["close"]) is not None]
+                _store_candles(symbol, "60minute", confirmed)
+                downloaded += len(confirmed)
+            time.sleep(request_delay)
+    return {"mapped": len(keys), "downloaded": downloaded, "errors": errors}
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    today = date.today()
-    print(run_backfill(PILOT_SYMBOLS, from_date=today - timedelta(days=3 * 365), to_date=today))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--sma-hours", action="store_true", help="Fetch only the 201 prior full hourly bars")
+    parser.add_argument("symbols", nargs="*", default=PILOT_SYMBOLS)
+    args = parser.parse_args()
+    if args.sma_hours:
+        try:
+            print(backfill_sma_hours(args.symbols))
+        except NotConnectedError as exc:
+            parser.exit(1, f"{exc}\n")
+    else:
+        today = date.today()
+        print(run_backfill(args.symbols, from_date=today - timedelta(days=3 * 365), to_date=today))

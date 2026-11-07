@@ -23,3 +23,33 @@ def test_target_before_stop() -> None:
 def test_same_candle_is_ambiguous() -> None:
     result = evaluate_historical_plan(plan=plan(), direction=StrategyDirection.LONG, candles=(candle(0, "102", "99"), candle(1, "111", "93")), entry_index=0)
     assert result.outcome == HistoricalOutcome.BOTH_TOUCHED_SAME_CANDLE
+
+
+def test_neutral_and_wrong_side_stop_are_not_trade_outcomes():
+    bars = (candle(0, "102", "99"), candle(1, "111", "93"))
+    for direction, price_plan in ((StrategyDirection.NEUTRAL, plan()),
+                                  (StrategyDirection.SHORT, plan())):
+        result = evaluate_historical_plan(plan=price_plan, direction=direction, candles=bars, entry_index=0)
+        assert result.outcome == HistoricalOutcome.NO_PLAN
+
+
+def test_confirmed_close_availability_and_conditional_fill_are_explicit():
+    bars = (candle(0, "102", "99"), candle(1, "111", "98"))
+    result = evaluate_historical_plan(plan=plan(), direction=StrategyDirection.LONG, candles=bars, entry_index=0)
+    assert result.entry_time == bars[0].end_at
+    assert result.exit_time == bars[1].end_at
+    assert result.entry_fill_verified is False
+    assert "CONDITIONAL_ON_ENTRY_FILL" in result.evaluation_basis
+
+
+def test_developing_or_out_of_order_candles_cannot_confirm_outcome():
+    first, second = candle(0, "102", "99"), candle(1, "111", "98")
+    for bars in ((second, first), (first, second.model_copy(update={"state": CandleState.DEVELOPING}))):
+        result = evaluate_historical_plan(plan=plan(), direction=StrategyDirection.LONG, candles=bars, entry_index=0)
+        assert result.outcome == HistoricalOutcome.NO_PLAN
+
+
+def test_short_plan_stop_target_are_mirrored():
+    short = StrategyPricePlan(entry_price=Decimal("100"), buffered_stop_price=Decimal("106"), target_price=Decimal("90"))
+    bars = (candle(0, "102", "99"), candle(1, "103", "89"))
+    assert evaluate_historical_plan(plan=short, direction=StrategyDirection.SHORT, candles=bars, entry_index=0).outcome == HistoricalOutcome.TARGET_HIT

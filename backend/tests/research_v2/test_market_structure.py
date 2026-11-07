@@ -383,7 +383,7 @@ def test_report_endpoint_is_deterministic_and_has_no_score_or_confidence() -> No
     assert first == second
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-market-structure-1.0.0"
+    assert payload["engine_version"] == "jovado-market-structure-1.0.1"
     assert payload["report_id"] == first.report_id
     serialized = str(payload).lower()
     assert "score" not in serialized
@@ -397,3 +397,14 @@ def test_clean_room_module_does_not_import_inherited_analysis_engines() -> None:
 
     assert "app.engines" not in source
     assert "app.domains.chart_intelligence" not in source
+
+
+def test_swing_retention_cannot_rewrite_confirmed_break_classification():
+    from app.domains.research_v2.market_structure import MarketStructureConfig
+    values = [100 + i * 0.15 + (0, 3, 6, 2, -2, 1, 5, 0)[i % 8] for i in range(180)]
+    canonical = snapshot({timeframe: values for timeframe in TIMEFRAME_ORDER})
+    small = analyze_market_structure(canonical, MarketStructureConfig(max_swings_per_layer=10))
+    large = analyze_market_structure(canonical, MarketStructureConfig(max_swings_per_layer=500))
+    for a,b in zip(small.timeframes, large.timeframes):
+        for x,y in ((a.internal,b.internal), (a.external,b.external)):
+            assert x.events == y.events

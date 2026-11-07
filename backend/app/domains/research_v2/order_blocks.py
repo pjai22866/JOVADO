@@ -370,11 +370,21 @@ def _reaction_and_state(
 
     atr = atrs[touch_index] or atrs[break_index] or width
     touch = candles[touch_index]
+    if len(candles) < touch_index + 1 + config.reaction_window_bars:
+        # The touch candle's extremes may precede its closing entry reference.
+        # A partial observation window cannot release a completed reaction grade.
+        return (
+            OrderBlockLifecycle.MIDPOINT_REACHED if fill >= 0.5 else OrderBlockLifecycle.TOUCHED,
+            OrderBlockReaction(touch_candle_id=touch.candle_id, touched_at=touch.end_at,
+                touch_index=touch_index, fill_ratio=rounded(fill),
+                favorable_excursion_atr=Decimal("0"), outcome_at=None),
+            None,
+        )
     outcome_end = min(len(candles), touch_index + 1 + config.reaction_window_bars)
     if direction == OrderBlockDirection.BULLISH:
-        favorable = max([float(candle.high) for candle in candles[touch_index:outcome_end]] + [float(touch.close)]) - float(touch.close)
+        favorable = max([float(candle.high) for candle in candles[touch_index + 1:outcome_end]] + [float(touch.close)]) - float(touch.close)
     else:
-        favorable = float(touch.close) - min([float(candle.low) for candle in candles[touch_index:outcome_end]] + [float(touch.close)])
+        favorable = float(touch.close) - min([float(candle.low) for candle in candles[touch_index + 1:outcome_end]] + [float(touch.close)])
     favorable_atr = max(0.0, favorable / atr) if atr else 0.0
     outcome_at = candles[outcome_end - 1].end_at if outcome_end > touch_index else None
     reaction = OrderBlockReaction(
