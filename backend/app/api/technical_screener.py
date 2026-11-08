@@ -1,6 +1,7 @@
 """Read-only technical screening over stored NSE data."""
 from collections import defaultdict
 from datetime import datetime, timedelta
+import re
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -16,12 +17,17 @@ from app.domains.research_v2.nse_calendar import build_nse_capital_market_calend
 from app.domains.technical_screener.custom import CustomSma, evaluate_custom
 from app.domains.technical_screener.delivery import DELIVERY_CONDITIONS, evaluate_delivery
 from app.domains.technical_screener.hourly import MINUTE, hourly_close, hourly_duration, hourly_windows, read_hourly_closes
+from app.domains.technical_screener.ohlc import OHLC_CONDITIONS, evaluate_ohlc, reference_sessions
 from app.domains.technical_screener.sma import PERIODS_BY_TIMEFRAME, SMA_CONDITIONS, SMA_PERIODS, evaluate_sma, valid_close, validate
 
 from app.services.market_data_freshness import latest_completed_market_date
 
 router = APIRouter(prefix='/api/technical-screener', tags=['technical-screener'])
 IST = ZoneInfo('Asia/Kolkata')
+# NSE uses EQ/BE/BZ for both shares and ETFs. The cash mapping identifies
+# fund units by their non-company ISIN even when the series is shared.
+STOCK_SERIES = ('EQ', 'BE', 'BZ', 'SM', 'ST', 'SZ')
+RIGHTS_SUFFIX = re.compile(r'-RE[0-9]*$')
 
 
 @router.get('/catalog')
@@ -34,6 +40,9 @@ def catalog():
         }, {
             'id': 'delivery', 'label': 'Delivery', 'timeframes': ['1D'],
             'conditions': [rule.card() for rule in DELIVERY_CONDITIONS.values()],
+        }, {
+            'id': 'ohlc', 'label': 'OHLC', 'timeframes': ['1D'],
+            'conditions': [rule.card() for rule in OHLC_CONDITIONS.values()],
         }],
         'timeframes': list(PERIODS_BY_TIMEFRAME),
         'source': 'NSE daily and Upstox hourly candles stored in JOVADO',
@@ -41,18 +50,26 @@ def catalog():
 
 
 def screen_universe(db, index_name, target_date):
+    stocks = select(NseSymbol.symbol, NseSymbol.upstox_instrument_key).where(
+        NseSymbol.series.in_(STOCK_SERIES),
+        NseSymbol.listed.is_(None) | (NseSymbol.listed <= target_date),
+        NseSymbol.upstox_instrument_key.startswith('NSE_EQ|INE', autoescape=True)
+        | (NseSymbol.upstox_instrument_key.is_(None) & NseSymbol.listed.is_not(None)),
+    )
     if index_name:
         if db.get(IndexMeta, index_name) is None:
             raise ValueError('Unknown index universe')
-        symbols = list(db.scalars(select(IndexConstituent.symbol)
-                                  .where(IndexConstituent.index_name == index_name)
-                                  .order_by(IndexConstituent.symbol)))
-        if not symbols:
+        members = select(IndexConstituent.symbol).where(IndexConstituent.index_name == index_name)
+        if db.scalar(members.limit(1)) is None:
             raise ValueError('Constituents are unavailable for this index; choose another universe')
-        return symbols
-    return list(db.scalars(select(NseSymbol.symbol)
-                           .where(NseSymbol.listed.is_(None) | (NseSymbol.listed <= target_date))
-                           .order_by(NseSymbol.symbol)))
+        stocks = stocks.where(NseSymbol.symbol.in_(members))
+
+    # A dated NSE listing can be used without a broker key. Rights
+    # entitlements can share the BE series with trade-to-trade stocks.
+    return [
+        symbol for symbol, key in db.execute(stocks.order_by(NseSymbol.symbol))
+        if key is not None or not RIGHTS_SUFFIX.search(symbol)
+    ]
 
 
 def _daily_window(db, now, needed):
@@ -221,6 +238,55 @@ def delivery_results(condition: str, index_name: str | None = None, db: Session 
     missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
     return {
         'as_of_date': target, 'expected_date': expected, 'rows': rows,
+        'coverage': {
+            'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+            'matches': sum(row['status'] == 'MATCH' for row in rows),
+        },
+    }
+
+@router.get('/ohlc')
+def ohlc_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+    rule = OHLC_CONDITIONS.get(condition)
+    if rule is None:
+        raise HTTPException(status_code=422, detail='Unknown OHLC condition')
+    now = datetime.now(IST)
+    expected, _ = latest_completed_market_date(now)
+    stored_dates = _daily_window(db, now, 2)
+    if not stored_dates:
+        return {
+            'as_of_date': None, 'expected_date': expected, 'rows': [],
+            'coverage': {'total': 0, 'evaluated': 0, 'needs_data': 0, 'matches': 0},
+        }
+    target = stored_dates[-1]
+    try:
+        prior = reference_sessions(rule, target)
+        symbols = screen_universe(db, index_name, target)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        previous = reference_sessions(OHLC_CONDITIONS['gap_up'], target)[-1]
+    except ValueError:
+        previous = None
+    dates = {*prior, target}
+    if previous is not None:
+        dates.add(previous)
+    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name)).all())
+    prices = defaultdict(dict)
+    query = select(Price.symbol, Price.date, Price.open, Price.high, Price.low, Price.close, Price.volume).where(
+        Price.symbol.in_(symbols), Price.date.in_(dates),
+    )
+    for row in db.execute(query).yield_per(5000):
+        prices[row.symbol][row.date] = row
+    rows = [
+        {'symbol': symbol, 'name': names.get(symbol),
+         **evaluate_ohlc(rule, prices[symbol].get(target), [prices[symbol].get(day) for day in prior],
+                         prices[symbol].get(previous))}
+        for symbol in symbols
+    ]
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {
+        'as_of_date': target, 'expected_date': expected, 'rows': rows,
+        'reference_from': prior[0] if prior else None, 'reference_to': prior[-1] if prior else None,
         'coverage': {
             'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
             'matches': sum(row['status'] == 'MATCH' for row in rows),

@@ -6,7 +6,7 @@ import { getIndices, type IndexValue } from "@/lib/api";
 import { groupUniverseIndices } from "@/lib/screener-library";
 import { getSmaResults, type SmaResponse, type SmaSettings, type SmaTimeframe } from "@/lib/technical-screener";
 import { SMA_GROUPS, cardsForTimeframe, cardForSettings, filterSortSmaRows, type SmaCard, type SortKey } from "@/lib/sma-cards";
-import { DeliveryScreenerSection } from "./DeliveryScreenerSection";
+import { EodScreenerSection } from "./EodScreenerSection";
 import { CustomSmaSection } from "./CustomSmaSection";
 import styles from "./screener-library.module.css";
 
@@ -67,6 +67,7 @@ export function ScreenerLibrarySection() {
   const selected = cardForSettings(settings)!;
   const maCross = settings.condition.startsWith("ma_");
   const near = settings.condition.startsWith("near_");
+  const eodFamily = family === "delivery" || family === "ohlc" ? family : null;
   const showResults = view === "results" && (tab === "Technical" || tab === "Saved") && family === "sma";
 
   useEffect(() => {
@@ -150,9 +151,9 @@ export function ScreenerLibrarySection() {
 
   return <section className={styles.library} aria-label="Screener library">
     <div className={styles.workspace}>
-      <aside className={styles.sidebar} aria-label="Indicator families"><div className={styles.sidebarHeading}><strong>Screeners</strong><span>Choose an indicator</span></div><p className={styles.eyebrow}>INDICATOR FAMILIES</p>{families.map(([id, label, detail]) => <button type="button" key={id} aria-pressed={family === id} onClick={() => { setFamily(id); setTab("Technical"); setView("library"); }}><span><strong>{label}</strong><small>{detail}</small></span><span className={styles.count}>{id === "sma" ? cards.length : id === "delivery" ? 11 : id === "ohlc" ? "Next" : "Later"}</span></button>)}</aside>
+      <aside className={styles.sidebar} aria-label="Indicator families"><div className={styles.sidebarHeading}><strong>Screeners</strong><span>Choose an indicator</span></div><p className={styles.eyebrow}>INDICATOR FAMILIES</p>{families.map(([id, label, detail]) => <button type="button" key={id} aria-pressed={family === id} onClick={() => { setFamily(id); setTab("Technical"); setView("library"); }}><span><strong>{label}</strong><small>{detail}</small></span><span className={styles.count}>{id === "sma" ? cards.length : id === "delivery" ? 11 : id === "ohlc" ? 26 : "Later"}</span></button>)}</aside>
       <div className={styles.content}>
-        <nav className={styles.tabs} aria-label="Screener sections">{(["Technical", "Fundamental", "Custom", "Saved"] as const).map(label => <button type="button" aria-pressed={tab === label} key={label} onClick={() => { setTab(label); setView("library"); if (label === "Saved" && family !== "delivery") setFamily("sma"); }}>{label}{label === "Saved" && family !== "delivery" && saved.length ? ` (${saved.length})` : ""}</button>)}</nav>
+        <nav className={styles.tabs} aria-label="Screener sections">{(["Technical", "Fundamental", "Custom", "Saved"] as const).map(label => <button type="button" aria-pressed={tab === label} key={label} onClick={() => { setTab(label); setView("library"); if (label === "Saved" && !eodFamily) setFamily("sma"); }}>{label}{label === "Saved" && !eodFamily && saved.length ? ` (${saved.length})` : ""}</button>)}</nav>
         {family === "sma" && (tab === "Technical" || showResults) && (
           <div className={styles.timeframes} role="group" aria-label="SMA timeframe">
             <button type="button" aria-pressed={!isHourly} onClick={() => chooseTimeframe("1D")}>Daily</button>
@@ -161,9 +162,9 @@ export function ScreenerLibrarySection() {
         )}
         {tab === "Fundamental" && <div className={styles.panel}><h3>Fundamental screeners — later phase</h3><p className={styles.secondary}>Valuation, growth and financial health follow the technical categories.</p><Link className={styles.action} href="/research/stock-profile">Open Research →</Link></div>}
         {tab === "Custom" && <CustomSmaSection indices={indices} indicesError={indicesError}/> }
-        {(tab === "Technical" || tab === "Saved") && family === "delivery" &&
-          <DeliveryScreenerSection key={tab} indices={indices} indicesError={indicesError} savedOnly={tab === "Saved"}/>}
-        {tab === "Technical" && family !== "sma" && family !== "delivery" && <div className={styles.panel}><p className={styles.eyebrow}>COMING NEXT</p><h2>{families.find(([id]) => id === family)?.[1]}</h2><p className={styles.secondary}>{family === "ohlc" ? "All 14 OHLC reference conditions remain in scope. Their detailed rules will be verified before results are enabled." : "This family will be added after its conditions, settings and data coverage are verified."}</p><button type="button" onClick={() => setFamily("sma")}>Browse SMA screeners</button></div>}
+        {(tab === "Technical" || tab === "Saved") && eodFamily &&
+          <EodScreenerSection key={`${eodFamily}:${tab}`} family={eodFamily} indices={indices} indicesError={indicesError} savedOnly={tab === "Saved"}/>}
+        {tab === "Technical" && family !== "sma" && !eodFamily && <div className={styles.panel}><p className={styles.eyebrow}>COMING NEXT</p><h2>{families.find(([id]) => id === family)?.[1]}</h2><p className={styles.secondary}>This family will be added after its conditions, settings and data coverage are verified.</p><button type="button" onClick={() => setFamily("sma")}>Browse SMA screeners</button></div>}
         {(tab === "Technical" || tab === "Saved") && family === "sma" && view === "library" && <>
           <div className={styles.heading}><div><p className={styles.eyebrow}>TECHNICAL SCREENERS · NSE · {isHourly ? "1H CLOSE" : "END-OF-DAY"}</p><h2>{tab === "Saved" ? "Saved SMA screeners" : "SMA Screener"}</h2><p className={styles.secondary}>Choose a named condition. Open its card to see matching stocks.</p></div><span className={styles.source}>{tab === "Saved" ? saved.length : cards.length} conditions · {tab === "Saved" ? "Daily and 1H" : timeframeLabel}</span></div>
           {tab === "Technical" && <><div className={styles.toolbar}><label className={styles.grow}>Search screeners<input aria-label="Search SMA screeners" placeholder="Try ‘65 SMA’ or ‘cross above’…" value={librarySearch} onChange={event => setLibrarySearch(event.target.value)}/></label><label>Screener group<select aria-label="SMA screener group" value={group} onChange={event => setGroup(event.target.value)}><option value="">All groups</option>{SMA_GROUPS.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}</select></label><label>Signal profile<select aria-label="SMA signal profile" value={signal} onChange={event => setSignal(event.target.value)}><option value="">All profiles</option><option>Bullish</option><option>Bearish</option></select></label><label className={styles.check}><input type="checkbox" checked={savedOnly} onChange={event => setSavedOnly(event.target.checked)}/>Saved only</label></div><p className={styles.secondary}>SMA periods: {isHourly ? "10, 20, 50, 100, 200" : "5, 10, 15, 20, 50, 65, 100, 200"}. Two-SMA crossover conditions are grouped separately below.</p>{!displayedCards.length && <p className={styles.empty}>No conditions match these filters.</p>}{SMA_GROUPS.map(g => {

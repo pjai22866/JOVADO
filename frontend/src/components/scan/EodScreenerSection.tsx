@@ -10,22 +10,24 @@ type Card = { id: string; title: string; group: string; description: string };
 type Row = {
   symbol: string; name: string | null; status: "MATCH" | "NO_MATCH" | "DATA_REQUIRED";
   reason: string | null; close: number | null; change_pct: number | null;
-  delivery_pct: number | null; delivery_quantity: number | null; volume: number | null;
-  avg_delivery_5: number | null; avg_delivery_20: number | null;
-  quantity_ratio: number | null; volume_ratio: number | null;
-  recent_delivery: (number | null)[];
+  delivery_pct?: number | null; delivery_quantity?: number | null; volume: number | null;
+  open?: number | null; high?: number | null; low?: number | null; reference_level?: number | null;
+  avg_delivery_5?: number | null; avg_delivery_20?: number | null;
+  quantity_ratio?: number | null; volume_ratio?: number | null;
+  recent_delivery?: (number | null)[];
 };
 type Result = {
   rows: Row[]; as_of_date: string | null; expected_date: string | null;
+  reference_from?: string | null; reference_to?: string | null;
   coverage: { total: number; evaluated: number; needs_data: number; matches: number };
 };
 type Settings = { condition: string; index: string };
-const savedKey = "jovado.technical-screener.delivery.saved.v1";
+type Family = "delivery" | "ohlc";
 const integer = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
-const format = (value: number | null, suffix = "") => value == null ? "—" : decimal.format(value) + suffix;
+const format = (value: number | null | undefined, suffix = "") => value == null ? "—" : decimal.format(value) + suffix;
 const isSame = (a: Settings, b: Settings) => a.condition === b.condition && a.index === b.index;
-const columns = [
+const deliveryColumns = [
   ["close", "Close ₹", (row: Row) => format(row.close)],
   ["change_pct", "Change %", (row: Row) => format(row.change_pct, "%")],
   ["delivery_pct", "Delivery %", (row: Row) => format(row.delivery_pct, "%")],
@@ -34,11 +36,24 @@ const columns = [
   ["volume_ratio", "Volume vs 20D", (row: Row) => format(row.volume_ratio, "×")],
   ["quantity_ratio", "Delivery qty vs 20D", (row: Row) => format(row.quantity_ratio, "×")],
 ] as const;
-type Metric = typeof columns[number][0];
+const ohlcColumns = [
+  ["open", "Open ₹", (row: Row) => format(row.open)],
+  ["high", "High ₹", (row: Row) => format(row.high)],
+  ["low", "Low ₹", (row: Row) => format(row.low)],
+  ["close", "Close ₹", (row: Row) => format(row.close)],
+  ["change_pct", "Change %", (row: Row) => format(row.change_pct, "%")],
+  ["reference_level", "Reference level ₹", (row: Row) => format(row.reference_level)],
+  ["volume", "Traded volume", (row: Row) => row.volume == null ? "—" : integer.format(row.volume)],
+] as const;
+type Metric = (typeof deliveryColumns | typeof ohlcColumns)[number][0];
 
-export function DeliveryScreenerSection({ indices, indicesError, savedOnly }: {
-  indices: IndexValue[]; indicesError: string | null; savedOnly: boolean;
+export function EodScreenerSection({ family, indices, indicesError, savedOnly }: {
+  family: Family; indices: IndexValue[]; indicesError: string | null; savedOnly: boolean;
 }) {
+  const isDelivery = family === "delivery";
+  const familyLabel = isDelivery ? "Delivery" : "OHLC";
+  const columns = isDelivery ? deliveryColumns : ohlcColumns;
+  const savedKey = `jovado.technical-screener.${family}.saved.v1`;
   const [cards, setCards] = useState<Card[] | null>(null);
   const [catalogError, setCatalogError] = useState("");
   const [catalogRefresh, setCatalogRefresh] = useState(0);
@@ -52,7 +67,7 @@ export function DeliveryScreenerSection({ indices, indicesError, savedOnly }: {
   const [group, setGroup] = useState("");
   const [symbolSearch, setSymbolSearch] = useState("");
   const [status, setStatus] = useState("MATCH");
-  const [sort, setSort] = useState<{ key: Metric; descending: boolean }>({ key: "delivery_pct", descending: true });
+  const [sort, setSort] = useState<{ key: Metric; descending: boolean }>({ key: isDelivery ? "delivery_pct" : "change_pct", descending: true });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const groups = Array.from(new Set(cards?.map(card => card.group)));
@@ -63,29 +78,29 @@ export function DeliveryScreenerSection({ indices, indicesError, savedOnly }: {
     const controller = new AbortController();
     apiFetch<{ families: { id: string; conditions: Card[] }[] }>("/api/technical-screener/catalog", { signal: controller.signal })
       .then(result => {
-        const family = result.families.find(item => item.id === "delivery");
-        if (!family) throw new Error("Delivery conditions are unavailable. Check that JOVADO is up to date.");
-        if (!controller.signal.aborted) { setCards(family.conditions); setCatalogError(""); }
+        const entry = result.families.find(item => item.id === family);
+        if (!entry) throw new Error(`${familyLabel} conditions are unavailable. Check that JOVADO is up to date.`);
+        if (!controller.signal.aborted) { setCards(entry.conditions); setCatalogError(""); }
       }).catch(err => { if (!controller.signal.aborted) setCatalogError(err.message); });
     return () => controller.abort();
-  }, [catalogRefresh]);
+  }, [catalogRefresh, family, familyLabel]);
 
   useEffect(() => {
     try {
       const value = JSON.parse(localStorage.getItem(savedKey) ?? "[]");
       if (Array.isArray(value)) setSaved(value.filter(item => item && typeof item.condition === "string" && typeof item.index === "string"));
     } catch { /* Invalid saved settings can be ignored. */ }
-  }, []);
+  }, [savedKey]);
 
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
     const query = new URLSearchParams({ condition: selected.condition, index_name: selected.index });
-    apiFetch<Result>(`/api/technical-screener/delivery?${query}`, { signal: controller.signal })
+    apiFetch<Result>(`/api/technical-screener/${family}?${query}`, { signal: controller.signal })
       .then(result => { if (!controller.signal.aborted) setData(result); })
       .catch(err => { if (!controller.signal.aborted) setError(err.message); });
     return () => controller.abort();
-  }, [selected, refresh]);
+  }, [selected, refresh, family]);
 
   const rows = useMemo(() => (data?.rows ?? [])
     .filter(row => (status === "ALL" || status === row.status) &&
@@ -121,23 +136,23 @@ export function DeliveryScreenerSection({ indices, indicesError, savedOnly }: {
 
   function exportRows() {
     if (!selectedCard || !data) return;
-    const quote = (value: string | number | null) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+    const quote = (value: string | number | null | undefined) => `"${String(value ?? "").replaceAll('"', '""')}"`;
     const csv = [
-      ["Symbol", "Signal date", "Condition", "Universe", ...columns.map(([, label]) => label), "Status", "Reason"],
+      ["Symbol", "Signal date", "Condition", "Universe", ...(!isDelivery ? ["Reference from", "Reference to"] : []), ...columns.map(([, label]) => label), "Status", "Reason"],
       ...rows.map(row => [row.symbol, data.as_of_date, selectedCard.title, selected?.index || "All stocks",
-        ...columns.map(([key]) => row[key]), row.status, row.reason]),
+        ...(!isDelivery ? [data.reference_from, data.reference_to] : []), ...columns.map(([key]) => row[key]), row.status, row.reason]),
     ].map(row => row.map(quote).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8;" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `delivery-${selectedCard.id}-${data.as_of_date}.csv`;
+    anchor.download = `${family}-${selectedCard.id}-${data.as_of_date}.csv`;
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
   function renderCard(card: Card, settings: Settings) {
     const isSaved = saved.some(item => isSame(item, settings));
-    return <article key={JSON.stringify(settings)} className={`${styles.card} ${styles.bullishCard}`}>
+    return <article key={JSON.stringify(settings)} className={`${styles.card} ${card.group === "Bearish Screener" || card.id.startsWith("close_below") ? styles.bearishCard : styles.bullishCard}`}>
       <button type="button" className={styles.cardMain} aria-label={card.title} onClick={() => {
         setSymbolSearch(""); setStatus("MATCH"); open(settings);
       }}>
@@ -149,18 +164,18 @@ export function DeliveryScreenerSection({ indices, indicesError, savedOnly }: {
     </article>;
   }
 
-  return <section aria-label="Delivery screener">
+  return <section aria-label={`${familyLabel} screener`}>
     {saveError && <p role="alert">{saveError}</p>}
     {catalogError && <p role="alert">{catalogError} <button type="button" onClick={() => { setCatalogError(""); setCatalogRefresh(n => n + 1); }}>Retry</button></p>}
-    {!cards && !catalogError && <p role="status">Loading Delivery screeners…</p>}
+    {!cards && !catalogError && <p role="status">Loading {familyLabel} screeners…</p>}
     {cards && !selectedCard && <>
       <div className={styles.heading}>
-        <div><p className={styles.eyebrow}>TECHNICAL SCREENERS · NSE · END-OF-DAY</p><h2>{savedOnly ? "Saved Delivery screeners" : "Delivery Screener"}</h2>
-          <p className={styles.secondary}>Compare NSE delivery participation, volume and price across completed sessions.</p></div>
+        <div><p className={styles.eyebrow}>TECHNICAL SCREENERS · NSE · END-OF-DAY</p><h2>{savedOnly ? `Saved ${familyLabel} screeners` : `${familyLabel} Screener`}</h2>
+          <p className={styles.secondary}>{isDelivery ? "Compare NSE delivery participation, volume and price across completed sessions." : "Screen completed NSE daily candles for price action and prior range closes."}</p></div>
         <span className={styles.source}>{cards.length} conditions · EOD</span>
       </div>
       {!savedOnly && <div className={styles.toolbar}>
-        <label className={styles.grow}>Search screeners<input value={search} onChange={event => setSearch(event.target.value)} placeholder="Try ‘delivery quantity’…"/></label>
+        <label className={styles.grow}>Search screeners<input value={search} onChange={event => setSearch(event.target.value)} placeholder={isDelivery ? "Try ‘delivery quantity’…" : "Try ‘previous week’…"}/></label>
         <label>Screener group<select value={group} onChange={event => setGroup(event.target.value)}><option value="">All groups</option>{groups.map(name => <option key={name}>{name}</option>)}</select></label>
       </div>}
       {groups.filter(name => !group || savedOnly || name === group).map(name => {
@@ -174,14 +189,14 @@ export function DeliveryScreenerSection({ indices, indicesError, savedOnly }: {
             : [renderCard(card, { condition: card.id, index: "" })])}</div>
         </section>;
       })}
-      {savedOnly && !saved.length && <p className={styles.empty}>Use the star on a Delivery card to save it.</p>}
+      {savedOnly && !saved.length && <p className={styles.empty}>Use the star on a {familyLabel} card to save it.</p>}
       {!savedOnly && !cards.some(card => (!group || group === card.group) && `${card.title} ${card.description}`.toLowerCase().includes(search.trim().toLowerCase())) &&
-        <p className={styles.empty}>No Delivery screeners match your search.</p>}
+        <p className={styles.empty}>No {familyLabel} screeners match your search.</p>}
     </>}
     {selected && selectedCard && <>
-      <button type="button" className={styles.back} onClick={() => setSelected(null)}>← Delivery screeners</button>
+      <button type="button" className={styles.back} onClick={() => setSelected(null)}>← {familyLabel} screeners</button>
       <div className={styles.heading}>
-        <div><p className={styles.eyebrow}>DELIVERY · NSE · END-OF-DAY</p><h2>{selectedCard.title}</h2><p className={styles.secondary}>{selectedCard.description}</p></div>
+        <div><p className={styles.eyebrow}>{familyLabel.toUpperCase()} · NSE · END-OF-DAY</p><h2>{selectedCard.title}</h2><p className={styles.secondary}>{selectedCard.description}</p></div>
         <button type="button" aria-pressed={saved.some(item => isSame(item, selected))} onClick={() => toggleSaved(selected)}>Save screener</button>
       </div>
       <div className={styles.switcher}><div><strong>SWITCH CONDITION</strong><span>{selectedCard.group}</span></div>
@@ -218,18 +233,21 @@ export function DeliveryScreenerSection({ indices, indicesError, savedOnly }: {
               {columns.map(([key, , render]) => <td className={styles.number} key={key}>{render(row)}</td>)}
               <td><details><summary>{row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Needs data"}</summary>
                 {row.reason && <p>{row.reason}</p>}
-                <p>Prior delivery averages · 5D {format(row.avg_delivery_5, "%")} · 20D {format(row.avg_delivery_20, "%")}</p>
-                {selected.condition === "rising_3" && <p>Delivery, oldest first · {row.recent_delivery.map(value => format(value, "%")).join(" → ")}</p>}
+                {isDelivery && <p>Prior delivery averages · 5D {format(row.avg_delivery_5, "%")} · 20D {format(row.avg_delivery_20, "%")}</p>}
+                {selected.condition === "rising_3" && <p>Delivery, oldest first · {row.recent_delivery?.map(value => format(value, "%")).join(" → ")}</p>}
               </details></td>
             </tr>)}
           </tbody></table></div>
           {!rows.length && <p className={styles.empty}>No records for this selection.</p>}
           <p className={styles.coverage}>NSE EOD · {data.as_of_date ?? "No stored session"} · {data.coverage.evaluated} of {data.coverage.total} evaluated · {data.coverage.matches} matches · {data.coverage.needs_data} need data</p>
+          {data.reference_from && <p className={styles.coverage}>Reference sessions · {data.reference_from} to {data.reference_to}</p>}
           {data.expected_date && data.expected_date !== data.as_of_date && <p className={styles.coverage}>Awaiting stored data for the completed {data.expected_date} session.</p>}
         </>}
       </div>
       <details className={styles.method}><summary>About this calculation</summary>
-        <p>Delivery percentage and volume come from the stored NSE daily cash file. Estimated delivery quantity uses traded volume × delivery percentage ÷ 100.</p>
+        <p>{isDelivery
+          ? "Delivery percentage and volume come from the stored NSE daily cash file. Estimated delivery quantity uses traded volume × delivery percentage ÷ 100."
+          : "OHLC values come from the stored NSE daily cash file. Previous weeks run Monday through Sunday. All scheduled sessions in a reference window are required."}</p>
         <p>Baselines exclude the current session. Missing required observations are reported separately from failed conditions.</p>
       </details>
     </>}

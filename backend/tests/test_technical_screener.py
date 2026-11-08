@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.db.models.prices import Price
 from app.db.models.nse_symbols import NseSymbol
 from app.db.models.index_constituents import IndexMeta, IndexConstituent
-from app.api.technical_screener import screen_sma
+from app.api.technical_screener import delivery_results, screen_sma, screen_universe
 from app.domains.technical_screener.sma import SMA_PERIODS, evaluate_sma
 
 
@@ -79,7 +79,7 @@ def db():
     with Session(engine) as session:
         start = date(2026, 1, 1)
         for symbol in ('INDEXED', 'OUTSIDE', 'GAPPED', 'NEW'):
-            session.add(NseSymbol(symbol=symbol, name=f'{symbol} company'))
+            session.add(NseSymbol(symbol=symbol, name=f'{symbol} company', series='EQ', listed=start))
         session.add(IndexMeta(index_name='Example index'))
         session.add(IndexMeta(index_name='Missing membership'))
         session.add(IndexConstituent(index_name='Example index', symbol='INDEXED'))
@@ -215,3 +215,28 @@ def test_hourly_sync_prioritises_missing_current_candles_and_skips_stored():
     ]
     attempts = {('GAP', 'intraday'): (second, now)}
     assert [job[4] for job in plan_requests([old, first, second], available, stocks, attempts, now)] == ['muhurat']
+
+def test_sma_and_delivery_use_stock_only_universes(db):
+    day = date(2026, 1, 6)
+    instruments = [
+        NseSymbol(symbol='NIFTYBEES', series='EQ', upstox_instrument_key='NSE_EQ|INF204KB14I2'),
+        NseSymbol(symbol='SBIETFCON', series='EQ'),
+        NseSymbol(symbol='JETFREIGHT', series='SM', upstox_instrument_key='NSE_EQ|INE982V01025'),
+        NseSymbol(symbol='REIT', series='RR', upstox_instrument_key='NSE_EQ|INE000000001'),
+        NseSymbol(symbol='CORP-RE1', series='BE', listed=day),
+        NseSymbol(symbol='MAPRIGHT', series='BE', upstox_instrument_key='NSE_EQ|IN9000000001', listed=day),
+    ]
+    db.add_all(instruments)
+    db.add(IndexMeta(index_name='Funds only'))
+    db.add(IndexConstituent(index_name='Funds only', symbol='NIFTYBEES'))
+    for item in instruments:
+        db.add(IndexConstituent(index_name='Example index', symbol=item.symbol))
+        db.add(Price(symbol=item.symbol, date=day, close=110, volume=100, deliv_pct=75))
+    db.commit()
+
+    assert screen_universe(db, 'Example index', day) == ['INDEXED', 'JETFREIGHT']
+    assert screen_universe(db, 'Funds only', day) == []
+    stocks = {'INDEXED', 'OUTSIDE', 'GAPPED', 'NEW', 'JETFREIGHT'}
+    assert {row['symbol'] for row in screen(db)['rows']} == stocks
+    assert {row['symbol'] for row in delivery_results('high_delivery', db=db)['rows']} == stocks
+    assert {row['symbol'] for row in delivery_results('high_delivery', 'Example index', db)['rows']} == {'INDEXED', 'JETFREIGHT'}
