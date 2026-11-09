@@ -12,7 +12,7 @@ export type SmaCondition = typeof SMA_CONDITIONS[number][0];
 export type SmaTimeframe = "1D" | "1H";
 export type SmaSettings = { timeframe?: SmaTimeframe; condition: SmaCondition; period: number; long_period: number; proximity_pct: number; index_name: string };
 export type SmaRow = { symbol: string; name: string | null; as_of_date: string; as_of_time?: string | null; previous_time?: string | null; status: "MATCH" | "NO_MATCH" | "DATA_REQUIRED"; reason: string | null; close?: number; prev_close?: number | null; previous_date?: string | null; change?: number | null; change_pct?: number | null; lhs?: number; rhs?: number; distance_pct?: number; previous_lhs?: number | null; previous_rhs?: number | null };
-export type SmaResponse = { as_of_date: string | null; as_of_time?: string | null; as_of_duration_minutes?: number | null; checked_at?: string; status: string; universe: string; rows: SmaRow[]; coverage: { total: number; evaluated: number; needs_data: number; matches: number }; source?: string };
+export type SmaResponse = { as_of_date: string | null; expected_date?: string | null; as_of_time?: string | null; as_of_duration_minutes?: number | null; checked_at?: string; status: string; universe: string; rows: SmaRow[]; coverage: { total: number; evaluated: number; needs_data: number; matches: number }; source?: string };
 export function getSmaResults(settings: SmaSettings, signal?: AbortSignal): Promise<SmaResponse> {
   return apiFetch(`/api/technical-screener/sma?${new URLSearchParams(Object.entries(settings).filter(([key, value]) => key !== "index_name" || value !== "").map(([key, value]) => [key, String(value)]))}`, { signal });
 }

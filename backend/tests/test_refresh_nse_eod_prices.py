@@ -14,10 +14,11 @@ def test_parser_normalizes_valid_cash_rows_and_skips_non_cash_series(monkeypatch
     rows = nse_eod.parse_nse_eod_csv(_csv([
         "RELIANCE,EQ,100,110,95,105,100000,55.4",
         "TCS,BE,200,210,195,205,200000,40",
+        "PERFECT,SZ,100,110,95,105,6000,-",
         "NIFTY,FUT,10,11,9,10,100,10",
     ]))
 
-    assert [row.symbol for row in rows] == ["RELIANCE", "TCS"]
+    assert [row.symbol for row in rows] == ["RELIANCE", "TCS", "PERFECT"]
     assert str(rows[0].deliv_pct) == "55.4"
 
 
@@ -54,3 +55,22 @@ def test_verified_raw_archive_keeps_one_atomic_audit_copy(tmp_path, monkeypatch:
     assert result["path"] == str(saved)
     assert len(result["sha256"]) == 64
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_catchup_retries_missing_market_sessions_without_redownloading_present_ones(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    nov = [date(2026, 11, n) for n in (5, 6, 8, 9)]
+    monkeypatch.setattr(nse_eod, "_verified_sessions",
+                        lambda year: [SimpleNamespace(trading_date=day) for day in nov] if year == 2026 else [])
+    db = SimpleNamespace(scalars=lambda _query: [nov[1]])
+    monkeypatch.setattr(nse_eod, "SessionLocal", lambda: nullcontext(db))
+    refresh = Mock(return_value={"status": "COMPLETED"})
+    monkeypatch.setattr(nse_eod, "refresh_nse_eod_prices", refresh)
+
+    assert nse_eod.recover_missing_eod_sessions(nov[-1], batch_size=1) == {
+        "checked": 3, "recovered": [nov[2]], "pending": [nov[0]],
+    }
+    refresh.assert_called_once_with(nov[2])

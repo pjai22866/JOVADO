@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import SessionLocal, engine
 from app.db.models.prices import Price
+from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.services.market_data_freshness import latest_completed_market_date
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ PROVIDER = "nse_full_bhavcopy"
 DEFAULT_URL_TEMPLATE = "https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ddmmyyyy}.csv"
 MINIMUM_ACCEPTED_ROWS = 200
 MINIMUM_COVERAGE_RATIO = 0.80
-_CASH_SERIES = {"EQ", "BE", "BZ", "SM", "ST", "IV", "RR"}  # RR: listed REIT units, present in index constituents.
+_CASH_SERIES = {"EQ", "BE", "BZ", "SM", "ST", "SZ", "IV", "RR"}  # RR: listed REIT units, present in index constituents.
 
 
 def _archive_root() -> Path:
@@ -240,3 +241,31 @@ def refresh_nse_eod_prices(market_date: date | None = None) -> dict:
     except Exception as exc:
         logger.warning("NSE EOD refresh needs legacy fallback for %s: %s", market_date, exc)
         return {"status": "FALLBACK_REQUIRED", "market_date": market_date.isoformat(), "provider": PROVIDER, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def recover_missing_eod_sessions(target: date | None, *, batch_size: int = 5) -> dict:
+    """Retry absent market-wide files from the SMA 200 crossover window."""
+    if target is None:
+        return {"checked": 0, "recovered": [], "pending": []}
+    dates = [
+        session.trading_date
+        for calendar_year in (target.year - 1, target.year)
+        for session in _verified_sessions(calendar_year)
+        if session.trading_date < target
+    ][-200:]
+    with SessionLocal() as db:
+        present = set(db.scalars(select(Price.date).where(Price.date.in_(dates)).distinct()))
+    missing = [day for day in reversed(dates) if day not in present]
+    recovered = [
+        day for day in missing[:batch_size]
+        if refresh_nse_eod_prices(day).get("status") == "COMPLETED"
+    ]
+    return {"checked": len(dates), "recovered": recovered,
+            "pending": [day for day in missing if day not in recovered]}
+
+
+def _verified_sessions(year: int):
+    try:
+        return build_nse_capital_market_calendar(year).sessions
+    except ValueError:
+        return ()

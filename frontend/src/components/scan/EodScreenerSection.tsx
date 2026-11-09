@@ -216,7 +216,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         {indicesError && <p role="alert" className={styles.coverage}>{indicesError}</p>}
         <div className={styles.tableTools}>
           <label>Results<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
-            <option value="MATCH">Matches</option><option value="DATA_REQUIRED">Needs data</option><option value="ALL">All records</option>
+            <option value="MATCH">Matches</option><option value="DATA_REQUIRED">Not evaluated</option><option value="ALL">All records</option>
           </select></label>
           <span role="status">{data ? `${rows.length ? offset + 1 : 0}–${Math.min(offset + pageSize, rows.length)} of ${rows.length}` : error ? "Results unavailable" : "Calculating…"}</span>
           <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Prev</button>
@@ -231,7 +231,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
             {rows.slice(offset, offset + pageSize).map(row => <tr key={row.symbol}>
               <td><Link href={`/research/stock-profile/${encodeURIComponent(row.symbol)}`}>{row.symbol}</Link></td>
               {columns.map(([key, , render]) => <td className={styles.number} key={key}>{render(row)}</td>)}
-              <td><details><summary>{row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Needs data"}</summary>
+              <td><details><summary>{row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
                 {row.reason && <p>{row.reason}</p>}
                 {isDelivery && <p>Prior delivery averages · 5D {format(row.avg_delivery_5, "%")} · 20D {format(row.avg_delivery_20, "%")}</p>}
                 {selected.condition === "rising_3" && <p>Delivery, oldest first · {row.recent_delivery?.map(value => format(value, "%")).join(" → ")}</p>}
@@ -239,7 +239,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
             </tr>)}
           </tbody></table></div>
           {!rows.length && <p className={styles.empty}>No records for this selection.</p>}
-          <p className={styles.coverage}>NSE EOD · {data.as_of_date ?? "No stored session"} · {data.coverage.evaluated} of {data.coverage.total} evaluated · {data.coverage.matches} matches · {data.coverage.needs_data} need data</p>
+          <p className={styles.coverage}>NSE EOD · {data.as_of_date ?? "No stored session"} · {data.coverage.evaluated} of {data.coverage.total} evaluated · {data.coverage.matches} matches · {data.coverage.needs_data} not evaluated</p>
           {data.reference_from && <p className={styles.coverage}>Reference sessions · {data.reference_from} to {data.reference_to}</p>}
           {data.expected_date && data.expected_date !== data.as_of_date && <p className={styles.coverage}>Awaiting stored data for the completed {data.expected_date} session.</p>}
         </>}

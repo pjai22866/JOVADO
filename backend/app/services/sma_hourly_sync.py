@@ -27,7 +27,7 @@ def mapped_stocks(db):
         SELECT s.symbol, s.upstox_instrument_key, s.listed
         FROM india.nse_symbols s
         LEFT JOIN india.prices p ON p.symbol=s.symbol AND p.date=(SELECT max(date) FROM india.prices)
-        WHERE s.upstox_instrument_key IS NOT NULL
+        WHERE s.upstox_instrument_key IS NOT NULL AND s.retired_on IS NULL
         ORDER BY p.close*p.volume DESC NULLS LAST, s.symbol
     """)).all()
 
@@ -89,11 +89,22 @@ def sync_request(symbol, key, kind, stamps, now):
         elif kind == "muhurat":
             day = stamps[0].date()
             rows = (fetch_intraday_candles(db, key, "minutes", "1") if day == now.date()
-                    else fetch_historical_candles(db, key, "minutes", "1", day, day))
+                    else fetch_historical_candles(db, key, "minutes", "55", day, day))
         else:
             rows = fetch_historical_candles(db, key, "hours", "1", stamps[0].date(), stamps[-1].date())
     if kind == "muhurat":
-        bar = confirmed_muhurat_bar(rows, stamps[0], now)
+        opened = stamps[0]
+        if opened.date() == now.date():
+            bar = confirmed_muhurat_bar(rows, opened, now)
+        else:
+            # Upstox publishes a native historical 55-minute candle from
+            # the session open, separate from the later closing trades.
+            bar = next((row for row in rows if row["ts"] == opened
+                        and hourly_close(opened) <= now
+                        and all(valid_close(row[field]) is not None for field in ("open", "high", "low", "close"))
+                        and row["low"] <= min(row["open"], row["close"])
+                        <= max(row["open"], row["close"]) <= row["high"]
+                        and row["volume"] >= 0), None)
         if bar:
             _store_candles(symbol, "55minute", [bar])
             return 1

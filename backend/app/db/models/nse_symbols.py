@@ -15,6 +15,7 @@ class NseSymbol(Base):
     name: Mapped[str | None] = mapped_column(String)
     series: Mapped[str | None] = mapped_column(String)
     listed: Mapped[date | None] = mapped_column(Date)
+    retired_on: Mapped[date | None] = mapped_column(Date)
     fetched: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
 
     # Populated by app/engines/data/upstox/instruments.py from Upstox's

@@ -240,3 +240,10 @@ def test_sma_and_delivery_use_stock_only_universes(db):
     assert {row['symbol'] for row in screen(db)['rows']} == stocks
     assert {row['symbol'] for row in delivery_results('high_delivery', db=db)['rows']} == stocks
     assert {row['symbol'] for row in delivery_results('high_delivery', 'Example index', db)['rows']} == {'INDEXED', 'JETFREIGHT'}
+
+
+def test_old_ticker_remains_available_for_historical_screens(db):
+    db.add(NseSymbol(symbol='OLD', series='EQ', listed=date(2026, 1, 1), retired_on=date(2026, 1, 5)))
+    db.commit()
+    assert 'OLD' in screen_universe(db, None, date(2026, 1, 4))
+    assert 'OLD' not in screen_universe(db, None, date(2026, 1, 5))

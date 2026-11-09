@@ -186,9 +186,10 @@ export function CustomSmaSection({ indices, indicesError }: { indices: IndexValu
       {error && <p role="alert" className={styles.empty}>{error}</p>}
       {!data && !error && <p className={styles.empty} role="status">Calculating…</p>}
       {data && !error && <div className={styles.resultPanel}>
-        <p className={styles.coverage}>{active.timeframe === "1H" ? (data.as_of_duration_minutes === 55 ? "Muhurat 55-minute close" : "1H target close") : "Daily data as of"} <strong>{dateLabel(data)}</strong> · {data.universe} · {data.coverage.evaluated} of {data.coverage.total} evaluated · {data.coverage.matches} matches · {data.coverage.needs_data} need data</p>
+        <p className={styles.coverage}>{active.timeframe === "1H" ? (data.as_of_duration_minutes === 55 ? "Muhurat 55-minute close" : "1H target close") : "Daily data as of"} <strong>{dateLabel(data)}</strong> · {data.universe} · {data.coverage.evaluated} of {data.coverage.total} evaluated · {data.coverage.matches} matches · {data.coverage.needs_data} not evaluated</p>
+        {active.timeframe !== "1H" && data.expected_date && data.expected_date !== data.as_of_date && <p className={styles.coverage}>Awaiting the official daily file for {data.expected_date}. Results shown use the stored session above.</p>}
         <div className={styles.toolbar}>
-          <label>Results<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}><option value="MATCH">Matches</option><option value="DATA_REQUIRED">Needs data</option><option value="ALL">All records</option></select></label>
+          <label>Results<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}><option value="MATCH">Matches</option><option value="DATA_REQUIRED">Not evaluated</option><option value="ALL">All records</option></select></label>
           <label className={styles.grow}>Search stocks<input value={search} placeholder="Name or symbol…" onChange={event => { setSearch(event.target.value); setPage(1); }}/></label>
           <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Prev</button>
           <span>{currentPage} / {lastPage}</span>
@@ -198,12 +199,12 @@ export function CustomSmaSection({ indices, indicesError }: { indices: IndexValu
           {rows.slice((currentPage - 1) * 10, currentPage * 10).map(row => <tr key={row.symbol}>
             <td><Link href={`/research/stock-profile/${encodeURIComponent(row.symbol)}`}>{row.symbol}</Link></td>
             <td>{number(row.close)}</td>
-            <td><details><summary>{row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Needs data"}</summary>
-              {row.rules.map((check, index) => <p key={index}>{labelRule(rules[index])} · {check.matched === null ? "Needs data" : check.matched ? "Passed" : "Failed"} · {number(check.lhs)} vs {number(check.rhs)}
+            <td><details><summary>{row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
+              {row.rules.map((check, index) => <p key={index}>{labelRule(rules[index])} · {check.matched === null ? "Not evaluated" : check.matched ? "Passed" : "Failed"} · {number(check.lhs)} vs {number(check.rhs)}
                 {check.previous_lhs != null && <> · previous {number(check.previous_lhs)} vs {number(check.previous_rhs)}</>}</p>)}
             </details></td>
           </tr>)}
-        </tbody></table>{!rows.length && <p className={styles.empty}>{data.coverage.needs_data && !data.coverage.evaluated ? "Required history is missing. Choose Needs data to inspect the affected stocks." : "No results for this selection."}</p>}</div>
+        </tbody></table>{!rows.length && <p className={styles.empty}>{data.coverage.needs_data && !data.coverage.evaluated ? "Required history is missing. Choose Not evaluated to inspect the affected stocks." : "No results for this selection."}</p>}</div>
       </div>}
     </section>}
   </section>;

@@ -71,6 +71,7 @@ def _make_pipeline_fast(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda: {"fresh": True, "reason": None, "latest_price_date": "2026-09-30"},
     )
     monkeypatch.setattr(daily_pipeline, "run_fno_candle_refresh", lambda: {"status": "ALREADY_FRESH"})
+    monkeypatch.setattr(daily_pipeline, "recover_missing_eod_sessions", lambda _day: {"pending": []})
     monkeypatch.setattr(
         daily_pipeline,
         "refresh_nse_eod_prices",

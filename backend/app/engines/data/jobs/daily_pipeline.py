@@ -81,7 +81,7 @@ from app.engines.data.jobs.refresh_monthly_returns import refresh_monthly_return
 from app.engines.data.jobs.repair_index_data_gaps import recover_unseasoned_price_history
 from app.engines.research.nse_index_membership import refresh_official_memberships
 from app.engines.data.jobs.refresh_official_index_history import refresh_official_index_history
-from app.engines.data.jobs.refresh_nse_eod_prices import refresh_nse_eod_prices
+from app.engines.data.jobs.refresh_nse_eod_prices import recover_missing_eod_sessions, refresh_nse_eod_prices
 from app.engines.data.jobs.refresh_nse_fno_reference import refresh_nse_fno_reference
 from app.engines.data.jobs.refresh_nse_symbols import refresh_nse_symbols
 from app.engines.data.jobs.compute_index_participation_snapshots import run_index_participation_snapshot_computation
@@ -238,6 +238,12 @@ def run_daily_pipeline() -> dict:
                 "market_date": expected_market_date.isoformat() if expected_market_date else None,
                 "reason": f"Official F&O reference refresh failed ({type(fno_reference_error).__name__}).",
             }
+        try:
+            cash_catchup = recover_missing_eod_sessions(expected_market_date)
+        except Exception as catchup_error:
+            logger.warning("daily pipeline: NSE cash catch-up failed (%s)", type(catchup_error).__name__)
+            cash_catchup = {"status": "RETRY_PENDING"}
+        nse_eod_summary["historical_catchup"] = cash_catchup
         expected_reference_date = expected_market_date.isoformat() if expected_market_date else None
         fno_reference_ready = bool(expected_reference_date
             and fno_reference_summary.get("status") == "COMPLETED"

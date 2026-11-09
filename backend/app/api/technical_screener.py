@@ -53,6 +53,7 @@ def screen_universe(db, index_name, target_date):
     stocks = select(NseSymbol.symbol, NseSymbol.upstox_instrument_key).where(
         NseSymbol.series.in_(STOCK_SERIES),
         NseSymbol.listed.is_(None) | (NseSymbol.listed <= target_date),
+        NseSymbol.retired_on.is_(None) | (NseSymbol.retired_on > target_date),
         NseSymbol.upstox_instrument_key.startswith('NSE_EQ|INE', autoescape=True)
         | (NseSymbol.upstox_instrument_key.is_(None) & NseSymbol.listed.is_not(None)),
     )
@@ -127,28 +128,38 @@ def _screen(db, timeframe, index_name, needed, evaluate, settings, as_of=None):
     previous_date = previous.date() if hourly and previous is not None else previous
     previous_time = hourly_close(previous).isoformat() if hourly and previous is not None else None
     symbols = screen_universe(db, index_name, target_date)
-    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name)).all())
+    details = {symbol: (name, listed, key) for symbol, name, listed, key in db.execute(
+        select(NseSymbol.symbol, NseSymbol.name, NseSymbol.listed, NseSymbol.upstox_instrument_key)
+        .where(NseSymbol.symbol.in_(symbols))
+    )}
     histories = read_hourly_closes(db, symbols, window, now) if hourly else _read_daily_closes(db, symbols, window)
     rows = []
     unit = 'hourly' if hourly else 'daily'
     signal_time = target_close.isoformat() if target_close else None
     for symbol in symbols:
         history = histories.get(symbol, {})
+        name, listed, provider_key = details[symbol]
         closes = [history.get(stamp) for stamp in window]
         result = evaluate(closes)
         if result['status'] == 'DATA_REQUIRED':
             missing = [
                 hourly_close(stamp).strftime('%Y-%m-%d %H:%M IST') if hourly else str(stamp)
-                for stamp, close in zip(window, closes) if close is None
+                for stamp, close in zip(window, closes) if valid_close(close) is None
             ]
-            if missing:
+            first_date = window[0].date() if hourly else window[0]
+            if hourly and not provider_key:
+                result['reason'] = 'Upstox has no verified instrument mapping for this ticker.'
+            elif listed and listed > first_date:
+                result['reason'] = f'Listed {listed}. This filter needs {needed} completed {unit} closes.'
+            elif missing:
                 more = f" (+{len(missing) - 3} more)" if len(missing) > 3 else ''
-                result['reason'] = f"Missing {unit} closes: {', '.join(missing[:3])}{more}"
+                latest = 'Latest close is unavailable. ' if valid_close(closes[-1]) is None else ''
+                result['reason'] = f"{latest}Missing {unit} closes: {', '.join(missing[:3])}{more}"
         close = valid_close(history.get(target))
         previous_close = valid_close(history.get(previous))
         change = close - previous_close if close is not None and previous_close is not None else None
         rows.append({
-            'symbol': symbol, 'name': names.get(symbol), 'as_of_date': str(target_date),
+            'symbol': symbol, 'name': name, 'as_of_date': str(target_date),
             'as_of_time': signal_time, 'close': close, 'prev_close': previous_close,
             'previous_date': str(previous_date) if previous_date else None, 'previous_time': previous_time,
             'change': change, 'change_pct': change / previous_close * 100 if change is not None else None,
@@ -158,6 +169,7 @@ def _screen(db, timeframe, index_name, needed, evaluate, settings, as_of=None):
     return {
         'as_of_date': str(target_date), 'as_of_time': signal_time,
         'as_of_duration_minutes': int(hourly_duration(target) / MINUTE) if hourly else None,
+        'expected_date': None if hourly else latest_completed_market_date(now)[0],
         'checked_at': now.isoformat(), 'status': 'COMPLETE' if rows else 'NO_DATA',
         'universe': universe, 'rows': rows,
         'coverage': {
@@ -230,11 +242,17 @@ def delivery_results(condition: str, index_name: str | None = None, db: Session 
     )
     for row in db.execute(query).yield_per(5000):
         prices[row.symbol][row.date] = row
-    rows = [
-        {'symbol': symbol, 'name': names.get(symbol),
-         **evaluate_delivery(rule, [prices[symbol].get(day) for day in dates])}
-        for symbol in symbols
-    ]
+    rows = []
+    for symbol in symbols:
+        observations = [prices[symbol].get(day) for day in dates]
+        result = evaluate_delivery(rule, observations)
+        latest = observations[-1]
+        if result['status'] == 'DATA_REQUIRED':
+            if latest is None or not latest.volume:
+                result['reason'] = 'No traded-volume record in the stored NSE file for this session.'
+            elif latest.deliv_pct is None and result['delivery_pct'] is None:
+                result['reason'] = 'The stored NSE file has traded volume but no delivery percentage for this stock.'
+        rows.append({'symbol': symbol, 'name': names.get(symbol), **result})
     missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
     return {
         'as_of_date': target, 'expected_date': expected, 'rows': rows,
