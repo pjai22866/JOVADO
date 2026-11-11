@@ -66,3 +66,24 @@ def test_volume_hole_does_not_suppress_price_only_rule():
     latest = bar(103, 108, 98, 104, None)
     assert evaluate_ohlc(OHLC_CONDITIONS["price_volume_up"], latest, RISING[:-1], RISING[-2])["status"] == "DATA_REQUIRED"
     assert evaluate_ohlc(OHLC_CONDITIONS["higher_highs"], latest, RISING[:-1], RISING[-2])["status"] == "MATCH"
+
+
+def test_bullish_reversal_stages_are_distinct():
+    prior = [bar(105, 110, 102, 106), BASE]
+    early = OHLC_CONDITIONS["bullish_reversal_early"]
+    confirmed = OHLC_CONDITIONS["bullish_reversal"]
+    for latest, expected in [
+        (bar(100, 108, 97, 101), ("NO_MATCH", "NO_MATCH")),
+        (bar(100, 108, 97, 105), ("MATCH", "NO_MATCH")),
+        (bar(101, 110, 97, 107), ("NO_MATCH", "MATCH")),
+    ]:
+        results = [evaluate_ohlc(rule, latest, prior, BASE) for rule in (early, confirmed)]
+        assert tuple(result["status"] for result in results) == expected
+        assert [result["reference_level"] for result in results] == [101, 105]
+
+
+def test_price_volume_up_requires_all_four_sessions_and_three_strict_increases():
+    rule = OHLC_CONDITIONS["price_volume_up"]
+    assert evaluate_ohlc(rule, RISING[-1], [RISING[0], None, RISING[2]], RISING[2])["status"] == "DATA_REQUIRED"
+    tied = bar(100, 106, 95, 102, RISING[0].volume)
+    assert evaluate_ohlc(rule, RISING[-1], [RISING[0], tied, RISING[2]], RISING[2])["status"] == "NO_MATCH"

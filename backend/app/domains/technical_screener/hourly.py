@@ -12,6 +12,9 @@ from app.domains.research_v2.nse_calendar import CM_2026_MUHURAT_DATE, build_nse
 HOUR = timedelta(hours=1)
 MINUTE = timedelta(minutes=1)
 MUHURAT_DURATION = timedelta(minutes=55)
+BULK_MINUTE_TIMEFRAME = "1minute_bulk"
+BULK_MINUTE_SOURCE = "upstox_ohlc_v3"
+NATIVE_HOURLY_SETTLE_DELAY = timedelta(minutes=2)
 
 
 def hourly_duration(opened):
@@ -50,20 +53,23 @@ def hourly_windows(as_of, count):
     return list(reversed(windows))
 
 
-def read_hourly_closes(db, symbols, windows, as_of, *, minute_fallback=True):
+def read_hourly_closes(db, symbols, windows, as_of, *, minute_fallback=True, bulk_fallback=True):
     """Prefer completed provider hourly bars, then complete minute coverage.
 
     Stored minute history can supply any requested hour. Every minute
     must be present and observed after its close. The database aggregates
     it so a screen does not transfer all minute rows to the API process.
+    The NSE stock collector can also supply the exact closing minute separately.
     """
     histories = defaultdict(dict)
+    early_native = defaultdict(set)
     if not symbols or not windows:
         return histories
 
     fields = (IntradayCandle.symbol, IntradayCandle.ts, IntradayCandle.close, IntradayCandle.fetched_at)
     regular = [stamp for stamp in windows if hourly_duration(stamp) == HOUR]
     special = [stamp for stamp in windows if hourly_duration(stamp) != HOUR]
+    regular_windows = set(regular)
     stored = select(*fields).where(
         IntradayCandle.symbol.in_(symbols),
         IntradayCandle.source == "upstox_v3",
@@ -75,14 +81,18 @@ def read_hourly_closes(db, symbols, windows, as_of, *, minute_fallback=True):
     )
     for symbol, opened, value, observed in db.execute(stored).yield_per(5000):
         close = valid_close(value)
-        if close is not None and observed >= hourly_close(opened):
+        closed = hourly_close(opened)
+        if close is not None and observed >= closed:
             histories[symbol][opened] = close
+            if (
+                minute_fallback and bulk_fallback and opened in regular_windows
+                and observed < closed + NATIVE_HOURLY_SETTLE_DELAY
+            ):
+                early_native[symbol].add(opened)
     if not minute_fallback:
         return histories
 
     missing = [symbol for symbol in symbols if len(histories[symbol]) < len(windows)]
-    if not missing:
-        return histories
     missing_windows = [
         window for window in windows if any(window not in histories[symbol] for symbol in missing)
     ]
@@ -92,7 +102,36 @@ def read_hourly_closes(db, symbols, windows, as_of, *, minute_fallback=True):
         if not wanted:
             continue
         _aggregate_minutes(db, missing, wanted, duration, as_of, histories)
+    if bulk_fallback:
+        candidates = set(missing).union(early_native)
+        _read_bulk_hourly_closes(db, candidates, regular, as_of, histories, early_native)
     return histories
+
+
+def _read_bulk_hourly_closes(db, symbols, windows, as_of, histories, early_native):
+    # These are real 1-minute OHLC records. Only the closing price of the
+    # final minute of a regular hour is used by the screeners.
+    by_minute = {hourly_close(opened) - MINUTE: opened for opened in windows}
+    symbols = [symbol for symbol in symbols if symbol in early_native or any(
+        opened not in histories[symbol] for opened in windows
+    )]
+    if not symbols or not by_minute:
+        return
+    candle = IntradayCandle
+    records = select(candle.symbol, candle.ts, candle.close).where(
+        candle.symbol.in_(symbols), candle.ts.in_(by_minute),
+        candle.timeframe == BULK_MINUTE_TIMEFRAME, candle.source == BULK_MINUTE_SOURCE,
+        candle.fetched_at >= candle.ts + MINUTE, candle.fetched_at <= as_of,
+        candle.volume > 0,
+    )
+    for symbol, stamp, value in db.execute(records).yield_per(5000):
+        close = valid_close(value)
+        if close is not None:
+            opened = by_minute[stamp]
+            # Upstox's hourly endpoint can show the penultimate minute's
+            # price briefly after the boundary, even for the right hour.
+            if opened in early_native.get(symbol, ()) or opened not in histories[symbol]:
+                histories[symbol][opened] = close
 
 
 def _aggregate_minutes(db, symbols, windows, duration, as_of, histories):

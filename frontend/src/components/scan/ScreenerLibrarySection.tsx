@@ -67,7 +67,7 @@ export function ScreenerLibrarySection() {
   const selected = cardForSettings(settings)!;
   const maCross = settings.condition.startsWith("ma_");
   const near = settings.condition.startsWith("near_");
-  const eodFamily = family === "delivery" || family === "ohlc" ? family : null;
+  const eodFamily = family === "delivery" || family === "ohlc" || family === "volume" || family === "oscillators" ? family : null;
   const showResults = view === "results" && (tab === "Technical" || tab === "Saved") && family === "sma";
 
   useEffect(() => {
@@ -151,7 +151,7 @@ export function ScreenerLibrarySection() {
 
   return <section className={styles.library} aria-label="Screener library">
     <div className={styles.workspace}>
-      <aside className={styles.sidebar} aria-label="Indicator families"><div className={styles.sidebarHeading}><strong>Screeners</strong><span>Choose an indicator</span></div><p className={styles.eyebrow}>INDICATOR FAMILIES</p>{families.map(([id, label, detail]) => <button type="button" key={id} aria-pressed={family === id} onClick={() => { setFamily(id); setTab("Technical"); setView("library"); }}><span><strong>{label}</strong><small>{detail}</small></span><span className={styles.count}>{id === "sma" ? cards.length : id === "delivery" ? 11 : id === "ohlc" ? 26 : "Later"}</span></button>)}</aside>
+      <aside className={styles.sidebar} aria-label="Indicator families"><div className={styles.sidebarHeading}><strong>Screeners</strong><span>Choose an indicator</span></div><p className={styles.eyebrow}>INDICATOR FAMILIES</p>{families.map(([id, label, detail]) => <button type="button" key={id} aria-pressed={family === id} onClick={() => { setFamily(id); setTab("Technical"); setView("library"); }}><span><strong>{label}</strong><small>{detail}</small></span><span className={styles.count}>{id === "sma" ? cards.length : id === "delivery" ? 11 : id === "ohlc" ? 26 : id === "volume" ? 10 : id === "oscillators" ? 8 : "Later"}</span></button>)}</aside>
       <div className={styles.content}>
         <nav className={styles.tabs} aria-label="Screener sections">{(["Technical", "Fundamental", "Custom", "Saved"] as const).map(label => <button type="button" aria-pressed={tab === label} key={label} onClick={() => { setTab(label); setView("library"); if (label === "Saved" && !eodFamily) setFamily("sma"); }}>{label}{label === "Saved" && !eodFamily && saved.length ? ` (${saved.length})` : ""}</button>)}</nav>
         {family === "sma" && (tab === "Technical" || showResults) && (

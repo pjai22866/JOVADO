@@ -30,10 +30,12 @@ async def lifespan(app: FastAPI):
         worker.start()
     live_worker=None
     if os.getenv("JOVADO_LIVE_COLLECTOR_ENABLED", "0") == "1":
+        from app.services.bulk_hourly_close_sync import run_bulk_hourly_close_sync
         from app.services.live_market_collector import start_collector
-        live_worker=start_collector(stop)
         from app.services.sma_hourly_sync import run_hourly_sync
+        live_worker=start_collector(stop)
         Thread(target=run_hourly_sync, args=(stop,), daemon=True, name="sma-hourly-sync").start()
+        Thread(target=run_bulk_hourly_close_sync, args=(stop,), daemon=True, name="bulk-hourly-close-sync").start()
     try:
         yield
     finally:

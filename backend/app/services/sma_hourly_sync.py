@@ -8,7 +8,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.base import SessionLocal, engine
 from app.domains.technical_screener.hourly import (
-    HOUR, IST, MINUTE, hourly_close, hourly_duration, hourly_windows, read_hourly_closes,
+    HOUR, IST, MINUTE, NATIVE_HOURLY_SETTLE_DELAY,
+    hourly_close, hourly_duration, hourly_windows, read_hourly_closes,
 )
 from app.domains.technical_screener.sma import valid_close
 from app.engines.data.jobs.upstox_backfill import _store_candles
@@ -19,7 +20,6 @@ logger = logging.getLogger(__name__)
 LEASE_KEY = 748392205
 HISTORY_BARS = 300
 REQUEST_PAUSE = 1.15
-CLOSE_DELAY = timedelta(minutes=1)
 
 
 def mapped_stocks(db):
@@ -124,7 +124,7 @@ def _sync_loop(stop, lease):
         now = datetime.now(IST)
         try:
             lease.execute(text("SELECT 1"))
-            windows = hourly_windows(now - CLOSE_DELAY, HISTORY_BARS)
+            windows = hourly_windows(now - NATIVE_HOURLY_SETTLE_DELAY, HISTORY_BARS)
             with SessionLocal() as db:
                 if not get_active_token(db):
                     stop.wait(60)
@@ -132,8 +132,8 @@ def _sync_loop(stop, lease):
                 stocks = mapped_stocks(db)
                 symbols = [row.symbol for row in stocks]
                 available = read_hourly_closes(db, symbols, windows, now, minute_fallback=False)
-                # Existing live minute subscriptions can already supply complete
-                # bars for part of the universe. Avoid duplicate provider calls.
+                # Live minute subscriptions and bulk closing minutes can
+                # cover current hours. Keep native requests for actual gaps.
                 latest = [stamp for stamp in windows if stamp.date() == now.date()]
                 for symbol, history in read_hourly_closes(db, symbols, latest, now).items():
                     available[symbol].update(history)

@@ -67,3 +67,14 @@ def efficiency_ratio(values: list[float]) -> float:
         return 0.0
     return abs(values[-1] - values[0]) / total_variation
 
+
+
+def chaikin_money_flow(highs: list[float], lows: list[float], closes: list[float], volumes: list[float], period: int) -> float | None:
+    if len(volumes) < period:
+        return None
+    flow = []
+    for high, low, close, volume in zip(highs[-period:], lows[-period:], closes[-period:], volumes[-period:]):
+        multiplier = 0.0 if high == low else ((close - low) - (high - close)) / (high - low)
+        flow.append(multiplier * volume)
+    total_volume = sum(volumes[-period:])
+    return None if total_volume <= 0 else sum(flow) / total_volume

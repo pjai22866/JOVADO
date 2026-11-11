@@ -20,7 +20,7 @@ from app.domains.research_v2.contracts import (
     TimeframeSnapshot,
     _is_aware,
 )
-from app.domains.research_v2.indicators import rounded, true_ranges, wilder_average
+from app.domains.research_v2.indicators import chaikin_money_flow, rounded, true_ranges, wilder_average
 from app.domains.research_v2.market_structure import (
     MarketStructureReport,
     SwingPoint,
@@ -331,17 +331,6 @@ def _adl(highs: list[float], lows: list[float], closes: list[float], volumes: li
     return values
 
 
-def _cmf(highs: list[float], lows: list[float], closes: list[float], volumes: list[float], period: int) -> float | None:
-    if len(volumes) < period:
-        return None
-    flow = []
-    for high, low, close, volume in zip(highs[-period:], lows[-period:], closes[-period:], volumes[-period:]):
-        multiplier = 0.0 if high == low else ((close - low) - (high - close)) / (high - low)
-        flow.append(multiplier * volume)
-    total_volume = sum(volumes[-period:])
-    return None if total_volume <= 0 else sum(flow) / total_volume
-
-
 def _flow_direction(values: list[float], volumes: list[float], config: DeliveryVolumeConfig) -> FlowDirection:
     lookback = min(config.flow_direction_lookback, len(values) - 1)
     if lookback <= 0:
@@ -464,7 +453,7 @@ def analyze_timeframe_volume(
         obv_direction=_flow_direction(obv, volumes, config),
         accumulation_distribution=rounded(adl[-1]),
         accumulation_distribution_direction=_flow_direction(adl, volumes, config),
-        cmf_21=None if (cmf := _cmf(highs, lows, closes, volumes, config.cmf_period)) is None else rounded(cmf),
+        cmf_21=None if (cmf := chaikin_money_flow(highs, lows, closes, volumes, config.cmf_period)) is None else rounded(cmf),
         divergences=tuple(sorted(divergences, key=lambda item: (item.confirmed_at, item.indicator, item.divergence_id))),
         developing_pulse=developing,
         quality_flags=flags,

@@ -247,3 +247,89 @@ def test_old_ticker_remains_available_for_historical_screens(db):
     db.commit()
     assert 'OLD' in screen_universe(db, None, date(2026, 1, 4))
     assert 'OLD' not in screen_universe(db, None, date(2026, 1, 5))
+def test_bulk_hourly_capture_accepts_only_the_closed_traded_minute():
+    from datetime import datetime, timedelta
+    from decimal import Decimal
+
+    from app.domains.technical_screener.hourly import IST
+    from app.services.bulk_hourly_close_sync import confirmed_minutes
+
+    expected = datetime(2026, 11, 11, 10, 14, tzinfo=IST)
+    observed = expected + timedelta(minutes=1, seconds=5)
+    minute = dict(ts=int(expected.timestamp() * 1000), open=10, high=11, low=9, close=10.25, volume=15)
+    variants = {
+        "valid": minute,
+        "stale": {**minute, "ts": minute["ts"] - 60_000},
+        "live": {**minute, "ts": minute["ts"] + 60_000},
+        "empty": {**minute, "volume": 0},
+        "invalid": {**minute, "close": 13},
+        "nan": {**minute, "close": "NaN"},
+        "unmapped": minute,
+    }
+    keys = {key: key.upper() for key in variants if key != "unmapped"}
+    payload = {
+        f"symbol:{key}": {"instrument_token": key, "prev_ohlc": values, "live_ohlc": minute}
+        for key, values in variants.items()
+    }
+    rows = confirmed_minutes(payload, keys, expected, observed)
+    assert [(row["symbol"], row["close"]) for row in rows] == [("VALID", Decimal("10.25"))]
+    assert not confirmed_minutes(payload, keys, expected, expected)
+
+
+def test_bulk_hourly_fallback_preserves_native_and_full_minute_closes():
+    from datetime import datetime, timedelta
+
+    from app.domains.technical_screener.hourly import IST, read_hourly_closes
+
+    opened = datetime(2026, 11, 11, 9, 15, tzinfo=IST)
+    observed = opened + timedelta(hours=1, minutes=3)
+    final_minute = opened + timedelta(minutes=59)
+
+    class Rows(list):
+        def yield_per(self, _):
+            return self
+
+    class Db:
+        responses = iter((
+            Rows([("NATIVE", opened, 100, observed), ("EARLY", opened, 99, observed - timedelta(minutes=2))]),
+            Rows([("COMPLETE", opened, 101)]),
+            Rows([("NATIVE", final_minute, 102), ("COMPLETE", final_minute, 103),
+                  ("BULK", final_minute, 104), ("EARLY", final_minute, 105)]),
+        ))
+
+        def execute(self, _):
+            return next(self.responses)
+
+    histories = read_hourly_closes(Db(), ["NATIVE", "COMPLETE", "BULK", "EARLY", "MISSING"], [opened], observed)
+    assert histories == {
+        "NATIVE": {opened: 100}, "COMPLETE": {opened: 101}, "BULK": {opened: 104},
+        "EARLY": {opened: 105}, "MISSING": {},
+    }
+
+
+def test_bulk_hourly_collects_multiple_batches_when_one_fails(monkeypatch):
+    from datetime import datetime, timedelta
+    from threading import Event
+
+    import httpx
+
+    from app.services import bulk_hourly_close_sync as sync
+
+    expected = datetime.now(sync.IST) - timedelta(minutes=1)
+    keys = {f"key{index}": f"STOCK{index}" for index in range(112)}
+    monkeypatch.setattr(sync, "WAVE_PAUSE_SECONDS", 0)
+
+    def respond(request):
+        group = request.url.params["instrument_key"].split(",")
+        assert len(group) <= 50
+        if "key50" in group:
+            return httpx.Response(503)
+        minute = dict(ts=expected.isoformat(), open=10, high=11, low=9, close=10, volume=5)
+        return httpx.Response(200, json={"data": {
+            key: dict(instrument_token=key, prev_ohlc=minute) for key in group
+        }})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        records, halted = sync.collect_batches(client, {}, keys, expected, Event())
+    assert not halted
+    assert {row["symbol"] for row in records} == {keys[key] for key in keys if not 50 <= int(key[3:]) < 100}

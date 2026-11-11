@@ -31,6 +31,13 @@ stop_port() {
     process_cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
     case "$process_cwd" in
       "$project_dir/frontend"|"$project_dir/backend"|"$runtime_root/backend") ;;
+      "$runtime_root"/web-releases/*)
+        local release_stamp="${process_cwd##*/}"
+        if [[ "$process_cwd" != "$runtime_root/web-releases/$release_stamp" || ! "$release_stamp" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "Refusing to stop unverified process $pid on port $port ($process_cwd)."
+          return 1
+        fi
+        ;;
       *) echo "Refusing to stop unverified process $pid on port $port ($process_cwd)."; return 1 ;;
     esac
     kill "$pid" 2>/dev/null || true

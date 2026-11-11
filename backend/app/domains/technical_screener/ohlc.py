@@ -58,13 +58,13 @@ def _trend(field, comparator, with_volume=False):
     return check
 
 
-def _reversal(prior, latest, bullish):
+def _reversal(prior, latest, bullish, *, early=False):
     older, setup = prior
     direction = gt if bullish else lt
-    reference = setup.high if bullish else setup.low
+    reference = setup.close if early else setup.high if bullish else setup.low
     matched = (direction(older.high, setup.high) and direction(older.low, setup.low)
                and direction(latest.close, latest.open) and direction(latest.close, reference))
-    return matched, reference
+    return matched and (not early or latest.close <= setup.high), reference
 
 
 BULLISH = "Bullish Screener"
@@ -86,8 +86,11 @@ OHLC_CONDITIONS = {
         OhlcCondition("bullish_reversal", "Lower High / Lower Low Bullish Reversal", BULLISH,
                       "A lower-high and lower-low candle is followed by a green candle closing above its high.",
                       2, lambda p, c: _reversal(p, c, True)),
+        OhlcCondition("bullish_reversal_early", "Early Bullish Reversal", BULLISH,
+                      "After a lower high and lower low, a green candle closes above the setup close and at or below the setup high.",
+                      2, lambda p, c: _reversal(p, c, True, early=True)),
         OhlcCondition("price_volume_up", "Price and Volume Trending Up · 3 Steps", BULLISH,
-                      "Close and traded volume both increased on three successive comparisons across four sessions.",
+                      "Across four consecutive NSE sessions, each Close and traded volume is strictly higher than the previous session.",
                       3, _trend("close", gt, True), needs_volume=True),
         OhlcCondition("open_equals_high", "Open Equals High", BEARISH,
                       "Session open exactly equals its high.", 0,
@@ -125,28 +128,32 @@ OHLC_CONDITIONS = {
 
 
 def reference_sessions(condition, target):
+    return reference_dates(target, condition.lookback, condition.unit)
+
+
+def reference_dates(target, lookback, unit="sessions"):
     """Require every scheduled session in the selected period."""
-    if condition.lookback == 0:
+    if lookback == 0:
         return []
     week_start = target - timedelta(days=target.weekday())
-    start = (week_start - timedelta(weeks=condition.lookback) if condition.unit == "weeks"
-             else target - timedelta(days=condition.lookback * 3 + 7))
-    end = week_start - timedelta(days=1) if condition.unit == "weeks" else target - timedelta(days=1)
+    start = (week_start - timedelta(weeks=lookback) if unit == "weeks"
+             else target - timedelta(days=lookback * 3 + 7))
+    end = week_start - timedelta(days=1) if unit == "weeks" else target - timedelta(days=1)
     calendars = []
     for year in range(start.year, end.year + 1):
         try:
             calendars.append(build_nse_capital_market_calendar(year))
         except ValueError:
-            if condition.unit == "weeks" or year == target.year:
+            if unit == "weeks" or year == target.year:
                 raise ValueError("Verified NSE calendar is unavailable for this reference period") from None
     dates = [
         session.trading_date for calendar in calendars for session in calendar.sessions
         if start <= session.trading_date <= end
     ]
-    if condition.unit == "sessions":
-        if len(dates) < condition.lookback:
+    if unit == "sessions":
+        if len(dates) < lookback:
             raise ValueError("Verified NSE calendar does not cover all prior sessions")
-        dates = dates[-condition.lookback:]
+        dates = dates[-lookback:]
         start = dates[0]
     if not dates or any(
         start <= day <= end for calendar in calendars for day in calendar.pending_special_session_dates

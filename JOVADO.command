@@ -52,6 +52,7 @@ runtime_backend="$runtime_root/backend"
 backend_source_stamp_file="$runtime_root/backend-source.sha256"
 frontend_source_stamp_file="$runtime_root/frontend-source.sha256"
 frontend_runtime_mode_file="$runtime_root/frontend-runtime-mode"
+web_releases_dir="$runtime_root/web-releases"
 backend_pid_file="$runtime_root/jovado-api.pid"
 upstox_callback_pid_file="$runtime_root/jovado-oauth.pid"
 frontend_pid_file="$runtime_root/jovado-web.pid"
@@ -263,10 +264,16 @@ fi
 # The normal daily app must not keep Next.js' file watcher and hot-reload
 # runtime alive.  Rebuild the optimized web app only when its source changes,
 # then leave the smaller production server running for regular use.
-frontend_source_stamp=$(find "$project_dir/frontend" -type f \
-  ! -path '*/node_modules/*' \
-  ! -path '*/.next/*' \
-  -exec shasum {} + | shasum | awk '{print $1}')
+# Next writes build output to frontend/build. Prune generated output before
+# hashing so old cache files cannot block startup or invalidate every build.
+echo "Checking JOVADO web sources..."
+frontend_source_stamp=$(find "$project_dir/frontend" \
+  \( -path "$project_dir/frontend/node_modules" \
+     -o -path "$project_dir/frontend/.next" \
+     -o -path "$project_dir/frontend/build" \) -prune -o \
+  -type f ! -name '.DS_Store' ! -name '*.tsbuildinfo' \
+  ! -path "$project_dir/frontend/next-env.d.ts" \
+  -exec shasum {} + | LC_ALL=C sort | shasum | awk '{print $1}')
 previous_frontend_source_stamp=$(cat "$frontend_source_stamp_file" 2>/dev/null || true)
 previous_frontend_runtime_mode=$(cat "$frontend_runtime_mode_file" 2>/dev/null || true)
 frontend_source_changed=0
@@ -279,6 +286,7 @@ served_frontend_stamp=$(curl -fsS --max-time 2 "http://localhost:$frontend_port/
 if [[ "$served_frontend_stamp" != "$frontend_source_stamp" ]]; then
   frontend_source_changed=1
 fi
+web_release="$web_releases_dir/$frontend_source_stamp"
 if ! rsync -a --delete --exclude '__pycache__' --exclude '.pytest_cache' "$project_dir/backend/" "$runtime_backend/"; then
   echo ""
   echo "macOS blocked Terminal from reading the JOVADO folder in Documents."
@@ -599,9 +607,29 @@ if [[ -f "$market_refresh_check" ]]; then
   fi
 fi
 
-# Reuse a healthy optimized web server on repeated double-clicks.  The first
-# launch after a web-source change replaces it once, builds the production
-# bundle, then starts `next start` without development file watchers/HMR.
+# Prepare the replacement before stopping a working dashboard. The source
+# checkout may be synced by File Provider, which can leave dependencies as
+# placeholders and block TypeScript while reading them.
+prepare_web_release() {
+  if [[ -s "$web_release/build/BUILD_ID" && -f "$web_release/.jovado-built" ]]; then
+    return 0
+  fi
+  echo "Preparing local JOVADO web dependencies..."
+  mkdir -p "$web_release" || return 1
+  rsync -a --delete --exclude node_modules --exclude build --exclude .next \
+    --exclude '*.tsbuildinfo' --exclude .jovado-built "$project_dir/frontend/" "$web_release/" || return 1
+  (cd "$web_release" && npm ci --prefer-offline --no-audit --no-fund) || return 1
+  echo "Building optimized JOVADO web..."
+  (cd "$web_release" && npm run build) || return 1
+  : > "$web_release/.jovado-built"
+}
+if (( frontend_source_changed )) || ! curl -sf -o /dev/null --max-time 2 "http://localhost:$frontend_port"; then
+  if ! prepare_web_release; then
+    echo "JOVADO web build failed. Check $launcher_log."
+    exit 1
+  fi
+fi
+
 start_web=0
 if prepare_port "$frontend_port" "http://localhost:$frontend_port" "JOVADO web" "$frontend_source_changed" "$frontend_pid_file"; then
   start_web=1
@@ -613,13 +641,10 @@ elif (( frontend_source_changed )); then
   exit 1
 fi
 if (( start_web )); then
-  echo "Building optimized JOVADO web..."
-  if ! (cd "$project_dir/frontend" && npm run build); then
-    echo "JOVADO web build failed. Check the terminal output above."
-    exit 1
-  fi
+  # The port may have closed between the health check and prepare_port.
+  prepare_web_release || exit 1
   echo "Starting optimized JOVADO web..."
-  (cd "$project_dir/frontend" && env \
+  (cd "$web_release" && env \
     NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
     API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
     JOVADO_FRONTEND_STAMP="$frontend_source_stamp" \
@@ -629,7 +654,8 @@ fi
 echo -n "Waiting for web"
 web_ready=0
 for attempt in {1..60}; do
-  if curl -sf -o /dev/null --max-time 2 "http://localhost:$frontend_port"; then
+  served_frontend_stamp=$(curl -fsS --max-time 2 "http://localhost:$frontend_port/api/runtime" 2>/dev/null | "$python_bin" -c 'import json, sys; print((json.load(sys.stdin).get("runtimeStamp") or ""))' 2>/dev/null || true)
+  if [[ "$served_frontend_stamp" == "$frontend_source_stamp" ]]; then
     web_ready=1
     echo " ready."
     break
@@ -644,6 +670,9 @@ if (( web_ready == 0 )); then
 fi
 print -r -- "$frontend_source_stamp" > "$frontend_source_stamp_file"
 print -r -- "production" > "$frontend_runtime_mode_file"
+if [[ "$previous_frontend_source_stamp" != "$frontend_source_stamp" && "$previous_frontend_source_stamp" =~ ^[0-9a-f]{40}$ ]]; then
+  rm -rf -- "$web_releases_dir/$previous_frontend_source_stamp"
+fi
 
 echo ""
 echo "JOVADO is ready: http://localhost:$frontend_port"
