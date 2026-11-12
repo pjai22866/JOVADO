@@ -19,6 +19,7 @@ from app.domains.research_v2.contracts import (
     TIMEFRAME_ORDER,
     TimeframeSnapshot,
 )
+from app.domains.research_v2.indicators import seeded_ema as _ema, wilder_dmi
 from app.domains.research_v2.versions import TREND_ENGINE_VERSION
 
 
@@ -319,20 +320,6 @@ def _rounded(value: float, places: str = "0.0001") -> Decimal:
     return Decimal(str(value)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
 
 
-def _ema(values: list[float], period: int) -> list[float | None]:
-    result: list[float | None] = [None] * len(values)
-    if len(values) < period:
-        return result
-    seed = sum(values[:period]) / period
-    result[period - 1] = seed
-    alpha = 2.0 / (period + 1.0)
-    current = seed
-    for index in range(period, len(values)):
-        current = (values[index] * alpha) + (current * (1.0 - alpha))
-        result[index] = current
-    return result
-
-
 def _true_ranges(candles: tuple[CanonicalCandle, ...]) -> list[float]:
     ranges = [float(candles[0].high - candles[0].low)]
     for previous, current in zip(candles, candles[1:]):
@@ -356,60 +343,10 @@ def _wilder_average(values: list[float], period: int) -> list[float | None]:
 
 
 def _latest_dmi(candles: tuple[CanonicalCandle, ...], period: int) -> tuple[float, float, float]:
-    true_ranges: list[float] = []
-    plus_moves: list[float] = []
-    minus_moves: list[float] = []
-    for previous, current in zip(candles, candles[1:]):
-        current_high = float(current.high)
-        current_low = float(current.low)
-        previous_high = float(previous.high)
-        previous_low = float(previous.low)
-        previous_close = float(previous.close)
-        upward = current_high - previous_high
-        downward = previous_low - current_low
-        plus_moves.append(upward if upward > downward and upward > 0 else 0.0)
-        minus_moves.append(downward if downward > upward and downward > 0 else 0.0)
-        true_ranges.append(
-            max(
-                current_high - current_low,
-                abs(current_high - previous_close),
-                abs(current_low - previous_close),
-            )
-        )
-
-    if len(true_ranges) < period:
+    if not candles:
         return 0.0, 0.0, 0.0
-
-    smoothed_tr = sum(true_ranges[:period])
-    smoothed_plus = sum(plus_moves[:period])
-    smoothed_minus = sum(minus_moves[:period])
-    dx_values: list[float] = []
-    latest_plus_di = 0.0
-    latest_minus_di = 0.0
-
-    for index in range(period - 1, len(true_ranges)):
-        if index >= period:
-            smoothed_tr = smoothed_tr - (smoothed_tr / period) + true_ranges[index]
-            smoothed_plus = smoothed_plus - (smoothed_plus / period) + plus_moves[index]
-            smoothed_minus = smoothed_minus - (smoothed_minus / period) + minus_moves[index]
-        if smoothed_tr <= 0:
-            latest_plus_di = latest_minus_di = 0.0
-        else:
-            latest_plus_di = 100.0 * smoothed_plus / smoothed_tr
-            latest_minus_di = 100.0 * smoothed_minus / smoothed_tr
-        denominator = latest_plus_di + latest_minus_di
-        dx_values.append(
-            0.0
-            if denominator == 0
-            else 100.0 * abs(latest_plus_di - latest_minus_di) / denominator
-        )
-
-    if len(dx_values) < period:
-        return 0.0, latest_plus_di, latest_minus_di
-    adx = sum(dx_values[:period]) / period
-    for value in dx_values[period:]:
-        adx = ((adx * (period - 1)) + value) / period
-    return adx, latest_plus_di, latest_minus_di
+    adx, plus_di, minus_di = wilder_dmi(candles, period)
+    return adx[-1] or 0.0, plus_di[-1] or 0.0, minus_di[-1] or 0.0
 
 
 def _evidence(factor: str, observed_direction: float, summary: str) -> TrendEvidence:

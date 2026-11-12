@@ -8,18 +8,23 @@ import { getSmaResults, type SmaResponse, type SmaSettings, type SmaTimeframe } 
 import { SMA_GROUPS, cardsForTimeframe, cardForSettings, filterSortSmaRows, type SmaCard, type SortKey } from "@/lib/sma-cards";
 import { EodScreenerSection } from "./EodScreenerSection";
 import { CustomSmaSection } from "./CustomSmaSection";
+import { StockeZeeAudit } from "./StockeZeeAudit";
 import styles from "./screener-library.module.css";
 
-type Tab = "Technical" | "Fundamental" | "Custom" | "Saved";
+type Tab = "Technical" | "Fundamental" | "Custom" | "Saved" | "StockeZee Audit";
 const KEY = "jovado.technical-screener.sma.saved.v1";
 const initial: SmaSettings = { condition: "cross_above", period: 20, long_period: 200, proximity_pct: 1, index_name: "" };
 const families = [
   ["sma", "SMA", "Simple moving average"], ["ohlc", "OHLC", "Open, high, low and close"],
+  ["price-action", "Price Action", "Narrow ranges and breakouts"], ["candlestick", "Candlestick Patterns", "Candle formations"],
   ["fibonacci", "Fibonacci", "Retracement levels"], ["vwap", "VWAP", "Volume-weighted price"],
   ["pivot", "Pivot Point", "Pivot levels"], ["overlay", "Overlay", "Bands, SAR and Ichimoku"],
   ["trend", "Trend Indicator", "Trend and momentum"], ["volume", "Volume Based", "Volume and money flow"],
   ["delivery", "Delivery", "Delivery participation"], ["oscillators", "Overbought / Sold", "RSI and oscillators"],
 ];
+const familyCounts: Record<string, number | undefined> = {
+  ohlc: 26, "price-action": 9, candlestick: 16, trend: 34, delivery: 13, volume: 10, oscillators: 17,
+};
 const price = (value?: number | null) => value == null ? "—" : value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const signature = (s: SmaSettings) => JSON.stringify([
   s.timeframe ?? "1D", s.condition, s.period, s.long_period, s.proximity_pct, s.index_name,
@@ -67,7 +72,8 @@ export function ScreenerLibrarySection() {
   const selected = cardForSettings(settings)!;
   const maCross = settings.condition.startsWith("ma_");
   const near = settings.condition.startsWith("near_");
-  const eodFamily = family === "delivery" || family === "ohlc" || family === "volume" || family === "oscillators" ? family : null;
+  const eodFamily = family === "delivery" || family === "ohlc" || family === "volume" || family === "oscillators" ||
+    family === "price-action" || family === "candlestick" || family === "trend" ? family : null;
   const showResults = view === "results" && (tab === "Technical" || tab === "Saved") && family === "sma";
 
   useEffect(() => {
@@ -151,15 +157,16 @@ export function ScreenerLibrarySection() {
 
   return <section className={styles.library} aria-label="Screener library">
     <div className={styles.workspace}>
-      <aside className={styles.sidebar} aria-label="Indicator families"><div className={styles.sidebarHeading}><strong>Screeners</strong><span>Choose an indicator</span></div><p className={styles.eyebrow}>INDICATOR FAMILIES</p>{families.map(([id, label, detail]) => <button type="button" key={id} aria-pressed={family === id} onClick={() => { setFamily(id); setTab("Technical"); setView("library"); }}><span><strong>{label}</strong><small>{detail}</small></span><span className={styles.count}>{id === "sma" ? cards.length : id === "delivery" ? 11 : id === "ohlc" ? 26 : id === "volume" ? 10 : id === "oscillators" ? 8 : "Later"}</span></button>)}</aside>
+      <aside className={styles.sidebar} aria-label="Indicator families"><div className={styles.sidebarHeading}><strong>Screeners</strong><span>Choose an indicator</span></div><p className={styles.eyebrow}>INDICATOR FAMILIES</p>{families.map(([id, label, detail]) => <button type="button" key={id} aria-pressed={family === id} onClick={() => { setFamily(id); setTab("Technical"); setView("library"); }}><span><strong>{label}</strong><small>{detail}</small></span><span className={styles.count}>{id === "sma" ? cards.length : familyCounts[id] ?? "Later"}</span></button>)}</aside>
       <div className={styles.content}>
-        <nav className={styles.tabs} aria-label="Screener sections">{(["Technical", "Fundamental", "Custom", "Saved"] as const).map(label => <button type="button" aria-pressed={tab === label} key={label} onClick={() => { setTab(label); setView("library"); if (label === "Saved" && !eodFamily) setFamily("sma"); }}>{label}{label === "Saved" && !eodFamily && saved.length ? ` (${saved.length})` : ""}</button>)}</nav>
+        <nav className={styles.tabs} aria-label="Screener sections">{(["Technical", "Fundamental", "Custom", "Saved", "StockeZee Audit"] as const).map(label => <button type="button" aria-pressed={tab === label} key={label} onClick={() => { setTab(label); setView("library"); if (label === "Saved" && !eodFamily) setFamily("sma"); }}>{label}{label === "Saved" && !eodFamily && saved.length ? ` (${saved.length})` : ""}</button>)}</nav>
         {family === "sma" && (tab === "Technical" || showResults) && (
           <div className={styles.timeframes} role="group" aria-label="SMA timeframe">
             <button type="button" aria-pressed={!isHourly} onClick={() => chooseTimeframe("1D")}>Daily</button>
             <button type="button" aria-pressed={isHourly} onClick={() => chooseTimeframe("1H")}>1H</button>
           </div>
         )}
+        {tab === "StockeZee Audit" && <StockeZeeAudit />}
         {tab === "Fundamental" && <div className={styles.panel}><h3>Fundamental screeners — later phase</h3><p className={styles.secondary}>Valuation, growth and financial health follow the technical categories.</p><Link className={styles.action} href="/research/stock-profile">Open Research →</Link></div>}
         {tab === "Custom" && <CustomSmaSection indices={indices} indicesError={indicesError}/> }
         {(tab === "Technical" || tab === "Saved") && eodFamily &&

@@ -1,6 +1,6 @@
 """Read-only technical screening over stored NSE data."""
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -9,15 +9,25 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.base import get_db
+from app.db.models.intraday_candle import IntradayCandle
 from app.db.models.nse_symbols import NseSymbol
 from app.db.models.prices import Price
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
+from app.domains.market_data.equity_sessions import EquitySessionPolicy
 from app.domains.technical_screener.custom import CustomSma, evaluate_custom
 from app.domains.technical_screener.delivery import DELIVERY_CONDITIONS, evaluate_delivery
-from app.domains.technical_screener.hourly import MINUTE, hourly_close, hourly_duration, hourly_windows, read_hourly_closes
+from app.domains.technical_screener.hourly import (
+    HOUR, MINUTE, hourly_close, hourly_duration, hourly_windows, read_hourly_closes, read_hourly_ohlc,
+)
 from app.domains.technical_screener.ohlc import OHLC_CONDITIONS, evaluate_ohlc, reference_dates, reference_sessions
-from app.domains.technical_screener.rsi import RSI_CONDITIONS, RSI_HISTORY_HOURS, RSI_HISTORY_SESSIONS, evaluate_rsi, evaluate_rsi_closes
+from app.domains.technical_screener.patterns import (
+    CANDLESTICK_CONDITIONS, HOURLY_PRICE_ACTION_CONDITIONS, ORB_CARD, PRICE_ACTION_CONDITIONS,
+    STOCKEZEE_PREVIOUS_DAY_HIGH, evaluate_opening_range,
+)
+from app.domains.technical_screener.rsi import RSI_CONDITIONS, RSI_HISTORY_HOURS, RSI_HISTORY_SESSIONS, evaluate_rsi, evaluate_rsi_closes, rsi_period
 from app.domains.technical_screener.sma import PERIODS_BY_TIMEFRAME, SMA_CONDITIONS, SMA_PERIODS, evaluate_sma, valid_close, validate
+from app.domains.technical_screener.stockezee import StockeZeeError, stockezee_reference_list
+from app.domains.technical_screener.trend import TREND_CONDITIONS, TREND_HISTORY_SESSIONS, evaluate_trend
 from app.domains.technical_screener.universe import stock_universe_rows
 
 from app.domains.technical_screener.volume import VOLUME_CONDITIONS, evaluate_volume
@@ -42,11 +52,21 @@ def catalog():
             'id': 'ohlc', 'label': 'OHLC', 'timeframes': ['1D'],
             'conditions': [rule.card() for rule in OHLC_CONDITIONS.values()],
         }, {
+            'id': 'price-action', 'label': 'Price Action', 'timeframes': ['1D', '1H', '1m'],
+            'conditions': [*[rule.card() for rule in PRICE_ACTION_CONDITIONS.values()], STOCKEZEE_PREVIOUS_DAY_HIGH.card(), ORB_CARD],
+            'hourly_conditions': [rule.card() for rule in HOURLY_PRICE_ACTION_CONDITIONS.values()],
+        }, {
+            'id': 'candlestick', 'label': 'Candlestick Patterns', 'timeframes': ['1D', '1H'],
+            'conditions': [rule.card() for rule in CANDLESTICK_CONDITIONS.values()],
+        }, {
+            'id': 'trend', 'label': 'Trend Indicator', 'timeframes': ['1D'],
+            'conditions': [rule.card() for rule in TREND_CONDITIONS.values()],
+        }, {
             'id': 'volume', 'label': 'Volume Based', 'timeframes': ['1D'],
             'conditions': [rule.card() for rule in VOLUME_CONDITIONS.values()],
         }, {
             'id': 'oscillators', 'label': 'Overbought / Sold', 'timeframes': ['1D', '1H'],
-            'conditions': [dict(id=key, title=title, group=group, description=description)
+            'conditions': [dict(id=key, title=title, group=group, description=description, period=rsi_period(key))
                            for key, (title, group, description) in RSI_CONDITIONS.items()],
         }],
         'timeframes': list(PERIODS_BY_TIMEFRAME),
@@ -252,6 +272,40 @@ def ohlc_results(condition: str, index_name: str | None = None, db: Session = De
     rule = OHLC_CONDITIONS.get(condition)
     if rule is None:
         raise HTTPException(status_code=422, detail='Unknown OHLC condition')
+    return _daily_ohlc_results(db, rule, index_name,
+                               show_candles=condition in {'bullish_reversal', 'bullish_reversal_early', 'price_volume_up'})
+
+
+@router.get('/candlestick')
+def candlestick_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db),
+                        timeframe: Literal['1D', '1H'] = '1D'):
+    rule = CANDLESTICK_CONDITIONS.get(condition)
+    if rule is None:
+        raise HTTPException(status_code=422, detail='Unknown candlestick pattern')
+    if timeframe == '1H':
+        return _hourly_ohlc_results(db, rule, index_name, show_candles=True)
+    return _daily_ohlc_results(db, rule, index_name, show_candles=True)
+
+
+@router.get('/price-action')
+def price_action_results(condition: str, index_name: str | None = None,
+                         opening_minutes: Literal['5', '15', '30'] = '15', db: Session = Depends(get_db),
+                         timeframe: Literal['1D', '1H'] = '1D'):
+    if condition == ORB_CARD['id']:
+        if timeframe == '1H':
+            raise HTTPException(status_code=422, detail='Opening Range Breakout uses completed one-minute candles.')
+        return _opening_range_results(db, index_name, int(opening_minutes), datetime.now(IST))
+    if condition == STOCKEZEE_PREVIOUS_DAY_HIGH.id and timeframe == '1D':
+        return _daily_ohlc_results(db, STOCKEZEE_PREVIOUS_DAY_HIGH, index_name)
+    rule = PRICE_ACTION_CONDITIONS.get(condition)
+    if rule is None:
+        raise HTTPException(status_code=422, detail='Unknown price-action condition')
+    if timeframe == '1H':
+        return _hourly_ohlc_results(db, HOURLY_PRICE_ACTION_CONDITIONS[condition], index_name)
+    return _daily_ohlc_results(db, rule, index_name)
+
+
+def _daily_ohlc_results(db, rule, index_name, *, show_candles=False):
     now = datetime.now(IST)
     expected, _ = latest_completed_market_date(now)
     stored_dates = _daily_window(db, now, 2)
@@ -280,7 +334,6 @@ def ohlc_results(condition: str, index_name: str | None = None, db: Session = De
     )
     for row in db.execute(query).yield_per(5000):
         prices[row.symbol][row.date] = row
-    show_candles = condition in {'bullish_reversal', 'bullish_reversal_early', 'price_volume_up'}
     rows = []
     for symbol in symbols:
         history = prices[symbol]
@@ -303,6 +356,100 @@ def ohlc_results(condition: str, index_name: str | None = None, db: Session = De
         'as_of_date': target, 'expected_date': expected, 'rows': rows,
         'reference_from': prior[0] if prior else None, 'reference_to': prior[-1] if prior else None,
         'coverage': {
+            'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+            'matches': sum(row['status'] == 'MATCH' for row in rows),
+        },
+    }
+
+
+def _hourly_ohlc_results(db, rule, index_name, *, show_candles=False, as_of=None):
+    now = as_of or datetime.now(IST)
+    needed = max(rule.lookback + 1, 2)
+    try:
+        # Include one extra window in case the verified 55-minute Muhurat
+        # session lies within the lookback.
+        windows = [stamp for stamp in hourly_windows(now, needed + 1) if hourly_duration(stamp) == HOUR][-needed:]
+        target = windows[-1] if windows else None
+        symbols = screen_universe(db, index_name, target.date()) if target is not None else []
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name).where(NseSymbol.symbol.in_(symbols))).all())
+    histories = read_hourly_ohlc(db, symbols, windows, now)
+    prior = windows[-rule.lookback - 1:-1] if rule.lookback else []
+    previous = windows[-2] if len(windows) > 1 else None
+    rows = []
+    for symbol in symbols:
+        history = histories[symbol]
+        references = [None] * (rule.lookback - len(prior)) + [history.get(stamp) for stamp in prior]
+        result = evaluate_ohlc(rule, history.get(target), references, history.get(previous), unit="candle")
+        row = {'symbol': symbol, 'name': names.get(symbol), **result}
+        if show_candles:
+            row['signal_candles'] = [
+                {
+                    'date': hourly_close(stamp).isoformat(),
+                    **{field: valid_close(getattr(history.get(stamp), field, None))
+                       for field in ('open', 'high', 'low', 'close')},
+                    'volume': getattr(history.get(stamp), 'volume', None),
+                }
+                for stamp in [*prior, target]
+            ]
+        rows.append(row)
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {
+        'as_of_date': target.date() if target is not None else None,
+        'expected_date': None, 'as_of_time': hourly_close(target).isoformat() if target is not None else None,
+        'reference_from': hourly_close(prior[0]).isoformat() if prior else None,
+        'reference_to': hourly_close(prior[-1]).isoformat() if prior else None,
+        'source': 'Upstox native 1H OHLC, complete minute buckets or two completed half-hours',
+        'rows': rows, 'coverage': {
+            'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+            'matches': sum(row['status'] == 'MATCH' for row in rows),
+        },
+    }
+
+
+def _opening_range_results(db, index_name, opening_minutes, now):
+    try:
+        calendar = build_nse_capital_market_calendar(now.year)
+        if now.date() in calendar.pending_special_session_dates:
+            raise ValueError("Today's NSE session timing is unverified.")
+        days = [session.trading_date for session in calendar.sessions if session.trading_date <= now.date()]
+        if not days:
+            days = [session.trading_date for session in build_nse_capital_market_calendar(now.year - 1).sessions]
+        target = days[-1]
+        session = EquitySessionPolicy().resolve("", target)
+        symbols = screen_universe(db, index_name, target)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Allow the live collector to receive and persist the minute before
+    # targeting it, and keep all stocks on the same observed minute.
+    closed_through = min((now - timedelta(seconds=75)).replace(second=0, microsecond=0), session.continuous_close)
+    opening = [session.opens_at + step * MINUTE for step in range(opening_minutes)]
+    latest = closed_through - MINUTE
+    ready = latest > opening[-1]
+    history = defaultdict(dict)
+    if ready:
+        candle = IntradayCandle
+        query = select(candle.symbol, candle.ts, candle.open, candle.high, candle.low, candle.close, candle.volume).where(
+            candle.symbol.in_(symbols), candle.timeframe == "1minute", candle.source == "upstox_v3",
+            candle.ts.in_([*opening, latest]), candle.fetched_at >= candle.ts + MINUTE, candle.fetched_at <= now,
+        )
+        for bar in db.execute(query).yield_per(5000):
+            history[bar.symbol][bar.ts] = bar
+    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name).where(NseSymbol.symbol.in_(symbols))).all())
+    rows = [
+        {'symbol': symbol, 'name': names.get(symbol), **evaluate_opening_range(
+            [history[symbol].get(stamp) for stamp in opening], history[symbol].get(latest),
+        )}
+        for symbol in symbols
+    ]
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {
+        'as_of_date': target, 'expected_date': target,
+        'as_of_time': closed_through.isoformat() if ready else None,
+        'notice': None if ready else f"Waiting for the first close after the {opening_minutes}-minute opening range.",
+        'rows': rows, 'coverage': {
             'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
             'matches': sum(row['status'] == 'MATCH' for row in rows),
         },
@@ -340,6 +487,64 @@ def volume_results(condition: str, index_name: str | None = None, db: Session = 
          **evaluate_volume(rule, [prices[symbol].get(day) for day in dates], dates)}
         for symbol in symbols
     ]
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {
+        'as_of_date': target, 'expected_date': expected, 'rows': rows,
+        'reference_from': dates[0], 'reference_to': dates[-1],
+        'coverage': {
+            'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+            'matches': sum(row['status'] == 'MATCH' for row in rows),
+        },
+    }
+
+
+@router.get('/stockezee-reference')
+def stockezee_reference(condition: Literal[
+    'stockezee_low_delivery', 'stockezee_quantity_spike', 'stockezee_previous_day_high',
+], session: date):
+    try:
+        symbols, source = stockezee_reference_list(condition, session)
+    except StockeZeeError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {'as_of_date': session, 'symbols': sorted(symbols), 'source': source}
+
+
+@router.get('/trend')
+def trend_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+    rule = TREND_CONDITIONS.get(condition)
+    if rule is None:
+        raise HTTPException(status_code=422, detail='Unknown trend condition')
+    now = datetime.now(IST)
+    expected, _ = latest_completed_market_date(now)
+    stored = _daily_window(db, now, 1)
+    if not stored:
+        return {
+            'as_of_date': None, 'expected_date': expected, 'rows': [],
+            'coverage': {'total': 0, 'evaluated': 0, 'needs_data': 0, 'matches': 0},
+        }
+    target = stored[-1]
+    try:
+        dates = [*reference_dates(target, TREND_HISTORY_SESSIONS - 1), target]
+        symbols = screen_universe(db, index_name, target)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    metadata = {
+        symbol: (name, listed) for symbol, name, listed in db.execute(
+            select(NseSymbol.symbol, NseSymbol.name, NseSymbol.listed).where(NseSymbol.symbol.in_(symbols))
+        )
+    }
+    prices = defaultdict(dict)
+    query = select(Price.symbol, Price.date, Price.open, Price.high, Price.low, Price.close, Price.volume).where(
+        Price.symbol.in_(symbols), Price.date.in_(dates),
+    )
+    for row in db.execute(query).yield_per(5000):
+        prices[row.symbol][row.date] = row
+    rows = []
+    for symbol in symbols:
+        name, listed = metadata.get(symbol, (None, None))
+        sessions = [day for day in dates if listed is None or day >= listed]
+        result = evaluate_trend(rule, [prices[symbol].get(day) for day in sessions], sessions)
+        rows.append({'symbol': symbol, 'name': name, **result})
     missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
     return {
         'as_of_date': target, 'expected_date': expected, 'rows': rows,

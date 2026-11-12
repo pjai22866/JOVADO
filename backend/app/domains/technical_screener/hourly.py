@@ -6,13 +6,16 @@ from sqlalchemy import case, func, or_, select
 
 from app.db.models.intraday_candle import IntradayCandle
 from app.domains.market_data.equity_sessions import EquitySessionPolicy, IST
+from app.domains.technical_screener.ohlc import Candle, valid_ohlc
 from app.domains.technical_screener.sma import valid_close
 from app.domains.research_v2.nse_calendar import CM_2026_MUHURAT_DATE, build_nse_capital_market_calendar
 
 HOUR = timedelta(hours=1)
 MINUTE = timedelta(minutes=1)
+HALF_HOUR = timedelta(minutes=30)
 MUHURAT_DURATION = timedelta(minutes=55)
 BULK_MINUTE_TIMEFRAME = "1minute_bulk"
+BULK_HALF_HOUR_TIMEFRAME = "30minute_bulk"
 BULK_MINUTE_SOURCE = "upstox_ohlc_v3"
 NATIVE_HOURLY_SETTLE_DELAY = timedelta(minutes=2)
 
@@ -105,6 +108,16 @@ def read_hourly_closes(db, symbols, windows, as_of, *, minute_fallback=True, bul
     if bulk_fallback:
         candidates = set(missing).union(early_native)
         _read_bulk_hourly_closes(db, candidates, regular, as_of, histories, early_native)
+        # A valid pair of settled half-hours also supplies the final close
+        # for symbols without an exact traded terminal minute.
+        missing = [symbol for symbol in missing if any(stamp not in histories[symbol] for stamp in regular)]
+        needed = [stamp for stamp in regular if any(stamp not in histories[symbol] for symbol in missing)]
+        if needed:
+            pairs = defaultdict(dict)
+            _read_half_hour_pairs(db, missing, needed, as_of, pairs)
+            for symbol, bars in pairs.items():
+                for stamp, bar in bars.items():
+                    histories[symbol].setdefault(stamp, bar.close)
     return histories
 
 
@@ -158,3 +171,94 @@ def _aggregate_minutes(db, symbols, windows, duration, as_of, histories):
         close = valid_close(value)
         if close is not None:
             histories[symbol].setdefault(opened, close)
+
+
+def read_hourly_ohlc(db, symbols, windows, as_of):
+    """Read complete 60-minute OHLC from settled native bars or verified smaller bars."""
+    histories = defaultdict(dict)
+    windows = [stamp for stamp in windows if hourly_duration(stamp) == HOUR]
+    if not symbols or not windows:
+        return histories
+    candle = IntradayCandle
+    fields = (candle.symbol, candle.ts, candle.open, candle.high, candle.low, candle.close, candle.volume)
+    native = select(*fields).where(
+        candle.symbol.in_(symbols), candle.ts.in_(windows), candle.timeframe == "60minute",
+        candle.source == "upstox_v3", candle.fetched_at <= as_of,
+        candle.fetched_at >= candle.ts + HOUR + NATIVE_HOURLY_SETTLE_DELAY,
+    )
+    for row in db.execute(native).yield_per(5000):
+        bar = valid_ohlc(row)
+        if bar is not None:
+            histories[row.symbol][row.ts] = bar
+
+    missing = [symbol for symbol in symbols if len(histories[symbol]) < len(windows)]
+    if not missing:
+        return histories
+    wanted = [stamp for stamp in windows if any(stamp not in histories[symbol] for symbol in missing)]
+    _read_complete_minutes(db, missing, wanted, as_of, histories)
+    _read_half_hour_pairs(db, missing, wanted, as_of, histories)
+    return histories
+
+
+def _read_complete_minutes(db, symbols, windows, as_of, histories):
+    candle = IntradayCandle
+    opened = func.date_bin(HOUR, candle.ts, windows[0])
+    minutes = select(
+        candle.symbol, opened.label("ts"),
+        func.max(case((candle.ts == opened, candle.open))).label("open"),
+        func.max(candle.high).label("high"), func.min(candle.low).label("low"),
+        func.max(case((candle.ts == opened + HOUR - MINUTE, candle.close))).label("close"),
+        func.sum(candle.volume).label("volume"),
+    ).where(
+        candle.symbol.in_(symbols), candle.timeframe == "1minute", candle.source == "upstox_v3",
+        candle.ts >= windows[0], candle.ts < windows[-1] + HOUR, opened.in_(windows),
+        candle.ts == func.date_trunc("minute", candle.ts),
+        candle.fetched_at >= candle.ts + MINUTE, candle.fetched_at <= as_of,
+        candle.low > 0, candle.high < float("inf"),
+        candle.open.between(candle.low, candle.high), candle.close.between(candle.low, candle.high),
+        candle.volume >= 0, candle.volume < float("inf"),
+    ).group_by(candle.symbol, opened).having(func.count() == 60)
+    for row in db.execute(minutes).yield_per(5000):
+        bar = valid_ohlc(row)
+        if bar is not None and bar.volume > 0:
+            histories[row.symbol].setdefault(row.ts, bar)
+
+
+def _read_half_hour_pairs(db, symbols, windows, as_of, histories):
+    candle = IntradayCandle
+    halves = [stamp + offset for stamp in windows for offset in (timedelta(), HALF_HOUR)]
+    rows = select(candle.symbol, candle.ts, candle.open, candle.high, candle.low, candle.close, candle.volume).where(
+        candle.symbol.in_(symbols), candle.ts.in_(halves), candle.timeframe == BULK_HALF_HOUR_TIMEFRAME,
+        candle.source == BULK_MINUTE_SOURCE, candle.fetched_at >= candle.ts + HALF_HOUR, candle.fetched_at <= as_of,
+        candle.volume > 0, candle.volume < float("inf"),
+    )
+    pairs = defaultdict(dict)
+    for row in db.execute(rows).yield_per(5000):
+        if (bar := valid_ohlc(row)) is not None:
+            pairs[row.symbol][row.ts] = bar
+    if not pairs:
+        return
+
+    terminal = select(candle.symbol, candle.ts, candle.close).where(
+        candle.symbol.in_(pairs), candle.ts.in_([stamp + HOUR - MINUTE for stamp in windows]),
+        candle.timeframe == BULK_MINUTE_TIMEFRAME, candle.source == BULK_MINUTE_SOURCE,
+        candle.fetched_at >= candle.ts + MINUTE, candle.fetched_at <= as_of, candle.volume > 0,
+    )
+    closing_minutes = {(symbol, stamp): close for symbol, stamp, close in db.execute(terminal)}
+    for symbol, bars in pairs.items():
+        for stamp in windows:
+            if stamp in histories[symbol]:
+                continue
+            final_close = closing_minutes.get((symbol, stamp + HOUR - MINUTE))
+            combined = combine_half_hours(bars.get(stamp), bars.get(stamp + HALF_HOUR), final_close)
+            if combined is not None:
+                histories[symbol][stamp] = combined
+
+
+def combine_half_hours(first, second, closing_minute=None):
+    if first is None or second is None or first.opened_at is None or second.opened_at != first.opened_at + HALF_HOUR:
+        return None
+    if closing_minute is not None and second.close != closing_minute:
+        return None
+    return Candle(first.open, max(first.high, second.high), min(first.low, second.low), second.close,
+                  first.volume + second.volume, opened_at=first.opened_at)

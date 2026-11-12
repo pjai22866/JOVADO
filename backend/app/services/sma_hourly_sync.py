@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.base import SessionLocal, engine
 from app.domains.technical_screener.hourly import (
     HOUR, IST, MINUTE, NATIVE_HOURLY_SETTLE_DELAY,
-    hourly_close, hourly_duration, hourly_windows, read_hourly_closes,
+    hourly_close, hourly_duration, hourly_windows, read_hourly_closes, read_hourly_ohlc,
 )
 from app.domains.technical_screener.sma import valid_close
 from app.engines.data.jobs.upstox_backfill import _store_candles
@@ -132,10 +132,10 @@ def _sync_loop(stop, lease):
                 stocks = mapped_stocks(db)
                 symbols = [row.symbol for row in stocks]
                 available = read_hourly_closes(db, symbols, windows, now, minute_fallback=False)
-                # Live minute subscriptions and bulk closing minutes can
-                # cover current hours. Keep native requests for actual gaps.
+                # A close alone is enough for SMA/RSI. Keep the native
+                # recovery queue active until the full OHLC is available.
                 latest = [stamp for stamp in windows if stamp.date() == now.date()]
-                for symbol, history in read_hourly_closes(db, symbols, latest, now).items():
+                for symbol, history in read_hourly_ohlc(db, symbols, latest, now).items():
                     available[symbol].update(history)
             tasks = plan_requests(windows, available, stocks, attempts, now)
             if not tasks:

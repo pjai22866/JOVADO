@@ -222,6 +222,7 @@ def runtime_status():
 def run_collector(stop):
     global _client,_plan,_owner
     budget=ResourceBudget();plan_at=token_at=retry_at=project_at=save_at=history_at=global_at=0
+    bars_saved_at = 0
     failures=0;bearer=None
     try:
         with engine.connect() as lease:
@@ -255,7 +256,9 @@ def run_collector(stop):
                         if _client and any(fresh_plan[k]!=_plan.get(k) for k in ('full','ltpc')):
                             _client.close();_client=None;retry_at=0
                         _plan=fresh_plan
-                    if not opened and _bars:flush_bars()
+                    if _bars and (not opened or tick - bars_saved_at >= 30):
+                        flush_bars()
+                        bars_saved_at = tick
                     if not opened or not bearer:
                         if _client:_client.close();_client=None
                         bus.set_status(state='CLOSED' if not opened else 'LOGIN_REQUIRED',connected=False)
@@ -268,7 +271,7 @@ def run_collector(stop):
                     if opened and tick-project_at>=cadence:
                         snapshot=breadth_snapshot();project_at=tick
                         if tick-save_at>=60 and snapshot.get('usable'):
-                            persist_observation(snapshot,now);flush_bars();save_at=tick
+                            persist_observation(snapshot,now);save_at=tick
                             intel=snapshot.get('intelligence') or {}
                             write_state('watchlist-live',{'as_of':now.isoformat(),'session_date':day,
                                 'rows':intel.get('watchlist',[]),'events':intel.get('watchlist_changes',[])})

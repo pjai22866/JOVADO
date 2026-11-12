@@ -1,4 +1,4 @@
-"""Collect the final closed minute of regular hours for mapped NSE stocks."""
+"""Collect closed minutes and half-hours for mapped NSE stocks."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -12,22 +12,26 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.db.base import SessionLocal
 from app.db.models.intraday_candle import IntradayCandle
+from app.domains.market_data.equity_sessions import EquitySessionPolicy
 from app.domains.technical_screener.hourly import (
-    BULK_MINUTE_SOURCE, BULK_MINUTE_TIMEFRAME, HOUR, IST, MINUTE,
-    hourly_close, hourly_duration, hourly_windows,
+    BULK_HALF_HOUR_TIMEFRAME, BULK_MINUTE_SOURCE, BULK_MINUTE_TIMEFRAME,
+    HALF_HOUR, HOUR, IST, MINUTE, hourly_duration, read_hourly_closes, read_hourly_ohlc,
 )
 from app.domains.technical_screener.universe import stock_universe_rows
 from app.engines.data.upstox.candles import NotConnectedError, _auth_headers
 from app.engines.data.upstox.quotes import quote_timestamp
 
 logger = logging.getLogger(__name__)
+coverage_logger = logging.getLogger("uvicorn.error").getChild("jovado.hourly")
 BULK_OHLC_URL = "https://api.upstox.com/v3/market-quote/ohlc"
 LEASE_KEY = 748392206
 START_DELAY = timedelta(seconds=5)
-CAPTURE_WINDOW = timedelta(minutes=2)
+COVERAGE_TARGET = timedelta(minutes=3)
+CAPTURE_WINDOWS = {MINUTE: 2 * MINUTE, HALF_HOUR: COVERAGE_TARGET}
 BATCH_SIZE = 50
 PARALLEL_BATCHES = 4
 WAVE_PAUSE_SECONDS = 0.5
+INTERVALS = {MINUTE: ("I1", BULK_MINUTE_TIMEFRAME), HALF_HOUR: ("I30", BULK_HALF_HOUR_TIMEFRAME)}
 
 
 def mapped_stock_keys(db, day):
@@ -38,8 +42,8 @@ def mapped_stock_keys(db, day):
     return keys, len(universe)
 
 
-def confirmed_minutes(data, keys, expected, observed):
-    if observed < expected + MINUTE:
+def confirmed_minutes(data, keys, expected, observed, duration=MINUTE):
+    if observed < expected + duration:
         return []
     records = {}
     for quote in data.values():
@@ -61,22 +65,22 @@ def confirmed_minutes(data, keys, expected, observed):
             continue
         records[symbol] = {
             **prices, "symbol": symbol, "ts": expected, "fetched_at": observed,
-            "timeframe": BULK_MINUTE_TIMEFRAME, "source": BULK_MINUTE_SOURCE,
+            "timeframe": INTERVALS[duration][1], "source": BULK_MINUTE_SOURCE,
         }
     return list(records.values())
 
 
-def fetch_confirmed_minutes(client, headers, keys, expected):
+def fetch_confirmed_minutes(client, headers, keys, expected, duration=MINUTE):
     response = client.get(
         BULK_OHLC_URL, headers=headers,
-        params={"instrument_key": ",".join(keys), "interval": "I1"},
+        params={"instrument_key": ",".join(keys), "interval": INTERVALS[duration][0]},
     )
     response.raise_for_status()
-    return confirmed_minutes(response.json()["data"], keys, expected, datetime.now(IST))
+    return confirmed_minutes(response.json()["data"], keys, expected, datetime.now(IST), duration)
 
 
-def collect_batches(client, headers, pending, expected, stop):
-    deadline = expected + MINUTE + CAPTURE_WINDOW
+def collect_batches(client, headers, pending, expected, stop, duration=MINUTE):
+    deadline = expected + duration + CAPTURE_WINDOWS[duration]
     records = []
     halted = False
     with ThreadPoolExecutor(max_workers=PARALLEL_BATCHES) as executor:
@@ -84,7 +88,7 @@ def collect_batches(client, headers, pending, expected, stop):
             if stop.is_set() or datetime.now(IST) >= deadline:
                 break
             futures = [
-                executor.submit(fetch_confirmed_minutes, client, headers, dict(batch), expected)
+                executor.submit(fetch_confirmed_minutes, client, headers, dict(batch), expected, duration)
                 for batch in wave
             ]
             for future in futures:
@@ -101,52 +105,105 @@ def collect_batches(client, headers, pending, expected, stop):
     return records, halted
 
 
-def _collect_minute(client, expected, stop):
+def _collect_minute(client, expected, stop, duration):
     with SessionLocal.begin() as db:
-        if not db.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": LEASE_KEY}).scalar():
+        # Separate leases let the terminal minute and the OHLC half-hour
+        # collect concurrently, without two API processes duplicating a round.
+        lease = LEASE_KEY + int(duration == HALF_HOUR)
+        if not db.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lease}).scalar():
             return False
         keys, universe_count = mapped_stock_keys(db, expected.date())
         if not keys:
             return False
         candle = IntradayCandle
         saved = set(db.scalars(select(candle.symbol).where(
-            candle.timeframe == BULK_MINUTE_TIMEFRAME, candle.ts == expected,
+            candle.timeframe == INTERVALS[duration][1], candle.ts == expected,
             candle.symbol.in_(keys.values()),
         )))
         pending = {key: symbol for key, symbol in keys.items() if symbol not in saved}
         if not pending:
             return True
-        records, halted = collect_batches(client, _auth_headers(db), pending, expected, stop)
+        records, halted = collect_batches(client, _auth_headers(db), pending, expected, stop, duration)
         for batch in batched(records, 500):
             db.execute(insert(candle).values(list(batch)).on_conflict_do_nothing(
                 index_elements=[candle.symbol, candle.timeframe, candle.ts],
             ))
         received = len(saved) + len(records)
         logger.info(
-            "NSE bulk hourly close %s: %d/%d mapped stocks, %d without a unique key",
-            expected + MINUTE, received, len(keys), universe_count - len(keys),
+            "NSE bulk %s close %s: %d/%d mapped stocks, %d without a unique key",
+            INTERVALS[duration][0], expected + duration, received, len(keys), universe_count - len(keys),
         )
         return halted or received == len(keys)
 
 
+def _session_boundary(now, interval):
+    try:
+        session = EquitySessionPolicy().resolve("", now.date())
+    except ValueError:
+        return None
+    if hourly_duration(session.opens_at) != HOUR:
+        return None
+    full_end = session.opens_at + ((session.continuous_close - session.opens_at) // HOUR) * HOUR
+    elapsed = min(now, full_end) - session.opens_at
+    closed = session.opens_at + (elapsed // interval) * interval
+    return closed if closed > session.opens_at else None
+
+
+def _due_captures(now):
+    closed = _session_boundary(now, HALF_HOUR)
+    if closed is None:
+        return []
+    full_close = _session_boundary(now, HOUR)
+    intervals = (HALF_HOUR, MINUTE) if closed == full_close else (HALF_HOUR,)
+    return [(closed, duration) for duration in intervals
+            if START_DELAY <= now - closed < CAPTURE_WINDOWS[duration]]
+
+
+def _log_coverage(closed):
+    deadline = closed + COVERAGE_TARGET
+    opened = closed - HOUR
+    with SessionLocal() as db:
+        symbols = [symbol for symbol, _ in stock_universe_rows(db, closed.date())]
+        mapped, _ = mapped_stock_keys(db, closed.date())
+        closes = read_hourly_closes(db, symbols, [opened], deadline)
+        ohlc = read_hourly_ohlc(db, symbols, [opened], deadline)
+    close_ready = sum(opened in closes.get(symbol, {}) for symbol in symbols)
+    ohlc_ready = sum(opened in ohlc.get(symbol, {}) for symbol in symbols)
+    coverage_logger.info(
+        "NSE 1H %s at +180s: OHLC %d/%d, close %d/%d, %d without a unique Upstox key",
+        closed.isoformat(), ohlc_ready, len(symbols), close_ready, len(symbols), len(symbols) - len(mapped),
+    )
+
+
 def run_bulk_hourly_close_sync(stop):
-    handled = None
-    with httpx.Client(timeout=5.0) as client:
+    handled = {}
+    pending = {}
+    reported = None
+    with httpx.Client(timeout=5.0) as client, ThreadPoolExecutor(max_workers=2) as executor:
         while not stop.is_set():
             now = datetime.now(IST)
-            try:
-                windows = hourly_windows(now, 1)
-                if windows:
-                    opened = windows[-1]
-                    closed = hourly_close(opened)
-                    if (
-                        closed != handled and hourly_duration(opened) == HOUR
-                        and START_DELAY <= now - closed < CAPTURE_WINDOW
-                        and _collect_minute(client, closed - MINUTE, stop)
-                    ):
-                        handled = closed
-            except NotConnectedError:
-                pass  # The hourly history worker resumes when Upstox is connected.
-            except Exception as exc:
-                logger.warning("NSE stock bulk hourly close retry after %s", type(exc).__name__)
-            stop.wait(8)
+            for duration, (closed, future) in list(pending.items()):
+                if not future.done():
+                    continue
+                del pending[duration]
+                try:
+                    if future.result():
+                        handled[duration] = closed
+                except NotConnectedError:
+                    handled[duration] = closed
+                    logger.warning("NSE stock bulk %s requires an Upstox login", INTERVALS[duration][0])
+                except Exception as exc:
+                    logger.warning("NSE stock bulk hourly close retry after %s", type(exc).__name__)
+            for closed, duration in _due_captures(now):
+                if duration not in pending and closed != handled.get(duration):
+                    pending[duration] = (closed, executor.submit(
+                        _collect_minute, client, closed - duration, stop, duration,
+                    ))
+            closed = _session_boundary(now, HOUR)
+            if closed is not None and closed != reported and COVERAGE_TARGET <= now - closed < COVERAGE_TARGET + MINUTE:
+                try:
+                    _log_coverage(closed)
+                    reported = closed
+                except Exception as exc:
+                    logger.warning("NSE 1H coverage check failed: %s", type(exc).__name__)
+            stop.wait(5)

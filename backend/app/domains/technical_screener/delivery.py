@@ -60,6 +60,12 @@ DELIVERY_CONDITIONS = {
         DeliveryCondition("price_down_high_delivery", "Price Down + High Delivery", "Price & Delivery",
                           f"Price closed below the previous session’s close and delivery is at least {HIGH_DELIVERY}%.",
                           ("change_pct", "delivery_pct"), lambda m: m["change_pct"] < 0 and m["delivery_pct"] >= HIGH_DELIVERY),
+        DeliveryCondition("stockezee_low_delivery", "StockeZee Low Delivery %",
+                          "StockeZee Compatibility", "Daily delivery percentage is at most 30%.",
+                          ("delivery_pct",), lambda m: m["delivery_pct"] <= 30),
+        DeliveryCondition("stockezee_quantity_spike", "StockeZee Delivery Quantity Spike",
+                          "StockeZee Compatibility", "Estimated delivery quantity is at least 1.5× its prior 20-session average.",
+                          ("quantity_ratio",), lambda m: m["quantity_ratio"] >= Decimal("1.5")),
     )
 }
 

@@ -1,6 +1,8 @@
 """Daily price-action rules using complete, dated NSE candle windows."""
+from __future__ import annotations
+
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from operator import gt, lt
 from typing import Callable, Literal
@@ -15,6 +17,8 @@ class Candle:
     low: Decimal
     close: Decimal
     volume: int | None
+    date: date | None = None
+    opened_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +166,7 @@ def reference_dates(target, lookback, unit="sessions"):
     return dates
 
 
-def _candle(row):
+def valid_ohlc(row):
     if row is None:
         return None
     values = (row.open, row.high, row.low, row.close)
@@ -170,22 +174,23 @@ def _candle(row):
         return None
     if row.low > min(row.open, row.close) or row.high < max(row.open, row.close):
         return None
-    return Candle(*values, row.volume)
+    return Candle(*values, row.volume, getattr(row, "date", None),
+                  getattr(row, "opened_at", getattr(row, "ts", None)))
 
 
-def evaluate_ohlc(condition, latest, prior, previous):
-    current = _candle(latest)
-    bars = [_candle(row) for row in prior]
-    prev = _candle(previous)
+def evaluate_ohlc(condition, latest, prior, previous, *, unit="session"):
+    current = valid_ohlc(latest)
+    bars = [valid_ohlc(row) for row in prior]
+    prev = valid_ohlc(previous)
     reason = None
     reference = None
     status = "DATA_REQUIRED"
     if current is None:
-        reason = "Missing or invalid OHLC for the signal date."
+        reason = "Missing or invalid OHLC for the signal " + ("date." if unit == "session" else f"{unit}.")
     elif None in bars:
-        reason = f"Missing or invalid OHLC for {bars.count(None)} reference session(s)."
+        reason = f"Missing or invalid OHLC for {bars.count(None)} reference {unit}(s)."
     elif condition.needs_volume and any(row.volume is None or row.volume <= 0 for row in [*bars, current]):
-        reason = "Missing traded volume for the required sessions."
+        reason = f"Missing traded volume for the required {unit}s."
     else:
         matched, reference = condition.evaluate(bars, current)
         status = "MATCH" if matched else "NO_MATCH"

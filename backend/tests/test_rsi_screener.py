@@ -63,3 +63,41 @@ def test_hourly_rsi_requires_complete_warmup_history():
     assert hourly(closes)["rsi"] == 100
     assert hourly(closes[1:])["status"] == "DATA_REQUIRED"
     assert hourly(closes[:-1] + [None])["status"] == "DATA_REQUIRED"
+
+
+@pytest.mark.parametrize(("prefix", "period"), [("rsi", 14), ("rsi_fast", 7)])
+def test_completed_candle_signals(prefix, period):
+    rising = list(range(100, 100 + period + 4))
+    falling = rising + [rising[-1] - 1]
+
+    assert screen(f"{prefix}_above_70", rising)["status"] == "MATCH"
+    assert screen(f"{prefix}_below_30", rising[::-1])["status"] == "MATCH"
+
+    result = screen(f"{prefix}_overbought_falling", falling)
+    assert result["status"] == "MATCH"
+    assert result["previous_rsi"] == 100
+    assert result["rsi"] == pytest.approx(100 * (period - 1) / period)
+    assert screen(f"{prefix}_overbought_falling", rising)["status"] == "NO_MATCH"
+    assert screen(f"{prefix}_overbought_falling", falling + [falling[-1] - period])["status"] == "NO_MATCH"
+
+    streak = f"{prefix}_overbought_streak"
+    assert screen(streak, rising[:-1])["status"] == "DATA_REQUIRED"
+    assert screen(streak, rising)["status"] == "MATCH"
+    assert screen(streak, falling + [falling[-1] - period, falling[-1] + period * 3])["status"] == "NO_MATCH"
+    assert screen(streak, rising[:-2] + [None] + rising[-1:])["status"] == "DATA_REQUIRED"
+
+    crossed = rising + [rising[-1] - period]
+    assert screen(f"{prefix}_cross_below_50", crossed)["status"] == "MATCH"
+    assert screen(f"{prefix}_cross_below_50", crossed + [crossed[-1] - 1])["status"] == "NO_MATCH"
+
+
+@pytest.mark.parametrize(("prefix", "period"), [("rsi", 14), ("rsi_fast", 7)])
+def test_bullish_swing_rejection_requires_a_pullback_and_fresh_break(prefix, period):
+    condition = f"{prefix}_bullish_swing_rejection"
+    oversold = list(range(100 + period, 99, -1))
+    recovery = 100 + period / 2
+    swing = oversold + [recovery, recovery - 0.5, recovery + 2]
+    assert screen(condition, swing)["status"] == "MATCH"
+    assert screen(condition, swing + [recovery + 3])["status"] == "NO_MATCH"
+    assert screen(condition, oversold + [recovery, recovery + 1, recovery + 2])["status"] == "NO_MATCH"
+    assert screen(condition, oversold + [recovery, 100, recovery + 2])["status"] == "NO_MATCH"

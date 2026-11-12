@@ -277,13 +277,20 @@ def test_bulk_hourly_capture_accepts_only_the_closed_traded_minute():
 
 
 def test_bulk_hourly_fallback_preserves_native_and_full_minute_closes():
+    from collections import namedtuple
     from datetime import datetime, timedelta
+    from decimal import Decimal
 
     from app.domains.technical_screener.hourly import IST, read_hourly_closes
 
     opened = datetime(2026, 11, 11, 9, 15, tzinfo=IST)
     observed = opened + timedelta(hours=1, minutes=3)
     final_minute = opened + timedelta(minutes=59)
+    middle = opened + timedelta(minutes=30)
+    Bar = namedtuple("Bar", "symbol ts open high low close volume")
+
+    def bar(symbol, stamp, *values):
+        return Bar(symbol, stamp, *map(Decimal, values))
 
     class Rows(list):
         def yield_per(self, _):
@@ -295,15 +302,22 @@ def test_bulk_hourly_fallback_preserves_native_and_full_minute_closes():
             Rows([("COMPLETE", opened, 101)]),
             Rows([("NATIVE", final_minute, 102), ("COMPLETE", final_minute, 103),
                   ("BULK", final_minute, 104), ("EARLY", final_minute, 105)]),
+            Rows([
+                bar("PAIR", opened, 100, 105, 99, 103, 1000),
+                bar("PAIR", middle, 103, 107, 102, 106, 2000),
+                bar("MISSING", middle, 103, 107, 102, 106, 2000),
+            ]),
+            Rows([]),
         ))
 
         def execute(self, _):
             return next(self.responses)
 
-    histories = read_hourly_closes(Db(), ["NATIVE", "COMPLETE", "BULK", "EARLY", "MISSING"], [opened], observed)
+    symbols = ["NATIVE", "COMPLETE", "BULK", "EARLY", "PAIR", "MISSING"]
+    histories = read_hourly_closes(Db(), symbols, [opened], observed)
     assert histories == {
         "NATIVE": {opened: 100}, "COMPLETE": {opened: 101}, "BULK": {opened: 104},
-        "EARLY": {opened: 105}, "MISSING": {},
+        "EARLY": {opened: 105}, "PAIR": {opened: 106}, "MISSING": {},
     }
 
 
