@@ -7,6 +7,7 @@ import { getCompanyDisclosures, getLiveChartQuote, type CompanyDisclosures } fro
 import { finite, quoteSession, rangePosition, snapshotMetrics, displayResearchDate, ownershipPeriod, simpleResearchSummary } from "@/lib/research-snapshot";
 import { usePageVisibility } from "@/hooks/usePageVisibility";
 import type { LiveChartQuote } from "@/types/chart-intelligence";
+import type { MarketParticipation } from "@/types/stock-profile";
 import type { ResearchTimeframeChart, SupplementalCompanyFacts } from "@/types/research-v2";
 
 const number = (v: unknown, suffix = "") => { const n = finite(v); return n == null ? "Unavailable" : `${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}${suffix}`; };
@@ -23,7 +24,7 @@ function Range({ title, low, high, price }: { title: string; low: number; high: 
   </div>;
 }
 
-export function ResearchSnapshot({ symbol, company, bars }: { symbol: string; company: SupplementalCompanyFacts; bars: ResearchTimeframeChart["bars"] }) {
+export function ResearchSnapshot({ symbol, company, bars, participation }: { symbol: string; company: SupplementalCompanyFacts; bars: ResearchTimeframeChart["bars"]; participation: MarketParticipation | null }) {
   const visible = usePageVisibility();
   const [quote, setQuote] = useState<LiveChartQuote | null>(null);
   const [ownership, setOwnership] = useState<CompanyDisclosures | null>(null);
@@ -73,10 +74,12 @@ export function ResearchSnapshot({ symbol, company, bars }: { symbol: string; co
     ["Debt / equity", number(company.debt_to_equity, "×")],
     ["Dividend yield", number(company.dividend_yield, "%")],
   ];
-  const sameVolumeSession = date === metrics.latest.date.slice(0,10);
+  const volumeDate = participation?.data_as_of;
+  const volumeRatio = finite(participation?.delivery.regular_volume_ratio);
+  const sameVolumeSession = date === volumeDate;
   const rawBand = bands && bandBasis && bandBasis > 0 ? [(lower!/bandBasis-1)*100, (upper!/bandBasis-1)*100] : null;
   const symmetricBand = rawBand && Math.abs(Math.abs(rawBand[0])-Math.abs(rawBand[1])) < 0.1;
-  const summary = simpleResearchSummary(change, sameVolumeSession ? metrics.volumeRatio : null, rangePosition(price,dayLow,dayHigh));
+  const summary = simpleResearchSummary(change, sameVolumeSession ? volumeRatio : null, rangePosition(price,dayLow,dayHigh));
   const summaryDate = displayResearchDate(date);
   const business = company.business_summary?.trim();
   const sentences = business?.match(/[^.!?]+[.!?]+(?:\s|$)|[^.!?]+$/g) ?? [];
@@ -103,7 +106,7 @@ export function ResearchSnapshot({ symbol, company, bars }: { symbol: string; co
     <div className="mt-4 border-l-2 pl-3" style={{ borderColor: "var(--accent-up-text)" }}>
       <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-xs font-semibold uppercase tracking-widest" style={{ color: "var(--accent-up-text)" }}>Today in one line</h2><span className="text-xs">{summaryDate}</span></div>
       <p className="mt-1 text-sm leading-6">{summary}</p>
-      {!sameVolumeSession && <p className="mt-1 text-xs">Latest completed volume ({displayResearchDate(metrics.latest.date)}): {metrics.volumeRatio == null ? "comparison unavailable" : `${number(metrics.volumeRatio, "×")} the preceding 20-session average`}.</p>}
+      {!sameVolumeSession && volumeDate && <p className="mt-1 text-xs">Traded Volume vs 20D ({displayResearchDate(volumeDate)}) · {number(volumeRatio, "×")}</p>}
     </div>
     <div className="mt-4 grid grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">{primaryFields.map(([label,value])=><div key={label}><Metric label={label} value={value} />{label === "Promoter holding" && <p className="mt-1 text-xs" style={{ color: holdingChange != null && holdingChange < 0 ? "var(--warning-text)" : "var(--text-primary)" }}>{promoter ? displayResearchDate(promoter.date) : ownershipError ? "Could not load NSE disclosures" : ownership?.reason ?? "Loading NSE filings…"}{holdingChange != null && previousHolding ? ` · ${holdingChange > 0 ? "+" : ""}${number(holdingChange)} pp since ${displayResearchDate(previousHolding.date)}` : ""}</p>}</div>)}</div>
     <div className="mt-4 flex flex-wrap items-start justify-between gap-3 border-t pt-3" style={{ borderColor: "var(--border)" }}>
@@ -126,7 +129,7 @@ export function ResearchSnapshot({ symbol, company, bars }: { symbol: string; co
         <p className="mt-3 leading-6">Ownership: official NSE shareholding filings; reporting dates appear beside holdings. Interim filings are distinguished from quarter-end reports.</p>
         <p className="mt-3 leading-6">Ownership coverage here is promoter holding. Separate FII/DII holdings, pledge and insider transaction data have not been verified for this view.</p>
         <p className="mt-3 leading-6">Daily volatility: sample standard deviation of 20 completed daily log returns, through {displayResearchDate(metrics.latest.date)}. Annualised volatility = daily volatility × √252; it is not a forecast.</p>
-        <p className="mt-3 leading-6">Volume compares the completed session with its preceding 20 sessions. Range position is descriptive. Bands are broker-quoted limits; displayed percentages use {bandBasisLabel}. Approximate symmetric percentages are rounded to one decimal; exact limits are retained.</p>
+        <p className="mt-3 leading-6">Traded Volume vs 20D uses NSE cash-market daily data and compares the delivery session with its prior 20 valid regular sessions. Range position is descriptive. Bands are broker-quoted limits; displayed percentages use {bandBasisLabel}. Approximate symmetric percentages are rounded to one decimal; exact limits are retained.</p>
       </details>
     </div>
   </GlassCard>;

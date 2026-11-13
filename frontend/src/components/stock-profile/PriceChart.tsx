@@ -78,12 +78,14 @@ export function PriceChart({
   jumpTarget,
   onExitComparison,
   initialSeries,
+  stretch = false,
 }: {
   symbol: string;
   hasIntraday: boolean;
   jumpTarget?: ChartJumpTarget | null;
   onExitComparison?: () => void;
   initialSeries?: CanonicalChartSeries;
+  stretch?: boolean;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
@@ -509,7 +511,7 @@ export function PriceChart({
   return (
     <div
       ref={wrapperRef}
-      className="flex h-[650px] flex-col rounded-2xl border p-4 lg:h-[700px] backdrop-blur-xl backdrop-saturate-150"
+      className={`flex flex-col rounded-2xl border p-4 backdrop-blur-xl backdrop-saturate-150 ${stretch ? "h-[650px] lg:h-[700px] xl:h-auto xl:min-h-[700px] xl:flex-1" : "h-[650px] lg:h-[700px]"}`}
       role={expanded ? "dialog" : undefined}
       aria-modal={expanded ? true : undefined}
       aria-label={expanded ? `${symbol} expanded chart` : undefined}
@@ -643,7 +645,7 @@ export function PriceChart({
                 </div>
               </div>
             )}
-            <div ref={containerRef} className="h-full" />
+            <div ref={containerRef} className={stretch ? "h-full xl:absolute xl:inset-0" : "h-full"} />
           </div>
 
           {bars && (

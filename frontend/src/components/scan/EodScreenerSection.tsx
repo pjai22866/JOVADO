@@ -17,10 +17,24 @@ type SignalCandle = {
 };
 type Row = {
   symbol: string; name: string | null; status: "MATCH" | "NO_MATCH" | "DATA_REQUIRED";
+  jovado_status?: "MATCH" | "NO_MATCH" | "DATA_REQUIRED";
+  stockezee_match?: boolean;
+  stockezee_percentage_match?: boolean;
+  stockezee_quantity_match?: boolean;
+  outside_jovado_universe?: boolean;
   reason: string | null; close: number | null; change_pct?: number | null;
   delivery_pct?: number | null; delivery_quantity?: number | null; volume?: number | null;
   open?: number | null; high?: number | null; low?: number | null; reference_level?: number | null;
   avg_delivery_5?: number | null; avg_delivery_20?: number | null;
+  weighted_delivery_20?: number | null;
+  weighted_delivery_5?: number | null;
+  weighted_delivery_15?: number | null;
+  regular_delivery_observations?: number;
+  official_prior_delivery_observations?: number;
+  session_delivery_quantity_source?: "NSE" | "ESTIMATED" | null;
+  regular_quantity_ratio?: number | null;
+  regular_volume_ratio?: number | null;
+  delivery_pct_ratio?: number | null;
   quantity_ratio?: number | null; volume_ratio?: number | null;
   recent_delivery?: (number | null)[];
   signal_candles?: SignalCandle[];
@@ -37,12 +51,21 @@ type Result = {
   reference_from?: string | null; reference_to?: string | null;
   notice?: string | null;
   coverage: { total: number; evaluated: number; needs_data: number; matches: number };
+  local_coverage?: Result["coverage"];
 };
 type Timeframe = "1D" | "1H";
 type OpeningMinutes = "5" | "15" | "30";
 type Settings = { condition: string; index: string; timeframe?: Timeframe; openingMinutes?: OpeningMinutes };
 type Family = "trend" | "delivery" | "ohlc" | "volume" | "oscillators" | "price-action" | "candlestick";
 const openingRange = "opening_range";
+const deliveryActivity = "delivery_activity";
+const deliveryAbove20d = "stockezee_delivery_above_20d";
+const deliveryQuantitySpike = "stockezee_quantity_spike";
+const legacyDeliveryCards = new Map([
+  ["above_20d", deliveryAbove20d],
+  ["quantity_spike", deliveryQuantitySpike],
+]);
+const quantityThreshold = 1.5;
 const reversal = "bullish_reversal";
 const earlyReversal = "bullish_reversal_early";
 const integer = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
@@ -60,9 +83,17 @@ const deliveryColumns = [
   ["change_pct", "Change %", (row: Row) => format(row.change_pct, "%")],
   ["delivery_pct", "Delivery %", (row: Row) => format(row.delivery_pct, "%")],
   ["volume", "Traded volume", (row: Row) => row.volume == null ? "—" : integer.format(row.volume)],
-  ["delivery_quantity", "Est. delivery qty", (row: Row) => row.delivery_quantity == null ? "—" : integer.format(row.delivery_quantity)],
-  ["volume_ratio", "Volume vs 20D", (row: Row) => format(row.volume_ratio, "×")],
-  ["quantity_ratio", "Delivery qty vs 20D", (row: Row) => format(row.quantity_ratio, "×")],
+  ["delivery_quantity", "Deliverable shares", (row: Row) => row.delivery_quantity == null ? "—" : integer.format(row.delivery_quantity)],
+  ["regular_volume_ratio", "Traded Volume vs 20D", (row: Row) => format(row.regular_volume_ratio, "×")],
+  ["regular_quantity_ratio", "Delivery Quantity vs 20D", (row: Row) => format(row.regular_quantity_ratio, "×")],
+] as const;
+const weightedDeliveryColumn = ["weighted_delivery_20", "Weighted Delivery % · 20D",
+  (row: Row) => format(row.weighted_delivery_20, "%")] as const;
+const deliveryActivityColumns = [
+  ["regular_quantity_ratio", "Delivery Quantity vs 20D", (row: Row) => format(row.regular_quantity_ratio, "×")],
+  ["delivery_pct", "Session Delivery %", (row: Row) => format(row.delivery_pct, "%")],
+  weightedDeliveryColumn,
+  deliveryColumns[0],
 ] as const;
 const ohlcColumns = [
   ["open", "Open ₹", (row: Row) => format(row.open)],
@@ -99,7 +130,7 @@ const orbColumns = [
   ["range_high", "Opening high ₹", (row: Row) => format(row.range_high)],
   ["range_low", "Opening low ₹", (row: Row) => format(row.range_low)],
 ] as const;
-type Metric = (typeof deliveryColumns | typeof ohlcColumns | typeof volumeColumns | ReturnType<typeof rsiColumns> | ReturnType<typeof trendColumns> | typeof orbColumns)[number][0] | "previous_cmf" | "trend_reference";
+type Metric = (typeof deliveryColumns | typeof deliveryActivityColumns | typeof ohlcColumns | typeof volumeColumns | ReturnType<typeof rsiColumns> | ReturnType<typeof trendColumns> | typeof orbColumns)[number][0] | "previous_cmf" | "trend_reference";
 
 export function EodScreenerSection({ family, indices, indicesError, savedOnly }: {
   family: Family; indices: IndexValue[]; indicesError: string | null; savedOnly: boolean;
@@ -123,13 +154,18 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const activeTimeframe = selected ? selected.timeframe ?? "1D" : timeframe;
   const isOrb = isPriceAction && selected?.condition === openingRange;
+  const isDeliveryActivity = isDelivery && selected?.condition === deliveryActivity;
   const supportsHourly = isRsi || isPriceAction || isCandlestick;
   const isHourly = supportsHourly && !isOrb && activeTimeframe === "1H";
   const cards = isPriceAction && isHourly && (!savedOnly || selected) ? hourlyCards : dailyCards;
   const selectedCard = cards?.find(card => card.id === selected?.condition);
   const rsiPeriod = selectedCard?.period ?? 14;
   const sessionLabel = isOrb ? "INTRADAY" : isHourly ? "1H CLOSE" : "EOD";
-  const columns = isOrb ? orbColumns : isCandlestick ? candleColumns : isRsi ? rsiColumns(rsiPeriod) : isDelivery ? deliveryColumns : isVolume
+  const columns = isOrb ? orbColumns : isCandlestick ? candleColumns : isRsi ? rsiColumns(rsiPeriod) : isDelivery
+    ? isDeliveryActivity ? deliveryActivityColumns
+      : selected?.condition === deliveryAbove20d ? [...deliveryColumns, weightedDeliveryColumn]
+      : deliveryColumns
+    : isVolume
     ? selected?.condition.endsWith("_cross") ? [...volumeColumns, priorCmfColumn] : volumeColumns
     : isTrend
       ? selectedCard?.reference_label
@@ -145,6 +181,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   const [group, setGroup] = useState("");
   const [symbolSearch, setSymbolSearch] = useState("");
   const [status, setStatus] = useState("MATCH");
+  const [quantityOnly, setQuantityOnly] = useState(true);
   const [sort, setSort] = useState<{ key: Metric; descending: boolean }>({ key: isRsi ? "rsi" : isDelivery ? "delivery_pct" : isVolume ? "cmf" : isTrend ? "trend_value" : "change_pct", descending: true });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -171,10 +208,17 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   useEffect(() => {
     try {
       const value = JSON.parse(localStorage.getItem(savedKey) ?? "[]");
-      if (Array.isArray(value)) setSaved(value.filter(item => item && typeof item.condition === "string" && typeof item.index === "string" &&
-        (item.timeframe === undefined || item.timeframe === "1D" || item.timeframe === "1H")));
+      if (Array.isArray(value)) {
+        const settings = value.filter((item): item is Settings => item && typeof item.condition === "string" && typeof item.index === "string" &&
+          (item.timeframe === undefined || item.timeframe === "1D" || item.timeframe === "1H"))
+          .map(item => {
+            const replacement = isDelivery ? legacyDeliveryCards.get(item.condition) : undefined;
+            return replacement ? { ...item, condition: replacement } : item;
+          });
+        setSaved(settings.filter((item, index) => settings.findIndex(other => isSame(item, other)) === index));
+      }
     } catch { /* Invalid saved settings can be ignored. */ }
-  }, [savedKey]);
+  }, [isDelivery, savedKey]);
 
   useEffect(() => {
     if (!selected) return;
@@ -205,7 +249,11 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   }, [selected, refresh, family, supportsHourly, isHourly, isOrb, activeTimeframe]);
 
   const rows = useMemo(() => (data?.rows ?? [])
-    .filter(row => (status === "ALL" || status === row.status) &&
+    .filter(row => (status === "ALL" || (isDeliveryActivity && status === "DATA_REQUIRED"
+      ? !row.outside_jovado_universe && (row.jovado_status ?? row.status) === "DATA_REQUIRED"
+      : status === row.status)) &&
+      (!isDeliveryActivity || !quantityOnly || status !== "MATCH" ||
+        (row.regular_quantity_ratio ?? 0) >= quantityThreshold || row.stockezee_quantity_match) &&
       `${row.symbol} ${row.name ?? ""}`.toLowerCase().includes(symbolSearch.trim().toLowerCase()))
     .sort((a, b) => {
       const left = a[sort.key], right = b[sort.key];
@@ -213,7 +261,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
       if (left == null) return 1;
       if (right == null) return -1;
       return (sort.descending ? right - left : left - right) || a.symbol.localeCompare(b.symbol);
-    }), [data, sort, status, symbolSearch]);
+    }), [data, isDeliveryActivity, quantityOnly, sort, status, symbolSearch]);
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
   const currentPage = Math.min(page, pageCount);
   const offset = (currentPage - 1) * pageSize;
@@ -223,6 +271,13 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     setError("");
     setPage(1);
     setSelected({ ...settings });
+    if (isDelivery && settings.condition === deliveryActivity && !isDeliveryActivity) {
+      setSort({ key: "regular_quantity_ratio", descending: true });
+      setQuantityOnly(true);
+      setStatus("MATCH");
+    } else if (isDeliveryActivity && settings.condition !== deliveryActivity) {
+      setSort({ key: "delivery_pct", descending: true });
+    }
     if (isRsi && sort.key === "rsi") {
       setSort({ key: "rsi", descending: !settings.condition.includes("below") });
     }
@@ -261,11 +316,18 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
       ["Symbol", "Signal date", ...(supportsHourly && !isOrb ? ["Timeframe", "Candle close time"] : []),
         ...(isOrb ? ["Opening range minutes", "Candle close time", "Direction"] : []),
         "Condition", "Universe", ...(!isDelivery && !isOrb ? ["Reference from", "Reference to"] : []),
-        ...columns.map(([, label]) => label), "Status", "Reason"],
+        ...columns.map(([, label]) => label),
+        ...(isDelivery ? ["Weighted 5D Delivery %", "Weighted 15D Delivery %", "Valid prior sessions", "NSE quantity prior sessions", "Session quantity source"] : []),
+        ...(isDeliveryActivity ? ["JOVADO status", "StockeZee quantity match", "StockeZee percentage match"] : []),
+        "Status", "Reason"],
       ...rows.map(row => [row.symbol, data.as_of_date, ...(supportsHourly && !isOrb ? [activeTimeframe, data.as_of_time] : []),
         ...(isOrb ? [selected?.openingMinutes ?? "15", data.as_of_time, row.direction] : []),
         selectedCard.title, selected?.index || "All stocks", ...(!isDelivery && !isOrb ? [data.reference_from, data.reference_to] : []),
-        ...columns.map(([key]) => row[key]), row.status, row.reason]),
+        ...columns.map(([key]) => row[key]),
+        ...(isDelivery ? [row.weighted_delivery_5, row.weighted_delivery_15, row.regular_delivery_observations, row.official_prior_delivery_observations, row.session_delivery_quantity_source] : []),
+        ...(isDeliveryActivity ? [row.outside_jovado_universe ? "OUTSIDE_UNIVERSE" : row.jovado_status ?? row.status,
+          row.stockezee_quantity_match ? "Yes" : "", row.stockezee_percentage_match ? "Yes" : ""] : []),
+        row.status, row.reason]),
     ].map(row => row.map(quote).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8;" }));
     const anchor = document.createElement("a");
@@ -340,7 +402,8 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         <div className={styles.switchButtons}>{cards?.filter(card => card.id !== earlyReversal && card.group === selectedCard.group).map(card =>
           <button type="button" key={card.id} aria-pressed={card.id === selected.condition || (isReversal && card.id === reversal)} onClick={() => open({ ...selected, condition: card.id })}>{card.title}</button>)}</div>
       </div>
-      {data?.as_of_date && selectedCard.group === "StockeZee Compatibility" &&
+      {data?.as_of_date && (selectedCard.group === "StockeZee Compatibility" ||
+        selected.condition === deliveryAbove20d || selected.condition === deliveryQuantitySpike) &&
         <StockeZeeComparison key={JSON.stringify([selected.condition, selected.index, data.as_of_date])}
           condition={selected.condition} universe={selected.index} session={data.as_of_date} stocks={data.rows} />}
       <div className={styles.resultPanel}>
@@ -366,8 +429,14 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         {indicesError && <p role="alert" className={styles.coverage}>{indicesError}</p>}
         <div className={styles.tableTools}>
           <label>Results<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
-            <option value="MATCH">Matches</option><option value="DATA_REQUIRED">Not evaluated</option><option value="ALL">All records</option>
+            <option value="MATCH">Matches</option><option value="DATA_REQUIRED">{isDeliveryActivity ? "JOVADO not evaluated" : "Not evaluated"}</option><option value="ALL">All records</option>
           </select></label>
+          {isDeliveryActivity && status === "MATCH" && <label>Delivery view
+            <select value={quantityOnly ? "quantity" : "all"} onChange={event => { setQuantityOnly(event.target.value === "quantity"); setPage(1); }}>
+              <option value="quantity">Quantity shortlist</option>
+              <option value="all">All delivery matches</option>
+            </select>
+          </label>}
           <span role="status">{data ? `${rows.length ? offset + 1 : 0}–${Math.min(offset + pageSize, rows.length)} of ${rows.length}` : error ? "Results unavailable" : "Calculating…"}</span>
           <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Prev</button>
           <button type="button" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Next</button>
@@ -381,7 +450,8 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
             {rows.slice(offset, offset + pageSize).map(row => <tr key={row.symbol}>
               <td><Link href={`/research/stock-profile/${encodeURIComponent(row.symbol)}`}>{row.symbol}</Link></td>
               {columns.map(([key, , render]) => <td className={styles.number} key={key}>{render(row)}</td>)}
-              <td><details><summary>{row.direction ? `${row.direction} opening range` : row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
+              <td><details><summary>{row.stockezee_match ? (row.jovado_status === "MATCH" ? "JOVADO + StockeZee" : "StockeZee match") : row.direction ? `${row.direction} opening range` : row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
+                {row.stockezee_match && row.jovado_status === "DATA_REQUIRED" && <p>JOVADO delivery data unavailable.</p>}
                 {row.reason && <p>{row.reason}</p>}
                 {row.signal_candles && <ul aria-label="Candle values, oldest first">
                   {row.signal_candles.map(candle => <li key={candle.date}>
@@ -402,7 +472,17 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
                     <strong>{pivot.date}</strong> · Price ₹{format(pivot.price)} · {selectedCard.value_label} {trendValue(pivot.value)}
                   </li>)}
                 </ul>}
-                {isDelivery && <p>Prior delivery averages · 5D {format(row.avg_delivery_5, "%")} · 20D {format(row.avg_delivery_20, "%")}</p>}
+                {isDelivery && <>
+                  <p>Prior weighted Delivery % · 5D {format(row.weighted_delivery_5, "%")} · 15D {format(row.weighted_delivery_15, "%")} · 20D {format(row.weighted_delivery_20, "%")}</p>
+                  {row.regular_delivery_observations != null && <p>Valid prior sessions · {row.regular_delivery_observations} of 20 · {row.official_prior_delivery_observations ?? 0} with NSE quantity</p>}
+                  {isDeliveryActivity && <>
+                    <p>Delivery % vs weighted 20D · {format(row.delivery_pct_ratio, "×")}</p>
+                    <p>Traded volume vs 20D · {format(row.regular_volume_ratio, "×")}</p>
+                    <p>Deliverable shares{row.session_delivery_quantity_source === "ESTIMATED" ? " (estimated)" : ""} · {row.delivery_quantity == null ? "—" : integer.format(row.delivery_quantity)}</p>
+                    {row.stockezee_quantity_match && <p>StockeZee quantity match.</p>}
+                    {row.stockezee_percentage_match && <p>StockeZee delivery percentage match.</p>}
+                  </>}
+                </>}
                 {selected.condition === "rising_3" && <p>Delivery, oldest first · {row.recent_delivery?.map(value => format(value, "%")).join(" → ")}</p>}
               </details></td>
             </tr>)}
@@ -411,7 +491,9 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
             : !rows.length && <p className={styles.empty}>No records for this selection.</p>}
           <p className={styles.coverage}>NSE {sessionLabel} · {data.as_of_time
             ? `${hourlyClock.format(new Date(data.as_of_time))} IST${data.as_of_duration_minutes === 55 ? " (Muhurat 55-minute close)" : ""}`
-            : data.as_of_date ?? "No completed candle"} · {data.coverage.evaluated} of {data.coverage.total} evaluated · {data.coverage.matches} matches · {data.coverage.needs_data} not evaluated</p>
+            : data.as_of_date ?? "No completed candle"} · {data.local_coverage
+              ? `JOVADO evaluated ${data.local_coverage.evaluated} of ${data.local_coverage.total} · ${data.local_coverage.matches} local matches · ${data.local_coverage.needs_data} locally not evaluated · ${data.coverage.matches} combined matches`
+              : `${data.coverage.evaluated} of ${data.coverage.total} evaluated · ${data.coverage.matches} matches · ${data.coverage.needs_data} not evaluated`}</p>
           {data.reference_from && <p className={styles.coverage}>{isHourly ? "Reference candle closes" : "Reference sessions"} · {isHourly && data.reference_to
             ? `${hourlyClock.format(new Date(data.reference_from))} to ${hourlyClock.format(new Date(data.reference_to))} IST`
             : `${data.reference_from} to ${data.reference_to}`}</p>}
@@ -426,14 +508,15 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
           : isTrend
           ? "Calculations use up to 150 completed NSE daily candles. Divergences use two candles on each side to confirm a price pivot and compare with the preceding pivot within 20 sessions."
           : isDelivery
-          ? "Delivery percentage and volume come from the stored NSE daily cash file. Estimated delivery quantity uses traded volume × delivery percentage ÷ 100."
+          ? "Delivery quantities use the stored NSE daily cash file. Where historical NSE quantity is unavailable, the estimate uses traded volume × delivery percentage ÷ 100."
+
           : isVolume
             ? "CMF 21 is the sum of money flow volume divided by total traded volume over 21 completed sessions. Pressure bands use the stated JOVADO thresholds. A divergence compares CMF at two price pivots. Each pivot needs two completed candles on both sides, and the preceding pivot must be within 20 sessions."
             : isOrb ? "Upstox minute candles supply the opening high and low and the latest completed close. Results refresh every minute while this page is visible."
               : isHourly ? "Uses completed 1H candles with verified open, high, low and close. Results refresh every minute while this page is visible."
               : isCandlestick ? "The Scan and Research screens use the same JOVADO candlestick rules. Only patterns ending on the latest stored daily candle qualify."
                 : "OHLC values come from the stored NSE daily cash file. All scheduled sessions in a reference window are required."}</p>
-        <p>{isRsi ? "Crossovers compare the latest completed candle with the preceding completed candle. Missing closes are shown as Not evaluated." : isTrend ? "Crossovers compare the latest completed session with the previous session. Missing or invalid required candles are shown as Not evaluated." : isVolume ? "The latest CMF window includes the signal session. Missing required price or volume is shown as Not evaluated." : "Baselines exclude the current session. Missing required observations are reported separately from failed conditions."}</p>
+        <p>{isDeliveryActivity ? "The quantity shortlist includes JOVADO ratios of 1.5× or higher and available StockeZee quantity matches for the same session. All delivery matches also includes percentage matches. The 20D figures use the same 20 valid prior regular sessions." : isRsi ? "Crossovers compare the latest completed candle with the preceding completed candle. Missing closes are shown as Not evaluated." : isTrend ? "Crossovers compare the latest completed session with the previous session. Missing or invalid required candles are shown as Not evaluated." : isVolume ? "The latest CMF window includes the signal session. Missing required price or volume is shown as Not evaluated." : "Baselines exclude the current session. Missing required observations are reported separately from failed conditions."}</p>
       </details>
     </>}
   </section>;

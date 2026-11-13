@@ -25,6 +25,7 @@ class Price(Base):
     close: Mapped[float | None] = mapped_column(Numeric)
     volume: Mapped[int | None] = mapped_column(BigInteger)
     deliv_pct: Mapped[float | None] = mapped_column(Numeric)
+    deliv_qty: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class BtPrice(Base):

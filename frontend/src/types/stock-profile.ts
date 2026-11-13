@@ -141,6 +141,15 @@ export interface MarketParticipation {
     avg_5d_pct: number | null;
     avg_20d_pct: number | null;
     five_vs_20d: number | null;
+    regular_delivery_observations?: number;
+    official_prior_delivery_observations?: number;
+    session_delivery_quantity_source?: "NSE" | "ESTIMATED" | null;
+    weighted_delivery_5?: number | null;
+    weighted_delivery_15?: number | null;
+    weighted_delivery_20?: number | null;
+    delivery_pct_ratio?: number | null;
+    regular_quantity_ratio?: number | null;
+    regular_volume_ratio?: number | null;
     trend: string;
   };
   volume: {

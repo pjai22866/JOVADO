@@ -41,11 +41,13 @@ function SectionCard({
 
 export function DeliveryVolumeTab({
   symbol,
+  participation,
   verdict,
   dailyCandleContext,
   onJumpToChart,
 }: {
   symbol: string;
+  participation: import("@/types/stock-profile").MarketParticipation | null;
   verdict?: ContextVerdictInfo;
   dailyCandleContext?: DailyCandleContextInfo | null;
   onJumpToChart?: (target: ChartJumpTarget) => void;
@@ -107,7 +109,7 @@ export function DeliveryVolumeTab({
       {dailyCandleContext && <DailyCandleContextCard context={dailyCandleContext} />}
 
       <GlassCard>
-        <DeliveryVolumeKpiRow data={data.kpi_row} />
+        <DeliveryVolumeKpiRow data={data.kpi_row} participation={participation} />
       </GlassCard>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

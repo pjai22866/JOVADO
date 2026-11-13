@@ -11,7 +11,8 @@ type Stock = {
   reason: string | null;
   close: number | null;
   delivery_pct?: number | null;
-  quantity_ratio?: number | null;
+  regular_quantity_ratio?: number | null;
+  weighted_delivery_20?: number | null;
   high?: number | null;
   reference_level?: number | null;
 };
@@ -82,7 +83,8 @@ export function StockeZeeComparison({ condition, session, universe, stocks }: {
   const offset = (page - 1) * pageSize;
   const denominator = 2 * counts.both + counts.local + counts.reference;
   const metric = condition === "stockezee_low_delivery" ? "Delivery %"
-    : condition === "stockezee_quantity_spike" ? "Delivery vs 20D" : "Daily high / prior high ₹";
+    : condition === "stockezee_quantity_spike" ? "Delivery Quantity vs 20D"
+      : condition === "stockezee_delivery_above_20d" ? "Delivery % / weighted 20D %" : "Daily high / prior high ₹";
 
   return <section aria-label="Stock-wise StockeZee comparison" className={styles.resultPanel}>
     <div className={styles.toolbar}>
@@ -114,7 +116,8 @@ export function StockeZeeComparison({ condition, session, universe, stocks }: {
             <td>{row?.status === "MATCH" ? "Matched" : row?.status === "NO_MATCH" ? "No match" : "—"}</td>
             <td>{matched ? "Matched" : "Not listed"}</td>
             <td>{condition === "stockezee_low_delivery" ? display(row?.delivery_pct)
-              : condition === "stockezee_quantity_spike" ? display(row?.quantity_ratio)
+              : condition === "stockezee_quantity_spike" ? display(row?.regular_quantity_ratio)
+                : condition === "stockezee_delivery_above_20d" ? `${display(row?.delivery_pct)} / ${display(row?.weighted_delivery_20)}`
                 : `${display(row?.high)} / ${display(row?.reference_level)}`}</td>
             <td title={row?.reason ?? undefined}>{labels[outcome]}</td>
           </tr>)}</tbody>

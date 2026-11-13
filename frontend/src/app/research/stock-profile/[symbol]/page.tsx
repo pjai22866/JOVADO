@@ -11,7 +11,6 @@ import type { CanonicalResearchReport, SupplementalCompanyFacts, ResearchTimefra
 import { Breadcrumb } from "@/components/stock-profile/Breadcrumb";
 import { ActionButtons } from "@/components/stock-profile/ActionButtons";
 import { SymbolSearch } from "@/components/stock-profile/SymbolSearch";
-import { ResearchSnapshot } from "@/components/stock-profile/ResearchSnapshot";
 import { StockProfileTabs } from "@/components/stock-profile/StockProfileTabs";
 
 export default async function StockProfilePage(props: PageProps<"/research/stock-profile/[symbol]">) {
@@ -45,9 +44,6 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
         </div>
       </div>
 
-      <ResearchSnapshot key={overview.symbol} symbol={overview.symbol} company={company} bars={dailyBars} />
-
-
       <Suspense fallback={null}>
         <StockProfileTabs
           key={overview.symbol}
@@ -58,6 +54,8 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
           oiSummary={overview.oi_summary}
           initialChartSeries={initialChartSeries}
           initialReport={initialReport}
+          company={company}
+          dailyBars={dailyBars}
         />
       </Suspense>
     </div>

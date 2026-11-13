@@ -227,7 +227,7 @@ const columns = [
         <span className="block truncate" style={{ color: "var(--text-secondary)" }}>
           {r.deliv_pct === null
             ? `${dot("na")} -`
-            : `${dot(r.deliv_state)} ${r.deliv_pct.toFixed(1)}${r.deliv_avg_20d !== null ? ` (20d ${r.deliv_avg_20d.toFixed(0)})` : ""}`}
+            : `${dot(r.deliv_state)} ${r.deliv_pct.toFixed(2)}%${r.deliv_avg_20d !== null ? ` (weighted 20D ${r.deliv_avg_20d.toFixed(2)}%)` : ""}`}
         </span>
       );
     },

@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
@@ -15,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.base import SessionLocal, engine
 from app.db.models.symbol_heat import SymbolHeat
+from app.domains.technical_screener.delivery import regular_delivery_dates, regular_delivery_metrics
 from app.engines.data.upstox.candles import NotConnectedError
 from app.engines.data.upstox.quotes import fetch_quotes
 from app.engines.data.upstox.quotes import quote_timestamp
@@ -28,6 +30,7 @@ logger = logging.getLogger(__name__)
 _INDEX_VALUE_CACHE: dict = {"data": None, "time": None}
 _INDEX_VALUE_TTL_SEC = 30  # Quote snapshots must not look live for fifteen minutes.
 _INDEX_VALUE_LOCK = threading.Lock()
+DeliveryObservation = namedtuple("DeliveryObservation", "volume deliv_pct deliv_qty", defaults=[None])
 
 _STOCK_TABLE_CACHE: dict[str, dict] = {}
 _STOCK_TABLE_TTL_SEC = 300  # 5 min, matches the original's ttl
@@ -573,7 +576,7 @@ def compute_symbol_snapshot(price_rows: list) -> dict | None:
     the exact same Wilder RSI / OBV logic instead of a second
     implementation -- same "don't build new indicators" spirit as
     everything else on this page. `price_rows` is the raw
-    `SELECT date, close, high, low, volume, deliv_pct FROM india.prices
+    `SELECT date, close, high, low, volume, deliv_pct, deliv_qty FROM india.prices
     WHERE symbol=:s ORDER BY date DESC LIMIT 260` result for one symbol.
     None if there's not even 2 rows to compute a chg% from."""
     if len(price_rows) < 2:
@@ -583,6 +586,13 @@ def compute_symbol_snapshot(price_rows: list) -> dict | None:
     prev = float(price_rows[1][1])
     chg_pct = round((ltp - prev) / prev * 100, 2) if prev else None
     today_deliv = float(price_rows[0][5]) if price_rows[0][5] is not None else None
+    target = price_rows[0][0]
+    prior_dates = set(regular_delivery_dates(target))
+    metrics = regular_delivery_metrics(
+        DeliveryObservation(*price_rows[0][4:7]),
+        (DeliveryObservation(*row[4:7]) for row in reversed(price_rows) if row[0] in prior_dates),
+    )
+    weighted_delivery = metrics["weighted_delivery_20"]
 
     recent21 = price_rows[:21]
     deliv_vals = [float(r[5]) for r in recent21[1:21] if r[5] is not None]
@@ -669,7 +679,7 @@ def compute_symbol_snapshot(price_rows: list) -> dict | None:
         "rsi": rsi, "sma50_pct": sma50_pct,
         "high_52w": high_52w, "low_52w": low_52w,
         "deliv_pct": today_deliv,
-        "deliv_avg_20d": round(deliv_avg, 2) if deliv_avg is not None else None,
+        "deliv_avg_20d": round(float(weighted_delivery), 2) if weighted_delivery is not None else None,
         "deliv_state": deliv_state, "obv_trend": obv_trend, "divergence": divergence,
     }
 
@@ -722,7 +732,7 @@ def run_symbol_heat_computation() -> dict:
         try:
             with engine.connect() as con:
                 price_rows = con.execute(
-                    text("SELECT date, close, high, low, volume, deliv_pct FROM india.prices "
+                    text("SELECT date, close, high, low, volume, deliv_pct, deliv_qty FROM india.prices "
                          "WHERE symbol=:s ORDER BY date DESC LIMIT 260"),
                     {"s": sym}).fetchall()
             snapshot = compute_symbol_snapshot(price_rows)
@@ -786,7 +796,7 @@ def get_index_constituents(index_name: str) -> dict:
             # days) and a converged Wilder RSI -- see compute_symbol_snapshot's
             # own docstring for why 260 rather than unbounded history.
             price_rows = con.execute(
-                text("SELECT date, close, high, low, volume, deliv_pct FROM india.prices "
+                text("SELECT date, close, high, low, volume, deliv_pct, deliv_qty FROM india.prices "
                      "WHERE symbol=:s ORDER BY date DESC LIMIT 260"),
                 {"s": sym}).fetchall()
             snapshot = compute_symbol_snapshot(price_rows)

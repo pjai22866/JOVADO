@@ -44,13 +44,13 @@ def recover_official_session(day: date, symbols: set[str]) -> dict:
             raise ValueError(f"NSE response dates {source_dates} do not match requested session {day}")
         selected = [row for row in parse_nse_eod_csv(raw) if row.symbol in symbols]
         payload = [{"symbol": r.symbol, "date": day, "open": r.open, "high": r.high,
-            "low": r.low, "close": r.close, "volume": r.volume, "deliv_pct": r.deliv_pct} for r in selected]
+            "low": r.low, "close": r.close, "volume": r.volume, "deliv_pct": r.deliv_pct, "deliv_qty": r.deliv_qty} for r in selected]
         with engine.begin() as connection:
             for item in payload:
                 stmt = pg_insert(Price).values(**item)
                 # Delivery is safe to attach only if the OHLC basis agrees.
                 connection.execute(stmt.on_conflict_do_update(index_elements=["symbol", "date"],
-                    set_={"deliv_pct": stmt.excluded.deliv_pct},
+                    set_={"deliv_pct": stmt.excluded.deliv_pct, "deliv_qty": stmt.excluded.deliv_qty},
                     where=(Price.deliv_pct.is_(None) & (Price.close == stmt.excluded.close)
                         & (Price.open == stmt.excluded.open) & (Price.high == stmt.excluded.high)
                         & (Price.low == stmt.excluded.low))))

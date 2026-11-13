@@ -65,16 +65,16 @@ logger = logging.getLogger(__name__)
 def _bulk_load_price_rows(symbols: list[str]) -> dict[str, list[tuple]]:
     """One query, trailing <=260 rows per symbol, DESC by date -- same
     shape compute_symbol_snapshot() expects (date, close, high, low,
-    volume, deliv_pct), symbol column dropped before returning."""
+    volume, deliv_pct, deliv_qty), symbol column dropped before returning."""
     if not symbols:
         return {}
     with engine.connect() as con:
         rows = con.execute(
             text(
                 """
-                SELECT symbol, date, close, high, low, volume, deliv_pct
+                SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty
                 FROM (
-                    SELECT symbol, date, close, high, low, volume, deliv_pct,
+                    SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty,
                            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS rn
                     FROM india.prices
                     WHERE symbol = ANY(:symbols)

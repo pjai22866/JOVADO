@@ -12,10 +12,13 @@ from app.db.base import get_db
 from app.db.models.intraday_candle import IntradayCandle
 from app.db.models.nse_symbols import NseSymbol
 from app.db.models.prices import Price
+from app.domains.research_v2.calendar import SessionKind
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.domains.market_data.equity_sessions import EquitySessionPolicy
 from app.domains.technical_screener.custom import CustomSma, evaluate_custom
-from app.domains.technical_screener.delivery import DELIVERY_CONDITIONS, evaluate_delivery
+from app.domains.technical_screener.delivery import (
+    DELIVERY_ACTIVITY, DELIVERY_CONDITIONS, STOCKEZEE_DELIVERY_AVERAGE, evaluate_delivery, regular_delivery_dates,
+)
 from app.domains.technical_screener.hourly import (
     HOUR, MINUTE, hourly_close, hourly_duration, hourly_windows, read_hourly_closes, read_hourly_ohlc,
 )
@@ -47,7 +50,8 @@ def catalog():
             'conditions': [{'id': key, 'label': label} for key, label in SMA_CONDITIONS],
         }, {
             'id': 'delivery', 'label': 'Delivery', 'timeframes': ['1D'],
-            'conditions': [rule.card() for rule in DELIVERY_CONDITIONS.values()],
+            'conditions': [rule.card() for key, rule in DELIVERY_CONDITIONS.items()
+                           if key not in {'above_20d', 'quantity_spike'}],
         }, {
             'id': 'ohlc', 'label': 'OHLC', 'timeframes': ['1D'],
             'conditions': [rule.card() for rule in OHLC_CONDITIONS.values()],
@@ -224,13 +228,18 @@ def delivery_results(condition: str, index_name: str | None = None, db: Session 
             'coverage': {'total': 0, 'evaluated': 0, 'needs_data': 0, 'matches': 0},
         }
     target = dates[-1]
+    regular_signal_session = False
     try:
         years = {day.year for day in dates}
-        verified_dates = [
-            session.trading_date for year in sorted(years)
+        verified_sessions = [
+            session for year in sorted(years)
             for session in build_nse_capital_market_calendar(year).sessions
             if session.trading_date <= target
         ]
+        verified_dates = [session.trading_date for session in verified_sessions]
+        regular_signal_session = bool(
+            verified_sessions and verified_dates[-1] == target and verified_sessions[-1].kind == SessionKind.REGULAR
+        )
         if target in verified_dates and len(verified_dates) >= 21:
             dates = verified_dates[-21:]
     except ValueError:
@@ -242,30 +251,65 @@ def delivery_results(condition: str, index_name: str | None = None, db: Session 
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name)).all())
     prices = defaultdict(dict)
-    query = select(Price.symbol, Price.date, Price.close, Price.volume, Price.deliv_pct).where(
-        Price.symbol.in_(symbols), Price.date.in_(dates),
+    regular_dates = regular_delivery_dates(target)
+    query = select(Price.symbol, Price.date, Price.close, Price.volume, Price.deliv_pct, Price.deliv_qty).where(
+        Price.symbol.in_(symbols), Price.date.in_(set(dates) | set(regular_dates)),
     )
     for row in db.execute(query).yield_per(5000):
         prices[row.symbol][row.date] = row
     rows = []
     for symbol in symbols:
         observations = [prices[symbol].get(day) for day in dates]
-        result = evaluate_delivery(rule, observations)
+        result = evaluate_delivery(
+            rule, observations,
+            regular_history=[prices[symbol].get(day) for day in regular_dates],
+            regular_signal_session=regular_signal_session,
+        )
         latest = observations[-1]
         if result['status'] == 'DATA_REQUIRED':
-            if latest is None or not latest.volume:
+            if condition == 'rising_3' and not regular_signal_session:
+                result['reason'] = 'The signal date is not a verified regular trading session.'
+            elif latest is None or not latest.volume:
                 result['reason'] = 'No traded-volume record in the stored NSE file for this session.'
             elif latest.deliv_pct is None and result['delivery_pct'] is None:
                 result['reason'] = 'The stored NSE file has traded volume but no delivery percentage for this stock.'
         rows.append({'symbol': symbol, 'name': names.get(symbol), **result})
     missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
-    return {
+    result = {
         'as_of_date': target, 'expected_date': expected, 'rows': rows,
         'coverage': {
             'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
             'matches': sum(row['status'] == 'MATCH' for row in rows),
         },
     }
+    if condition != DELIVERY_ACTIVITY:
+        return result
+    reference_lists = {}
+    unavailable = []
+    for key, label in ((STOCKEZEE_DELIVERY_AVERAGE, 'Delivery %'), ('stockezee_quantity_spike', 'Delivery Quantity')):
+        try:
+            reference_lists[key], _ = stockezee_reference_list(key, target)
+        except StockeZeeError:
+            unavailable.append(label)
+    if unavailable:
+        result['notice'] = f"Same-session StockeZee results unavailable for {' and '.join(unavailable)}."
+    percentage_reference = set(reference_lists.get(STOCKEZEE_DELIVERY_AVERAGE, ()))
+    quantity_reference = set(reference_lists.get('stockezee_quantity_spike', ()))
+    return _include_delivery_references(result, percentage_reference, quantity_reference, all_stocks=not index_name)
+
+
+def _include_delivery_references(result, percentage_reference, quantity_reference, *, all_stocks):
+    local_rows = {row['symbol']: row.get('reason') for row in result['rows']}
+    result['local_coverage'] = result['coverage'].copy()
+    result = _include_stockezee_matches(result, percentage_reference | quantity_reference, all_stocks=all_stocks)
+    for row in result['rows']:
+        if row.get('stockezee_match'):
+            symbol = row['symbol']
+            row['stockezee_percentage_match'] = symbol in percentage_reference
+            row['stockezee_quantity_match'] = symbol in quantity_reference
+            row['outside_jovado_universe'] = symbol not in local_rows
+            row['reason'] = local_rows.get(symbol, 'Outside the JOVADO scan universe.')
+    return result
 
 @router.get('/ohlc')
 def ohlc_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
@@ -285,6 +329,28 @@ def candlestick_results(condition: str, index_name: str | None = None, db: Sessi
     if timeframe == '1H':
         return _hourly_ohlc_results(db, rule, index_name, show_candles=True)
     return _daily_ohlc_results(db, rule, index_name, show_candles=True)
+
+
+def _include_stockezee_matches(result, reference, *, all_stocks):
+    rows = {row['symbol']: row for row in result['rows']}
+    for symbol in sorted(reference):
+        row = rows.get(symbol)
+        if row is None:
+            if not all_stocks:
+                continue
+            row = {'symbol': symbol, 'name': None, 'close': None, 'status': 'DATA_REQUIRED'}
+            rows[symbol] = row
+        row['jovado_status'] = row['status']
+        row['stockezee_match'] = True
+        row['status'] = 'MATCH'
+        row['reason'] = None
+    result['rows'] = list(rows.values())
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows.values())
+    result['coverage'] = {
+        'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+        'matches': sum(row['status'] == 'MATCH' for row in rows.values()),
+    }
+    return result
 
 
 @router.get('/price-action')
@@ -500,7 +566,7 @@ def volume_results(condition: str, index_name: str | None = None, db: Session = 
 
 @router.get('/stockezee-reference')
 def stockezee_reference(condition: Literal[
-    'stockezee_low_delivery', 'stockezee_quantity_spike', 'stockezee_previous_day_high',
+    'stockezee_low_delivery', 'stockezee_quantity_spike', 'stockezee_previous_day_high', 'stockezee_delivery_above_20d',
 ], session: date):
     try:
         symbols, source = stockezee_reference_list(condition, session)

@@ -1,6 +1,6 @@
 "use client";
 import { formatFinancialValue } from "@/lib/financial-format";
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { getCompanyFinancials, type CompanyFinancials } from '@/lib/api';
 import { ContextVerdictContent } from './ContextVerdictCard';
 import { SeasonalitySummaryContent } from './seasonality/SeasonalitySummaryCard';
@@ -33,21 +33,76 @@ function Sparkline({points}: {points: MarketParticipation['sparkline']}) {
 }
 
 export function DeliveryCardDetails({data, delivery}: {data:MarketParticipation|null;delivery:DeliveryInfo}) {
+  const details = useRef<HTMLDialogElement>(null);
+  const detailsTitleId = useId();
   const ready = data?.status === 'READY';
   const money = (value: number | null | undefined) => value == null ? unavailable : `₹${(value/1e7).toFixed(2)} Cr`;
-  const latest = ready ? data.delivery.today_pct : delivery.today_pct;
-  const five = ready ? data.delivery.avg_5d_pct : delivery.avg_5d;
-  const twenty = ready ? data.delivery.avg_20d_pct : delivery.avg_20d;
-  const percent = (n:number|null|undefined) => n == null ? unavailable : `${n.toFixed(1)}%`;
+  const latest = data?.delivery.today_pct ?? delivery.today_pct;
+  const percent = (n:number|null|undefined) => n == null ? unavailable : `${n.toFixed(2)}%`;
+  const quantity = finite(data?.delivery.regular_quantity_ratio);
+  const volume = finite(data?.delivery.regular_volume_ratio);
+  const deliveryShare = finite(data?.delivery.delivery_pct_ratio);
+  const belowAverage = ready && quantity != null && quantity < 1;
+  const headline = belowAverage
+    ? 'Delivery quantity below average'
+    : delivery.verdict?.headline ?? 'Delivery verdict unavailable';
+  const summary = belowAverage
+    ? 'Fewer shares went to delivery than the average of the prior 20 regular sessions.'
+    : delivery.verdict?.summary ?? delivery.reason;
+  const headlineColor = belowAverage ? 'var(--warning-text)' : 'var(--text-primary)';
+  const weighted = finite(data?.delivery.weighted_delivery_20);
+  const obv = ready ? `${human(data.obv.trend)} / ${human(data.obv.divergence)}` : unavailable;
+
   return <>
-    <div aria-label="Delivery tab verdict">{delivery.verdict ? <TabVerdict verdict={delivery.verdict}/> : <Note>{delivery.reason ?? 'Delivery verdict unavailable.'}</Note>}</div>
-    <div className="grid grid-cols-3 gap-3 py-2"><Metric label="Latest delivery" value={percent(latest)}/><Metric label="5D average" value={percent(five)}/><Metric label="20D average" value={percent(twenty)}/></div>
-    <Sparkline points={ready ? data.sparkline : delivery.sparkline ?? []}/>
-    <EvidenceLine label="Volume / own 20D" value={ready?ratio(data.volume.vs_own_20d):unavailable}/>
-    <EvidenceLine label="OBV / divergence" value={ready?`${human(data.obv.trend)} / ${human(data.obv.divergence)}`:unavailable}/>
-    <EvidenceLine label="20D average turnover" value={ready?money(data.liquidity.avg_turnover_20d):unavailable}/>
-    <Inspect title="Inspect flow evidence"><Note>{ready ? data.signal.note : data?.reason}</Note><EvidenceLine label="Price change · 20D" value={ready?signedPct(data.price.change_20d_pct):unavailable}/><EvidenceLine label="5D delivery / own 20D" value={ready?ratio(data.delivery.five_vs_20d):unavailable}/><EvidenceLine label="Delivery staircase" value={ready?(data.staircase.active?`${data.staircase.days} days · ${data.staircase.read ?? 'active'}`:'Not active'):unavailable}/><EvidenceLine label="Low-volume dry-up" value={ready?(data.dry_up.is_active?`${data.dry_up.consecutive_days} days`:'Not active'):unavailable}/><Note>Delivery, price and OBV describe participation; they do not identify institutional buyers or sellers.</Note></Inspect>
-    <Note>Completed flow through {displayResearchDate(ready?data.data_as_of:delivery.data_through)}{ready&&data.price_data_as_of!==data.data_as_of?` · Price through ${displayResearchDate(data.price_data_as_of)}`:''}</Note>
+    <h3 className="rounded-lg px-3 py-2.5 text-base font-semibold leading-snug" style={{
+      color: headlineColor,
+      backgroundColor: belowAverage
+        ? 'color-mix(in srgb, var(--warning-text) 12%, var(--surface))'
+        : 'var(--surface)',
+    }}>{headline}</h3>
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-1">
+      <strong className="text-3xl leading-tight font-semibold tabular-nums">{ratio(quantity)}</strong>
+      <span className="text-xs" style={{color:'var(--text-secondary)'}}>Delivery Quantity vs 20D</span>
+    </div>
+    {summary && <p className="text-sm leading-5" style={{color:'var(--text-secondary)'}}>{summary}</p>}
+    {data?.data_as_of && <Note>Delivery session {displayResearchDate(data.data_as_of)}{data.status === 'STALE' ? ' · awaiting newer delivery data' : ''}</Note>}
+    <EvidenceLine label="Delivery % vs weighted 20D" value={`${percent(latest)} vs ${percent(weighted)}`}/>
+    <EvidenceLine label="Traded Volume vs 20D" value={ratio(volume)}/>
+    <EvidenceLine label="Prior weighted Delivery % · 5D / 15D" value={`${percent(data?.delivery.weighted_delivery_5)} / ${percent(data?.delivery.weighted_delivery_15)}`}/>
+    <EvidenceLine label="OBV / divergence" value={<span className="capitalize">{obv}</span>}/>
+    <EvidenceLine label="Price change · 20D" value={ready ? signedPct(data.price.change_20d_pct) : unavailable}/>
+    <EvidenceLine label="Delivery staircase" value={ready ? (data.staircase.active ? `${data.staircase.days} days · ${data.staircase.read ?? 'active'}` : 'Not active') : unavailable}/>
+    <EvidenceLine label="Low-volume dry-up" value={ready ? (data.dry_up.is_active ? `${data.dry_up.consecutive_days} days` : 'Not active') : unavailable}/>
+    <button type="button" aria-haspopup="dialog" onClick={() => details.current?.showModal()}
+      className="min-h-11 text-left text-sm font-semibold" style={{color:'var(--accent-up-text)'}}>
+      View delivery details →
+    </button>
+    <dialog ref={details} aria-labelledby={detailsTitleId}
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-xl overflow-y-auto overscroll-contain border-l p-5 text-sm backdrop:bg-black/50"
+      style={{backgroundColor:'var(--surface)', borderColor:'var(--border)', color:'var(--text-primary)'}}>
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h3 id={detailsTitleId} className="text-lg font-semibold">Delivery details</h3>
+        <form method="dialog">
+          <button type="submit" className="min-h-11 px-2 font-semibold" style={{color:'var(--accent-up-text)'}}>Close</button>
+        </form>
+      </div>
+      <div className="space-y-2">
+        <div aria-label="Delivery tab verdict">
+          {delivery.verdict ? <TabVerdict verdict={delivery.verdict}/> : <Note>{delivery.reason ?? 'Delivery verdict unavailable.'}</Note>}
+          {delivery.verdict?.headline.startsWith('Delivery participation ') &&
+            <Note>The trend compares the latest five delivery sessions with the preceding 15 sessions.</Note>}
+        </div>
+        <Sparkline points={ready ? data.sparkline : delivery.sparkline ?? []}/>
+        <EvidenceLine label="Delivery % as a multiple of weighted 20D" value={ratio(deliveryShare)}/>
+        <Note>Source: stored NSE cash-market daily data. Weighted averages use the prior 5, 15 or 20 valid regular sessions. Each window excludes the displayed delivery session.</Note>
+        {data?.delivery.regular_delivery_observations != null && <Note>NSE quantity available for {data.delivery.official_prior_delivery_observations ?? 0} of {data.delivery.regular_delivery_observations} valid prior sessions. {data.delivery.session_delivery_quantity_source === "ESTIMATED" ? "Session quantity is estimated." : ""}</Note>}
+        <EvidenceLine label="20D average turnover" value={ready ? money(data.liquidity.avg_turnover_20d) : unavailable}/>
+        <Note>{ready ? data.signal.note : data?.reason}</Note>
+        <EvidenceLine label="5D delivery vs simple 20D average" value={ready ? ratio(data.delivery.five_vs_20d) : unavailable}/>
+        <Note>Delivery, price and OBV describe participation; they do not identify institutional buyers or sellers.</Note>
+        <Note>Completed flow through {displayResearchDate(ready ? data.data_as_of : delivery.data_through)}{ready && data.price_data_as_of !== data.data_as_of ? ` · Price through ${displayResearchDate(data.price_data_as_of)}` : ''}</Note>
+      </div>
+    </dialog>
   </>;
 }
 

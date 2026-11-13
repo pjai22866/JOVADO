@@ -5,7 +5,7 @@ import { CycleCardDetails, DeliveryCardDetails, FinancialCardDetails, FuturesCar
 import { GlassCard } from "@/components/ui/GlassCard";
 import { ApiError, getGcdCycleReport, getCorpActionPeers, getCorpActionAnnouncements, getSeasonalityDetail } from "@/lib/api";
 import { researchTimeframeRows } from "@/lib/research-chart-layout";
-import { displayResearchDate } from "@/lib/research-snapshot";
+import { displayResearchDate, finite } from "@/lib/research-snapshot";
 import type { CanonicalResearchReport } from "@/types/research-v2";
 import type { DeliveryInfo, MarketParticipation, OiSummary } from "@/types/stock-profile";
 import type { TabLabel } from "./SubTabs";
@@ -26,22 +26,35 @@ function Line({label,value}:{label:string;value:string}) {return <div className=
 
 export function ResearchEvidence({symbol,report,participation,loading,error,onOpen}:{symbol:string;report?:CanonicalResearchReport;participation:MarketParticipation|null;loading:boolean;error:string|null;onOpen:(tab:TabLabel)=>void}) {
   const rows = researchTimeframeRows(report);
+  const deliveryVolume = finite(participation?.delivery.regular_volume_ratio);
   const trendStyle = (state: string | null) => {
     const color = state?.includes("BEAR") ? "var(--down-text)" : state?.includes("BULL") ? "var(--accent-up-text)" : state?.includes("TRANSITION") ? "var(--warning-text)" : "var(--text-primary)";
     return { color, backgroundColor: "color-mix(in srgb, " + color + " 12%, var(--surface))" };
   };
   return <GlassCard className="flex h-full flex-col">
     <h2 className="text-lg font-semibold">Technical snapshot</h2>
-    <p className="mt-1 text-xs">Confirmed candles · {displayResearchDate(report?.exchange_session_date)}</p>
+    <p className="mt-1 text-xs">Last confirmed candle shown for each timeframe</p>
     <table className="mt-3 w-full table-fixed text-left text-xs">
       <caption className="sr-only">Monthly, weekly, daily, hourly and 15-minute trend, health and RSI</caption>
-      <thead><tr className="border-b" style={{borderColor:"var(--border)"}}><th scope="col" className="w-[13%] py-2 font-medium">TF</th><th scope="col" className="w-[32%] py-2 font-medium">Trend</th><th scope="col" className="w-[34%] py-2 font-medium">Health</th><th scope="col" className="w-[21%] py-2 text-right font-medium">RSI 14</th></tr></thead>
-      <tbody>{rows.map(row=><tr key={row.frame} className="border-b" style={{borderColor:"var(--border)"}}><th scope="row" className="py-3 pr-1 font-semibold">{row.label}</th><td className="py-3 pr-2"><span className="inline-block max-w-full rounded-md px-1.5 py-1 capitalize" style={trendStyle(row.trend)}>{human(row.trend)}</span></td><td className="py-3 pr-2 capitalize">{human(row.health)}</td><td className="py-3 text-right tabular-nums">{row.rsi==null?"—":row.rsi.toFixed(1)}</td></tr>)}</tbody>
+      <thead><tr className="border-b" style={{borderColor:"var(--border)"}}><th scope="col" className="w-[28%] py-2 font-medium">Timeframe / date</th><th scope="col" className="w-[26%] py-2 font-medium">Trend</th><th scope="col" className="w-[28%] py-2 font-medium">Health</th><th scope="col" className="w-[18%] py-2 text-right font-medium">RSI 14</th></tr></thead>
+      <tbody>{rows.map(row => (
+        <tr key={row.frame} className="border-b" style={{borderColor:"var(--border)"}}>
+          <th scope="row" className="py-3 pr-1 font-semibold">
+            {row.label}
+            <span className="mt-0.5 block font-normal tabular-nums" style={{color:"var(--text-secondary)"}}>
+              {displayResearchDate(row.confirmedThrough)}
+            </span>
+          </th>
+          <td className="py-3 pr-2"><span className="inline-block max-w-full rounded-md px-1.5 py-1 capitalize" style={trendStyle(row.trend)}>{human(row.trend)}</span></td>
+          <td className="py-3 pr-2 capitalize">{human(row.health)}</td>
+          <td className="py-3 text-right tabular-nums">{row.rsi == null ? "—" : row.rsi.toFixed(1)}</td>
+        </tr>
+      ))}</tbody>
     </table>
     <h3 className="mt-5 text-xs font-semibold uppercase tracking-wider">Participation evidence</h3>
     <Line label="Delivery" value={loading?"Loading…":participation?.status==="READY"?human(participation.delivery.trend):"Unavailable"}/>
     <Line label="OBV" value={loading?"Loading…":participation?.status==="READY"?human(participation.obv.trend):"Unavailable"}/>
-    <Line label="Volume vs own 20D" value={participation?.volume.vs_own_20d==null?"Unavailable":`${participation.volume.vs_own_20d.toFixed(2)}×`}/>
+    <Line label="Traded Volume vs 20D" value={deliveryVolume == null ? "Unavailable" : `${deliveryVolume.toFixed(2)}×`}/>
     <p className="mt-3 text-xs">Flow data through {displayResearchDate(participation?.data_as_of)}</p>
     {error&&<p role="status" className="mt-2 text-xs" style={{color:"var(--warning-text)"}}>{error}</p>}
     <div className="mt-auto pt-3">

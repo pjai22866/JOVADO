@@ -31,6 +31,17 @@ def test_parser_refuses_duplicate_symbols(monkeypatch: pytest.MonkeyPatch):
         ]))
 
 
+def test_parser_preserves_published_quantity_and_rejects_impossible_quantity(monkeypatch):
+    monkeypatch.setattr(nse_eod, "MINIMUM_ACCEPTED_ROWS", 1)
+    csv = (
+        "SYMBOL,SERIES,OPEN_PRICE,HIGH_PRICE,LOW_PRICE,CLOSE_PRICE,TTL_TRD_QNTY,DELIV_PER,DELIV_QTY\n"
+        "RELIANCE,EQ,100,110,95,105,12000,100.00,12000\n"
+        "BAD,EQ,100,110,95,105,12000,100.00,12001\n"
+    )
+    rows = nse_eod.parse_nse_eod_csv(csv)
+    assert [(row.symbol, row.deliv_qty) for row in rows] == [("RELIANCE", 12000)]
+
+
 def test_parser_refuses_tiny_or_invalid_file(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(nse_eod, "MINIMUM_ACCEPTED_ROWS", 2)
     with pytest.raises(nse_eod.NseEodValidationError, match="usable cash rows"):

@@ -541,17 +541,17 @@ function DecisionDesk({ symbol, context }: { symbol: string; context?: GcdDecisi
         <EvidenceLine label={sector.sector_relative.index_name ?? "Sector index"} value={sector.sector_relative.outperformance_pct === null ? "Unavailable" : maybePct(sector.sector_relative.outperformance_pct)} tone={sector.sector_relative.outperformance_pct !== null && sector.sector_relative.outperformance_pct >= 0 ? "up" : sector.sector_relative.outperformance_pct !== null ? "down" : "warning"} />
       </EvidenceCard>
       <EvidenceCard eyebrow="DELIVERY CONFIRMATION" title={readable(participation.delivery.trend)} tone={deliveryTone}>
-        <EvidenceLine label="Today / 20D avg" value={participation.delivery.today_pct === null ? "Unavailable" : `${participation.delivery.today_pct.toFixed(1)}% / ${participation.delivery.avg_20d_pct?.toFixed(1) ?? "—"}%`} />
-        <EvidenceLine label="vs own 20D" value={participation.delivery.vs_own_20d === null ? "—" : `${participation.delivery.vs_own_20d.toFixed(2)}×`} tone={deliveryTone} />
+        <EvidenceLine label="Session % / simple 20D avg" value={participation.delivery.today_pct === null ? "Unavailable" : `${participation.delivery.today_pct.toFixed(1)}% / ${participation.delivery.avg_20d_pct?.toFixed(1) ?? "—"}%`} />
+        <EvidenceLine label="Delivery % vs simple 20D" value={participation.delivery.vs_own_20d === null ? "—" : `${participation.delivery.vs_own_20d.toFixed(2)}×`} tone={deliveryTone} />
         {participation.delivery.reason && <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{participation.delivery.reason}</p>}
       </EvidenceCard>
       <EvidenceCard eyebrow="PRE-CYCLE DELIVERY" title={readable(preCycleDelivery.signal)} tone={preCycleDelivery.signal === "BUILDING" ? "up" : preCycleDelivery.signal === "FADING" ? "down" : "warning"}>
-        <EvidenceLine label="5D / 15D vs own 20D" value={preCycleDelivery.five_vs_20d === null ? "—" : `${preCycleDelivery.five_vs_20d.toFixed(2)}× / ${preCycleDelivery.fifteen_vs_20d?.toFixed(2) ?? "—"}×`} />
+        <EvidenceLine label="5D / 15D vs simple 20D" value={preCycleDelivery.five_vs_20d === null ? "—" : `${preCycleDelivery.five_vs_20d.toFixed(2)}× / ${preCycleDelivery.fifteen_vs_20d?.toFixed(2) ?? "—"}×`} />
         <EvidenceLine label="Above normal days" value={preCycleDelivery.above_baseline_days_15 === null ? "—" : `${preCycleDelivery.above_baseline_days_15}/15`} />
         <p className="mt-2 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{preCycleDelivery.reason}</p>
       </EvidenceCard>
       <EvidenceCard eyebrow="VOLUME & LIQUIDITY" title={participation.volume.status === "READY" ? "Local participation" : "Unavailable"}>
-        <EvidenceLine label="Volume vs 20D" value={participation.volume.vs_own_20d === null ? "—" : `${participation.volume.vs_own_20d.toFixed(2)}×`} tone={participation.volume.vs_own_20d !== null && participation.volume.vs_own_20d >= 1.2 ? "up" : undefined} />
+        <EvidenceLine label="Cycle volume vs prior 20 price rows" value={participation.volume.vs_own_20d === null ? "—" : `${participation.volume.vs_own_20d.toFixed(2)}×`} tone={participation.volume.vs_own_20d !== null && participation.volume.vs_own_20d >= 1.2 ? "up" : undefined} />
         <EvidenceLine label="20D avg turnover" value={`₹${compactNumber(participation.liquidity.avg_turnover_20d)}`} />
         <EvidenceLine label="Today turnover" value={`₹${compactNumber(participation.liquidity.today_turnover)}`} />
       </EvidenceCard>

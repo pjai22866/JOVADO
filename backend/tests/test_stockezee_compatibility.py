@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.api import technical_screener
 from app.domains.technical_screener import stockezee
-from app.domains.technical_screener.delivery import DELIVERY_CONDITIONS, evaluate_delivery
+from app.domains.technical_screener.delivery import DELIVERY_ACTIVITY, DELIVERY_CONDITIONS, STOCKEZEE_DELIVERY_AVERAGE, evaluate_delivery
 from app.domains.technical_screener.ohlc import Candle, evaluate_ohlc
 from app.domains.technical_screener.patterns import PRICE_ACTION_CONDITIONS, STOCKEZEE_PREVIOUS_DAY_HIGH
 
@@ -19,8 +20,39 @@ def test_delivery_presets_keep_the_existing_rules():
         ("quantity_spike", "stockezee_quantity_spike"),
     ]:
         assert evaluate_delivery(DELIVERY_CONDITIONS[standard], rows)["status"] == "NO_MATCH"
-        assert evaluate_delivery(DELIVERY_CONDITIONS[preset], rows)["status"] == "MATCH"
-    assert evaluate_delivery(DELIVERY_CONDITIONS["stockezee_quantity_spike"], rows[1:])["status"] == "DATA_REQUIRED"
+        assert evaluate_delivery(DELIVERY_CONDITIONS[preset], rows, regular_history=rows[:-1])["status"] == "MATCH"
+    assert evaluate_delivery(
+        DELIVERY_CONDITIONS["stockezee_quantity_spike"], rows[1:], regular_history=rows[1:-1],
+    )["status"] == "DATA_REQUIRED"
+
+
+def test_delivery_catalog_offers_each_stockezee_condition_separately():
+    delivery = next(family for family in technical_screener.catalog()["families"] if family["id"] == "delivery")
+    cards = {card["id"]: card["title"] for card in delivery["conditions"]}
+    assert set(cards) == {
+        "rising_3", "above_5d", STOCKEZEE_DELIVERY_AVERAGE, "high_delivery", "low_delivery",
+        "stockezee_quantity_spike", "high_volume_high_delivery", "high_volume_low_delivery",
+        "high_volume_below_20d", "price_up_high_delivery", "price_down_high_delivery",
+        DELIVERY_ACTIVITY, "stockezee_low_delivery",
+    }
+    assert cards[STOCKEZEE_DELIVERY_AVERAGE] == "Delivery % Above 20-Day Avg"
+    assert cards["stockezee_quantity_spike"] == "Delivery Quantity Spike"
+
+
+def test_weighted_delivery_compatibility_uses_twenty_valid_prior_observations():
+    rule = DELIVERY_CONDITIONS[STOCKEZEE_DELIVERY_AVERAGE]
+    low_volume = SimpleNamespace(close=100, volume=100, deliv_pct=60)
+    high_volume = SimpleNamespace(close=100, volume=1900, deliv_pct=20)
+    latest = SimpleNamespace(close=100, volume=100, deliv_pct=30)
+    previous = [low_volume] * 19 + [high_volume]
+    rows = [*previous, latest]
+    reference = [None, *previous]
+    assert evaluate_delivery(DELIVERY_CONDITIONS["above_20d"], rows)["status"] == "NO_MATCH"
+    result = evaluate_delivery(rule, rows, regular_history=reference)
+    assert (result["status"], result["weighted_delivery_20"]) == ("NO_MATCH", 40)
+    latest.deliv_pct = 45
+    assert evaluate_delivery(rule, rows, regular_history=reference)["status"] == "MATCH"
+    assert evaluate_delivery(rule, rows, regular_history=reference[:-1])["status"] == "DATA_REQUIRED"
 
 
 def test_breakout_preset_matches_a_high_even_if_price_closes_below_it():
@@ -30,6 +62,25 @@ def test_breakout_preset_matches_a_high_even_if_price_closes_below_it():
     standard = evaluate_ohlc(PRICE_ACTION_CONDITIONS["previous_day_high"], today, [previous], previous)
     assert (preset["status"], preset["high"], preset["reference_level"]) == ("MATCH", 11, 10)
     assert standard["status"] == "NO_MATCH"
+
+
+def test_delivery_activity_uses_the_same_prior_sessions_for_both_signals():
+    rule = DELIVERY_CONDITIONS[DELIVERY_ACTIVITY]
+    regular = [SimpleNamespace(close=100, volume=100, deliv_pct=60)] * 19
+    regular.append(SimpleNamespace(close=100, volume=1900, deliv_pct=20))
+    quantity_only = SimpleNamespace(close=100, volume=380, deliv_pct=30)
+    result = evaluate_delivery(rule, [*regular, quantity_only], regular_history=[None, *regular])
+    assert result["status"] == "MATCH"
+    assert result["weighted_delivery_20"] == 40
+    assert result["regular_quantity_ratio"] == 1.5
+    assert result["delivery_pct_ratio"] == 0.75
+    assert result["regular_volume_ratio"] == 2
+
+    percentage_only = SimpleNamespace(close=100, volume=100, deliv_pct=45)
+    result = evaluate_delivery(rule, [*regular, percentage_only], regular_history=regular)
+    assert result["status"] == "MATCH"
+    assert result["regular_quantity_ratio"] < 1.5
+    assert evaluate_delivery(rule, [*regular, quantity_only], regular_history=regular[1:])["status"] == "DATA_REQUIRED"
 
 
 def test_vendor_rows_require_the_same_session_and_unique_symbols(monkeypatch):

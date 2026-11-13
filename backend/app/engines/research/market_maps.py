@@ -13,9 +13,11 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.db.base import engine
+from app.db.models.prices import Price
+from app.domains.technical_screener.delivery import regular_delivery_dates, regular_delivery_metrics
 
 MapMode = Literal["market", "fno", "delivery"]
 
@@ -103,12 +105,12 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
             WITH universe AS (
                 SELECT DISTINCT symbol FROM india.index_constituents
             ), ranked AS (
-                SELECT p.symbol, p.date, p.close, p.volume, p.deliv_pct,
+                SELECT p.symbol, p.date, p.close, p.volume, p.deliv_pct, p.deliv_qty,
                        ROW_NUMBER() OVER (PARTITION BY p.symbol ORDER BY p.date DESC) AS rn
                 FROM india.prices AS p
                 JOIN universe AS u ON u.symbol = p.symbol
             ), current_rows AS (
-                SELECT symbol, date, close, volume, deliv_pct FROM ranked WHERE rn = 1
+                SELECT symbol, date, close, volume, deliv_pct, deliv_qty FROM ranked WHERE rn = 1
             ), prior_rows AS (
                 SELECT symbol, close AS prior_close FROM ranked WHERE rn = :prior_rn
             ), delivery AS (
@@ -117,7 +119,6 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
                     AVG(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 5) AS average_5d,
                     AVG(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 10) AS average_10d,
                     AVG(deliv_pct) FILTER (WHERE rn BETWEEN 2 AND 21) AS average_20d,
-                    AVG(volume) FILTER (WHERE rn BETWEEN 2 AND 21) AS average_volume_20d,
                     AVG(close * volume) FILTER (WHERE rn BETWEEN 2 AND 21) AS average_turnover_20d,
                     COUNT(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 5) AS observations_5d,
                     COUNT(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 10) AS observations_10d,
@@ -126,9 +127,9 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
                 WHERE rn <= 21
                 GROUP BY symbol
             )
-            SELECT c.symbol, c.date, c.close, c.volume, c.deliv_pct,
+            SELECT c.symbol, c.date, c.close, c.volume, c.deliv_pct, c.deliv_qty,
                    p.prior_close, d.average_5d, d.average_10d, d.average_20d,
-                   d.average_volume_20d, d.average_turnover_20d,
+                   d.average_turnover_20d,
                    d.observations_5d, d.observations_10d, d.observations_20d
             FROM current_rows AS c
             LEFT JOIN prior_rows AS p ON p.symbol = c.symbol
@@ -138,6 +139,16 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
         ),
         {"prior_rn": days + 1},
     ).mappings().all()
+
+    dates_by_target = {row["date"]: regular_delivery_dates(row["date"]) for row in raw_rows}
+    reference_dates = {day for dates in dates_by_target.values() for day in dates}
+    history = defaultdict(dict)
+    if reference_dates:
+        query = select(Price.symbol, Price.date, Price.volume, Price.deliv_pct, Price.deliv_qty).where(
+            Price.symbol.in_(memberships), Price.date.in_(reference_dates),
+        )
+        for observation in connection.execute(query):
+            history[observation.symbol][observation.date] = observation
 
     result: list[dict] = []
     latest: str | None = None
@@ -152,7 +163,8 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
         delivery_average_5d = _number(row["average_5d"])
         delivery_average_10d = _number(row["average_10d"])
         delivery_average = _number(row["average_20d"])
-        average_volume = _number(row["average_volume_20d"])
+        observations = history.get(row["symbol"], {})
+        metrics = regular_delivery_metrics(row, (observations.get(day) for day in dates_by_target[row["date"]]))
         average_turnover = _number(row["average_turnover_20d"])
         delivery_consistency = "INSUFFICIENT_HISTORY"
         if int(row["observations_5d"] or 0) >= 4 and int(row["observations_10d"] or 0) >= 8 and int(row["observations_20d"] or 0) >= 16:
@@ -166,6 +178,7 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
                     delivery_consistency = "FALLING"
                 else:
                     delivery_consistency = "MIXED"
+        deliverable = _number(metrics["session_delivery_quantity"])
         latest = max(latest or "", str(row["date"]))
         result.append(
             {
@@ -176,16 +189,17 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
                 "turnover": round(close * float(row["volume"] or 0), 2),
                 "volume": int(row["volume"] or 0),
                 "delivery_pct": delivery_pct,
-                "delivery_volume": round(float(row["volume"] or 0) * delivery_pct / 100, 0) if delivery_pct is not None else None,
-                "delivery_value": round(close * float(row["volume"] or 0) * delivery_pct / 100, 2) if delivery_pct is not None else None,
+                "delivery_volume": round(deliverable) if deliverable is not None else None,
+                "delivery_value": round(close * deliverable, 2) if deliverable is not None else None,
                 "delivery_average_5d": delivery_average_5d,
                 "delivery_average_10d": delivery_average_10d,
-                "delivery_average_20d": delivery_average,
-                "delivery_shock": round(delivery_pct / delivery_average, 2) if delivery_pct is not None and delivery_average and delivery_average > 0 else None,
+                "delivery_average_20d": _number(metrics["weighted_delivery_20"]),
+                "delivery_shock": _number(metrics["delivery_pct_ratio"]),
+                "delivery_quantity_ratio": _number(metrics["regular_quantity_ratio"]),
                 "delivery_consistency": delivery_consistency,
                 "delivery_observation_days": int(row["observations_20d"] or 0),
-                "volume_average_20d": average_volume,
-                "volume_shock": round(float(row["volume"] or 0) / average_volume, 2) if average_volume and average_volume > 0 else None,
+                "volume_average_20d": _number(metrics["regular_average_volume"]),
+                "volume_shock": _number(metrics["regular_volume_ratio"]),
                 "turnover_average_20d": average_turnover,
                 **member,
             }

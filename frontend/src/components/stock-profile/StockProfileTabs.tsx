@@ -4,6 +4,7 @@ import { useState, useMemo } from "react";
 import { useSearchParams } from "next/navigation";
 import { SubTabs, TAB_LABELS, type TabLabel } from "./SubTabs";
 import { ChartRow } from "./ChartRow";
+import { ResearchSnapshot } from "./ResearchSnapshot";
 import { PriceChart } from "./PriceChart";
 import { ResearchTechnicalPanel } from "./ResearchTechnicalPanel";
 import { ResearchTradeSetupPanel } from "./ResearchTradeSetupPanel";
@@ -28,7 +29,7 @@ import type {
   OiSummary,
 } from "@/types/stock-profile";
 import type { CanonicalChartSeries } from "@/lib/research-v2-adapter";
-import type { CanonicalResearchReport } from "@/types/research-v2";
+import type { CanonicalResearchReport, ResearchTimeframeChart, SupplementalCompanyFacts } from "@/types/research-v2";
 import { getMarketParticipation } from "@/lib/api";
 
 export function StockProfileTabs({
@@ -39,6 +40,8 @@ export function StockProfileTabs({
   oiSummary,
   initialChartSeries,
   initialReport,
+  company,
+  dailyBars,
 }: {
   symbol: string;
   hasIntraday: boolean;
@@ -47,6 +50,8 @@ export function StockProfileTabs({
   oiSummary: OiSummary;
   initialChartSeries?: CanonicalChartSeries;
   initialReport?: CanonicalResearchReport;
+  company: SupplementalCompanyFacts;
+  dailyBars: ResearchTimeframeChart["bars"];
 }) {
   const searchParams = useSearchParams();
   // Deep-link support for "jump straight to a specific tab" from another
@@ -79,6 +84,7 @@ export function StockProfileTabs({
 
   return (
     <>
+      <ResearchSnapshot symbol={symbol} company={company} bars={dailyBars} participation={participation} />
       <div id="research-navigation" className="scroll-mt-24"><SubTabs symbol={symbol} activeTab={activeTab} onTabChange={openTab} /></div>
 
       {activeTab === "Overview" && (
@@ -91,6 +97,7 @@ export function StockProfileTabs({
                 jumpTarget={jumpTarget}
                 onExitComparison={() => setJumpTarget(null)}
                 initialSeries={initialChartSeries}
+                stretch
               />
             }
             sidebar={<ResearchEvidence symbol={symbol} report={initialReport} participation={participation} loading={participationLoading} error={participationError} onOpen={openTab} />}
@@ -111,6 +118,7 @@ export function StockProfileTabs({
           />
           <DeliveryVolumeTab
             symbol={symbol}
+            participation={participation}
             verdict={delivery.verdict}
             dailyCandleContext={dailyCandleContext}
             onJumpToChart={handleJumpToChart}

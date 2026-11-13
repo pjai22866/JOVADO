@@ -32,6 +32,7 @@ export interface MarketMapPriceRow extends SharedMapRow {
   delivery_average_5d: number | null;
   delivery_average_10d: number | null;
   delivery_average_20d: number | null;
+  delivery_quantity_ratio?: number | null;
   delivery_shock: number | null;
   delivery_consistency: "RISING" | "FALLING" | "MIXED" | "INSUFFICIENT_HISTORY";
   delivery_observation_days: number;

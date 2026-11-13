@@ -2,6 +2,7 @@
 
 import { GlassCard } from "@/components/ui/GlassCard";
 import { Badge } from "@/components/ui/Badge";
+import { finite } from "@/lib/research-snapshot";
 import type { MarketParticipation, MarketParticipationObservation } from "@/types/stock-profile";
 
 const OBSERVATION_COPY: Record<MarketParticipationObservation, { label: string; tone: "up" | "warning" | "down" | "dim"; description: string }> = {
@@ -146,7 +147,7 @@ export function MarketParticipationPanel({
   const lastFive = data.sparkline.slice(-5);
   const priceNote = data.price.change_20d_pct === null ? "20D price context unavailable" : `20D move ${formatPercent(data.price.change_20d_pct)}`;
   const deliveryNote = data.delivery.five_vs_20d === null ? "Own 20D baseline unavailable" : `5D vs own 20D ${formatRatio(data.delivery.five_vs_20d)}`;
-  const volumeNote = data.volume.vs_own_20d === null ? "Own 20D volume unavailable" : `${formatRatio(data.volume.vs_own_20d)} own 20D`;
+  const volume = finite(data.delivery.regular_volume_ratio);
   const obvNote = data.obv.divergence === "NONE" ? "No price / OBV divergence" : `${data.obv.divergence.toLowerCase()} divergence`;
 
   return (
@@ -174,7 +175,7 @@ export function MarketParticipationPanel({
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <SignalMetric label="Price trend" value={data.price.trend.replaceAll("_", " ")} note={priceNote} trend={data.price.trend} />
         <SignalMetric label="Delivery" value={data.delivery.trend.replaceAll("_", " ")} note={deliveryNote} trend={data.delivery.trend} />
-        <SignalMetric label="Volume" value={data.volume.label.replaceAll("_", " ")} note={volumeNote} trend={data.volume.label === "SPIKE" ? "RISING" : data.volume.label} />
+        <SignalMetric label="Traded volume vs 20D" value={volume == null ? "Unavailable" : `${volume.toFixed(2)}×`} note="Prior 20 valid regular sessions" trend="STABLE" />
         <SignalMetric label="OBV" value={data.obv.trend.replaceAll("_", " ")} note={obvNote} trend={data.obv.trend} />
       </div>
 

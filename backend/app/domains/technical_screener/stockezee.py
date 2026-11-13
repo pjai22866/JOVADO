@@ -1,4 +1,4 @@
-"""Read the public result lists used by the three StockeZee presets."""
+"""Read dated public StockeZee result lists."""
 import json
 import re
 from datetime import date
@@ -9,6 +9,7 @@ import requests
 _DELIVERY_CONDITIONS = {
     "stockezee_low_delivery": "low_delivery_percentage",
     "stockezee_quantity_spike": "delivery_quantity_spike_20d",
+    "stockezee_delivery_above_20d": "delivery_percentage_above_20d_average",
 }
 _DELIVERY_URL = "https://webapi.stockezee.com/api/stock/technical-indicators/cross-filter"
 _BREAKOUT_URL = "https://www.stockezee.com/stock-screener/technical/price-action/previous-day-high-breakout"
@@ -83,4 +84,6 @@ def stockezee_reference_list(condition: str, session: date) -> tuple[set[str], s
         # Preserve the public 11 November lists captured during the parity audit
         # after the vendor rolls its current result forward to another session.
         snapshot = json.loads(_AUDIT_SNAPSHOT.read_text(encoding="utf-8"))
+        if condition not in snapshot:
+            raise
         return set(snapshot[condition]), "audit_snapshot"

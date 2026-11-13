@@ -5,12 +5,15 @@ metrics logic, reading from Postgres india.prices instead of SQLite.
 """
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Literal
 
 import pandas as pd
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.db.base import engine
+from app.db.models.prices import Price
+from app.domains.technical_screener.delivery import regular_delivery_dates, regular_delivery_metrics
 from app.engines.indicators.bollinger import bollinger_bands
 from app.engines.indicators.ema import ema
 from app.engines.indicators.rsi import rsi as wilder_rsi
@@ -127,6 +130,19 @@ def get_market_participation(symbol: str) -> dict:
     volume = snapshot["volume"]
     signal = snapshot["delivery_signal"]
     participation = snapshot["participation"]
+    delivery_metrics = {}
+    if snapshot["data_as_of"]:
+        target = pd.Timestamp(snapshot["data_as_of"]).date()
+        prior = regular_delivery_dates(target)
+        query = select(Price.date, Price.volume, Price.deliv_pct, Price.deliv_qty).where(
+            Price.symbol == symbol, Price.date.in_((*prior, target)),
+        )
+        with engine.connect() as connection:
+            history = {row.date: row for row in connection.execute(query)}
+        delivery_metrics = {
+            key: float(value) if isinstance(value, Decimal) else value
+            for key, value in regular_delivery_metrics(history.get(target), (history.get(day) for day in prior)).items()
+        }
 
     return {
         "symbol": symbol,
@@ -144,6 +160,7 @@ def get_market_participation(symbol: str) -> dict:
             "avg_20d_pct": snapshot["avg_20d_pct"],
             "five_vs_20d": snapshot["five_vs_20d"],
             "trend": snapshot["baseline_trend"],
+            **delivery_metrics,
         },
         "volume": volume,
         "liquidity": snapshot["liquidity"],
