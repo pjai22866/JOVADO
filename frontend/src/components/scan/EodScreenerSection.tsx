@@ -55,9 +55,13 @@ type Result = {
 };
 type Timeframe = "1D" | "1H";
 type OpeningMinutes = "5" | "15" | "30";
-type Settings = { condition: string; index: string; timeframe?: Timeframe; openingMinutes?: OpeningMinutes };
+type Settings = { condition: string; index: string; timeframe?: Timeframe; openingMinutes?: OpeningMinutes; eqOnly?: boolean };
 type Family = "trend" | "delivery" | "ohlc" | "volume" | "oscillators" | "price-action" | "candlestick";
+const gapConditions = new Set(["gap_up", "gap_down"]);
 const openingRange = "opening_range";
+const previousDayHighBreakout = "previous_day_high_breakout";
+const previousDayLowBreakout = "previous_day_low_breakout";
+const stockezeePreviousDayHigh = "stockezee_previous_day_high";
 const deliveryActivity = "delivery_activity";
 const deliveryAbove20d = "stockezee_delivery_above_20d";
 const deliveryQuantitySpike = "stockezee_quantity_spike";
@@ -72,7 +76,7 @@ const integer = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 const cmfValue = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 4, maximumFractionDigits: 6 });
 const format = (value: number | null | undefined, suffix = "") => value == null ? "—" : decimal.format(value) + suffix;
-const isSame = (a: Settings, b: Settings) => a.condition === b.condition && a.index === b.index &&
+const isSame = (a: Settings, b: Settings) => a.condition === b.condition && a.index === b.index && Boolean(a.eqOnly) === Boolean(b.eqOnly) &&
   (a.timeframe ?? "1D") === (b.timeframe ?? "1D") &&
   (a.condition !== openingRange || (a.openingMinutes ?? "15") === (b.openingMinutes ?? "15"));
 const hourlyClock = new Intl.DateTimeFormat("en-IN", {
@@ -153,12 +157,15 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   const [selected, setSelected] = useState<Settings | null>(null);
   const [timeframe, setTimeframe] = useState<Timeframe>("1D");
   const activeTimeframe = selected ? selected.timeframe ?? "1D" : timeframe;
+  const isGap = family === "ohlc" && !!selected && gapConditions.has(selected.condition);
   const isOrb = isPriceAction && selected?.condition === openingRange;
   const isDeliveryActivity = isDelivery && selected?.condition === deliveryActivity;
   const supportsHourly = isRsi || isPriceAction || isCandlestick;
   const isHourly = supportsHourly && !isOrb && activeTimeframe === "1H";
   const cards = isPriceAction && isHourly && (!savedOnly || selected) ? hourlyCards : dailyCards;
   const selectedCard = cards?.find(card => card.id === selected?.condition);
+  const comparisonCondition = selected?.condition === previousDayHighBreakout
+    ? stockezeePreviousDayHigh : selected?.condition;
   const rsiPeriod = selectedCard?.period ?? 14;
   const sessionLabel = isOrb ? "INTRADAY" : isHourly ? "1H CLOSE" : "EOD";
   const columns = isOrb ? orbColumns : isCandlestick ? candleColumns : isRsi ? rsiColumns(rsiPeriod) : isDelivery
@@ -212,18 +219,20 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         const settings = value.filter((item): item is Settings => item && typeof item.condition === "string" && typeof item.index === "string" &&
           (item.timeframe === undefined || item.timeframe === "1D" || item.timeframe === "1H"))
           .map(item => {
-            const replacement = isDelivery ? legacyDeliveryCards.get(item.condition) : undefined;
+            const replacement = isDelivery ? legacyDeliveryCards.get(item.condition)
+              : isPriceAction && item.condition === stockezeePreviousDayHigh ? previousDayHighBreakout : undefined;
             return replacement ? { ...item, condition: replacement } : item;
           });
         setSaved(settings.filter((item, index) => settings.findIndex(other => isSame(item, other)) === index));
       }
     } catch { /* Invalid saved settings can be ignored. */ }
-  }, [isDelivery, savedKey]);
+  }, [isDelivery, isPriceAction, savedKey]);
 
   useEffect(() => {
     if (!selected) return;
     const controller = new AbortController();
     const query = new URLSearchParams({ condition: selected.condition, index_name: selected.index });
+    if (isGap && selected.eqOnly) query.set("eq_only", "true");
     if (supportsHourly && !isOrb) query.set("timeframe", activeTimeframe);
     if (isOrb) query.set("opening_minutes", selected.openingMinutes ?? "15");
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -246,7 +255,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
 
     void load(true);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [selected, refresh, family, supportsHourly, isHourly, isOrb, activeTimeframe]);
+  }, [selected, refresh, family, supportsHourly, isHourly, isOrb, isGap, activeTimeframe]);
 
   const rows = useMemo(() => (data?.rows ?? [])
     .filter(row => (status === "ALL" || (isDeliveryActivity && status === "DATA_REQUIRED"
@@ -270,7 +279,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     setData(null);
     setError("");
     setPage(1);
-    setSelected({ ...settings });
+    setSelected({ ...settings, eqOnly: gapConditions.has(settings.condition) && Boolean(settings.eqOnly) });
     if (isDelivery && settings.condition === deliveryActivity && !isDeliveryActivity) {
       setSort({ key: "regular_quantity_ratio", descending: true });
       setQuantityOnly(true);
@@ -295,7 +304,13 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   function chooseTimeframe(next: Timeframe) {
     if (next === activeTimeframe) return;
     setTimeframe(next);
-    if (selected) open({ ...selected, timeframe: next });
+    if (!selected) return;
+    const { condition } = selected;
+    if (next === "1H" && (condition === previousDayHighBreakout || condition === previousDayLowBreakout)) {
+      setSelected(null);
+      return;
+    }
+    open({ ...selected, timeframe: next });
   }
 
   function toggleSaved(settings: Settings) {
@@ -315,14 +330,14 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     const csv = [
       ["Symbol", "Signal date", ...(supportsHourly && !isOrb ? ["Timeframe", "Candle close time"] : []),
         ...(isOrb ? ["Opening range minutes", "Candle close time", "Direction"] : []),
-        "Condition", "Universe", ...(!isDelivery && !isOrb ? ["Reference from", "Reference to"] : []),
+        "Condition", "Universe", ...(isGap ? ["NSE series"] : []), ...(!isDelivery && !isOrb ? ["Reference from", "Reference to"] : []),
         ...columns.map(([, label]) => label),
         ...(isDelivery ? ["Weighted 5D Delivery %", "Weighted 15D Delivery %", "Valid prior sessions", "NSE quantity prior sessions", "Session quantity source"] : []),
         ...(isDeliveryActivity ? ["JOVADO status", "StockeZee quantity match", "StockeZee percentage match"] : []),
         "Status", "Reason"],
       ...rows.map(row => [row.symbol, data.as_of_date, ...(supportsHourly && !isOrb ? [activeTimeframe, data.as_of_time] : []),
         ...(isOrb ? [selected?.openingMinutes ?? "15", data.as_of_time, row.direction] : []),
-        selectedCard.title, selected?.index || "All stocks", ...(!isDelivery && !isOrb ? [data.reference_from, data.reference_to] : []),
+        selectedCard.title, selected?.index || "All stocks", ...(isGap ? [selected?.eqOnly ? "EQ" : "All eligible"] : []), ...(!isDelivery && !isOrb ? [data.reference_from, data.reference_to] : []),
         ...columns.map(([key]) => row[key]),
         ...(isDelivery ? [row.weighted_delivery_5, row.weighted_delivery_15, row.regular_delivery_observations, row.official_prior_delivery_observations, row.session_delivery_quantity_source] : []),
         ...(isDeliveryActivity ? [row.outside_jovado_universe ? "OUTSIDE_UNIVERSE" : row.jovado_status ?? row.status,
@@ -341,14 +356,14 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   function renderCard(defaultCard: Card, settings: Settings) {
     const card = settings.timeframe === "1H" ? hourlyCards?.find(item => item.id === defaultCard.id) ?? defaultCard : defaultCard;
     const isSaved = saved.some(item => isSame(item, settings));
-    const bearish = card.bias === "bearish" || card.group === "Bearish Screener" || card.id.startsWith("close_below") || /^cmf_.*(selling|bearish)|^rsi_(?:fast_)?(?:above_70|below_40|cross_below_\d+|overbought_.*)$/.test(card.id);
+    const bearish = card.bias === "bearish" || card.group === "Bearish Screener" || card.id.startsWith("close_below") || card.id === previousDayLowBreakout || card.id === "previous_day_low" || /^cmf_.*(selling|bearish)|^rsi_(?:fast_)?(?:above_70|below_40|cross_below_\d+|overbought_.*)$/.test(card.id);
     const signalStyle = card.bias === "neutral" ? "" : bearish ? styles.bearishCard : styles.bullishCard;
     return <article key={JSON.stringify(settings)} className={`${styles.card} ${signalStyle}`}>
       <button type="button" className={styles.cardMain} aria-label={card.title} onClick={() => {
         setSymbolSearch(""); setStatus("MATCH"); open(settings);
       }}>
         <h4>{card.title}</h4><p>{card.description}</p>
-        <div className={styles.badges}><span>{settings.index || card.group}</span>{card.id === openingRange && <span>{settings.openingMinutes ?? "15"} min</span>}</div>
+        <div className={styles.badges}><span>{settings.index || card.group}</span>{card.id === openingRange && <span>{settings.openingMinutes ?? "15"} min</span>}{settings.eqOnly && <span>EQ only</span>}</div>
         <div className={styles.cardFooter}><strong>View matching stocks <span aria-hidden="true">›</span></strong><small>NSE · {card.id === openingRange ? "INTRADAY" : settings.timeframe === "1H" ? "1H CLOSE" : "EOD"}</small></div>
       </button>
       <button type="button" className={styles.star} aria-pressed={isSaved} aria-label={`${isSaved ? "Unsave" : "Save"} ${card.title}`} onClick={() => toggleSaved(settings)}>{isSaved ? "★" : "☆"}</button>
@@ -402,10 +417,11 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         <div className={styles.switchButtons}>{cards?.filter(card => card.id !== earlyReversal && card.group === selectedCard.group).map(card =>
           <button type="button" key={card.id} aria-pressed={card.id === selected.condition || (isReversal && card.id === reversal)} onClick={() => open({ ...selected, condition: card.id })}>{card.title}</button>)}</div>
       </div>
-      {data?.as_of_date && (selectedCard.group === "StockeZee Compatibility" ||
+      {data?.as_of_date && comparisonCondition && (selectedCard.group === "StockeZee Compatibility" ||
+        selected.condition === previousDayHighBreakout ||
         selected.condition === deliveryAbove20d || selected.condition === deliveryQuantitySpike) &&
         <StockeZeeComparison key={JSON.stringify([selected.condition, selected.index, data.as_of_date])}
-          condition={selected.condition} universe={selected.index} session={data.as_of_date} stocks={data.rows} />}
+          condition={comparisonCondition} universe={selected.index} session={data.as_of_date} stocks={data.rows} />}
       <div className={styles.resultPanel}>
         <div className={styles.toolbar}>
           <label>Rows per page<select value={pageSize} onChange={event => { setPageSize(Number(event.target.value)); setPage(1); }}>{[10, 25, 50, 100].map(size => <option key={size} value={size}>{size} rows</option>)}</select></label>
@@ -423,6 +439,11 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
           <label>Universe<select aria-label="Screener universe" value={selected.index} onChange={event => open({ ...selected, index: event.target.value })}>
             <option value="">All stocks</option>{grouped.map(item => <optgroup key={item.category} label={item.category}>{item.indices.map(index => <option key={index.index_name}>{index.index_name}</option>)}</optgroup>)}
           </select></label>
+          {isGap && <label>NSE series<select value={selected.eqOnly ? "eq" : "all"}
+            onChange={event => open({ ...selected, eqOnly: event.target.value === "eq" })}>
+            <option value="all">All eligible series</option>
+            <option value="eq">NSE EQ series only</option>
+          </select></label>}
           <button type="button" disabled={!rows.length} onClick={exportRows}>Export CSV</button>
           <button type="button" onClick={() => { setData(null); setError(""); setRefresh(n => n + 1); }}>Refresh</button>
         </div>

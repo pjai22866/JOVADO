@@ -2,10 +2,14 @@ from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 
+import pytest
+
+from app.api import technical_screener
 from app.domains.technical_screener.ohlc import Candle, evaluate_ohlc
 from app.domains.technical_screener.hourly import HALF_HOUR, IST, MINUTE, combine_half_hours
 from app.domains.technical_screener.patterns import (
-    CANDLESTICK_CONDITIONS, PRICE_ACTION_CONDITIONS, evaluate_opening_range,
+    CANDLESTICK_CONDITIONS, DAILY_PRICE_ACTION_CONDITIONS, HOURLY_PRICE_ACTION_CONDITIONS,
+    PRICE_ACTION_CONDITIONS, evaluate_opening_range,
 )
 from app.services.bulk_hourly_close_sync import _due_captures
 
@@ -20,6 +24,36 @@ def test_nr4_uses_range_and_rejects_ties_and_missing_sessions():
     assert evaluate_ohlc(rule, candle(103, 106, 101, 105), prior, prior[-1])["status"] == "MATCH"
     assert evaluate_ohlc(rule, prior[-1], prior, prior[-1])["status"] == "NO_MATCH"
     assert evaluate_ohlc(rule, prior[-1], [None, *prior[1:]], prior[-1])["status"] == "DATA_REQUIRED"
+
+
+@pytest.mark.parametrize(("side", "high", "low", "level"), [
+    ("high", 11, 8, 10),
+    ("low", 10, 7, 8),
+])
+def test_daily_breakout_and_close_confirmation_are_separate(side, high, low, level):
+    base = f"previous_day_{side}"
+    prior = candle(9, 10, 8, 9, day=9)
+    breach = candle(9, high, low, 9)
+    rule = DAILY_PRICE_ACTION_CONDITIONS[f"{base}_breakout"]
+    result = evaluate_ohlc(rule, breach, [prior], prior)
+    assert (result["status"], result["reference_level"]) == ("MATCH", level)
+    assert evaluate_ohlc(rule, prior, [prior], prior)["status"] == "NO_MATCH"
+    assert evaluate_ohlc(rule, breach, [None], None)["status"] == "DATA_REQUIRED"
+    for conditions in (DAILY_PRICE_ACTION_CONDITIONS, HOURLY_PRICE_ACTION_CONDITIONS):
+        assert evaluate_ohlc(conditions[base], breach, [prior], prior)["status"] == "NO_MATCH"
+
+
+def test_daily_price_action_catalog_and_endpoint_use_the_breakout_rules(monkeypatch):
+    family = next(f for f in technical_screener.catalog()["families"] if f["id"] == "price-action")
+    monkeypatch.setattr(technical_screener, "_daily_ohlc_results", lambda db, rule, index: rule)
+    for side in ("high", "low"):
+        rule_id = f"previous_day_{side}_breakout"
+        assert sum(card["id"] == rule_id for card in family["conditions"]) == 1
+        assert all(card["id"] != rule_id for card in family["hourly_conditions"])
+        assert technical_screener.price_action_results(rule_id) is DAILY_PRICE_ACTION_CONDITIONS[rule_id]
+        with pytest.raises(technical_screener.HTTPException) as error:
+            technical_screener.price_action_results(rule_id, timeframe="1H")
+        assert error.value.status_code == 422
 
 
 def test_engulfing_matches_only_a_completed_signal_pair():

@@ -23,7 +23,7 @@ const families = [
   ["delivery", "Delivery", "Delivery participation"], ["oscillators", "Overbought / Sold", "RSI and oscillators"],
 ];
 const familyCounts: Record<string, number | undefined> = {
-  ohlc: 26, "price-action": 9, candlestick: 16, trend: 34, delivery: 13, volume: 10, oscillators: 17,
+  ohlc: 26, "price-action": 10, candlestick: 16, trend: 34, delivery: 13, volume: 10, oscillators: 17,
 };
 const price = (value?: number | null) => value == null ? "—" : value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const signature = (s: SmaSettings) => JSON.stringify([

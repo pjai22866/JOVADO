@@ -24,7 +24,7 @@ from app.domains.technical_screener.hourly import (
 )
 from app.domains.technical_screener.ohlc import OHLC_CONDITIONS, evaluate_ohlc, reference_dates, reference_sessions
 from app.domains.technical_screener.patterns import (
-    CANDLESTICK_CONDITIONS, HOURLY_PRICE_ACTION_CONDITIONS, ORB_CARD, PRICE_ACTION_CONDITIONS,
+    CANDLESTICK_CONDITIONS, DAILY_PRICE_ACTION_CONDITIONS, HOURLY_PRICE_ACTION_CONDITIONS, ORB_CARD,
     STOCKEZEE_PREVIOUS_DAY_HIGH, evaluate_opening_range,
 )
 from app.domains.technical_screener.rsi import RSI_CONDITIONS, RSI_HISTORY_HOURS, RSI_HISTORY_SESSIONS, evaluate_rsi, evaluate_rsi_closes, rsi_period
@@ -57,7 +57,7 @@ def catalog():
             'conditions': [rule.card() for rule in OHLC_CONDITIONS.values()],
         }, {
             'id': 'price-action', 'label': 'Price Action', 'timeframes': ['1D', '1H', '1m'],
-            'conditions': [*[rule.card() for rule in PRICE_ACTION_CONDITIONS.values()], STOCKEZEE_PREVIOUS_DAY_HIGH.card(), ORB_CARD],
+            'conditions': [*[rule.card() for rule in DAILY_PRICE_ACTION_CONDITIONS.values()], ORB_CARD],
             'hourly_conditions': [rule.card() for rule in HOURLY_PRICE_ACTION_CONDITIONS.values()],
         }, {
             'id': 'candlestick', 'label': 'Candlestick Patterns', 'timeframes': ['1D', '1H'],
@@ -78,8 +78,8 @@ def catalog():
     }
 
 
-def screen_universe(db, index_name, target_date):
-    return [symbol for symbol, _ in stock_universe_rows(db, target_date, index_name)]
+def screen_universe(db, index_name, target_date, *, eq_only=False):
+    return [symbol for symbol, _ in stock_universe_rows(db, target_date, index_name, eq_only=eq_only)]
 
 
 def _daily_window(db, now, needed):
@@ -312,12 +312,17 @@ def _include_delivery_references(result, percentage_reference, quantity_referenc
     return result
 
 @router.get('/ohlc')
-def ohlc_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+def ohlc_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db),
+                 eq_only: bool = False):
     rule = OHLC_CONDITIONS.get(condition)
     if rule is None:
         raise HTTPException(status_code=422, detail='Unknown OHLC condition')
-    return _daily_ohlc_results(db, rule, index_name,
-                               show_candles=condition in {'bullish_reversal', 'bullish_reversal_early', 'price_volume_up'})
+    if eq_only and condition not in {'gap_up', 'gap_down'}:
+        raise HTTPException(status_code=422, detail='EQ series filtering is available for Gap Up and Gap Down.')
+    return _daily_ohlc_results(
+        db, rule, index_name, eq_only=eq_only,
+        show_candles=condition in {'bullish_reversal', 'bullish_reversal_early', 'price_volume_up'},
+    )
 
 
 @router.get('/candlestick')
@@ -363,15 +368,16 @@ def price_action_results(condition: str, index_name: str | None = None,
         return _opening_range_results(db, index_name, int(opening_minutes), datetime.now(IST))
     if condition == STOCKEZEE_PREVIOUS_DAY_HIGH.id and timeframe == '1D':
         return _daily_ohlc_results(db, STOCKEZEE_PREVIOUS_DAY_HIGH, index_name)
-    rule = PRICE_ACTION_CONDITIONS.get(condition)
+    conditions = HOURLY_PRICE_ACTION_CONDITIONS if timeframe == '1H' else DAILY_PRICE_ACTION_CONDITIONS
+    rule = conditions.get(condition)
     if rule is None:
         raise HTTPException(status_code=422, detail='Unknown price-action condition')
     if timeframe == '1H':
-        return _hourly_ohlc_results(db, HOURLY_PRICE_ACTION_CONDITIONS[condition], index_name)
+        return _hourly_ohlc_results(db, rule, index_name)
     return _daily_ohlc_results(db, rule, index_name)
 
 
-def _daily_ohlc_results(db, rule, index_name, *, show_candles=False):
+def _daily_ohlc_results(db, rule, index_name, *, show_candles=False, eq_only=False):
     now = datetime.now(IST)
     expected, _ = latest_completed_market_date(now)
     stored_dates = _daily_window(db, now, 2)
@@ -383,7 +389,7 @@ def _daily_ohlc_results(db, rule, index_name, *, show_candles=False):
     target = stored_dates[-1]
     try:
         prior = reference_sessions(rule, target)
-        symbols = screen_universe(db, index_name, target)
+        symbols = screen_universe(db, index_name, target, eq_only=eq_only)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:

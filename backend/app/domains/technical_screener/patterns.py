@@ -29,6 +29,11 @@ def _break_previous_high(prior, latest):
     return latest.high > reference, reference
 
 
+def _break_previous_low(prior, latest):
+    reference = prior[-1].low
+    return latest.low < reference, reference
+
+
 STOCKEZEE_PREVIOUS_DAY_HIGH = OhlcCondition(
     "stockezee_previous_day_high", "StockeZee Previous Day High Breakout",
     "StockeZee Compatibility", "Daily high breaks the previous session’s high.",
@@ -40,12 +45,24 @@ PRICE_ACTION_CONDITIONS = {
     rule.id: rule for rule in (
         OhlcCondition("nr4", "NR4", "Narrow Range", "The latest daily range is smaller than each of the prior three sessions.", 3, _narrow_range),
         OhlcCondition("nr7", "NR7", "Narrow Range", "The latest daily range is smaller than each of the prior six sessions.", 6, _narrow_range),
-        OhlcCondition("previous_day_high", "Previous Day High Breakout", "Breakouts", "Daily close above the preceding session’s high.", 1, OHLC_CONDITIONS["close_above_1d"].evaluate),
-        OhlcCondition("previous_day_low", "Previous Day Low Breakout", "Breakouts", "Daily close below the preceding session’s low.", 1, OHLC_CONDITIONS["close_below_1d"].evaluate),
+        OhlcCondition("previous_day_high", "Close Above Previous Day High", "Breakouts", "Daily close above the preceding session’s high.", 1, OHLC_CONDITIONS["close_above_1d"].evaluate),
+        OhlcCondition("previous_day_low", "Close Below Previous Day Low", "Breakouts", "Daily close below the preceding session’s low.", 1, OHLC_CONDITIONS["close_below_1d"].evaluate),
         OhlcCondition("previous_day_open", "Previous Day Open Breakout", "Breakouts", "Consecutive daily closes cross the preceding session’s opening price in either direction.", 1, _cross_previous_open),
         OhlcCondition("range_high", "Range High Breakout", "Breakouts", "Daily close above the highest high of the preceding 20 sessions.", 20, OHLC_CONDITIONS["breakout_20"].evaluate),
         OhlcCondition("range_low", "Range Low Breakout", "Breakouts", "Daily close below the lowest low of the preceding 20 sessions.", 20, OHLC_CONDITIONS["breakdown_20"].evaluate),
     )
+}
+
+DAILY_PRICE_ACTION_CONDITIONS = {
+    "previous_day_high_breakout": replace(
+        STOCKEZEE_PREVIOUS_DAY_HIGH, id="previous_day_high_breakout",
+        title="Previous Day High Breakout", group="Breakouts",
+    ),
+    "previous_day_low_breakout": OhlcCondition(
+        "previous_day_low_breakout", "Previous Day Low Breakout", "Breakouts",
+        "Daily low breaks below the previous session’s low.", 1, _break_previous_low,
+    ),
+    **PRICE_ACTION_CONDITIONS,
 }
 
 _HOURLY_PRICE_ACTION_LABELS = {
