@@ -195,32 +195,32 @@ def read_hourly_ohlc(db, symbols, windows, as_of):
     if not missing:
         return histories
     wanted = [stamp for stamp in windows if any(stamp not in histories[symbol] for symbol in missing)]
-    _read_complete_minutes(db, missing, wanted, as_of, histories)
+    read_complete_minute_bars(db, missing, wanted, as_of, histories, duration=HOUR)
     _read_half_hour_pairs(db, missing, wanted, as_of, histories)
     return histories
 
 
-def _read_complete_minutes(db, symbols, windows, as_of, histories):
+def read_complete_minute_bars(db, symbols, windows, as_of, histories, *, duration, allow_zero_volume=False):
     candle = IntradayCandle
-    opened = func.date_bin(HOUR, candle.ts, windows[0])
+    opened = func.date_bin(duration, candle.ts, windows[0])
     minutes = select(
         candle.symbol, opened.label("ts"),
         func.max(case((candle.ts == opened, candle.open))).label("open"),
         func.max(candle.high).label("high"), func.min(candle.low).label("low"),
-        func.max(case((candle.ts == opened + HOUR - MINUTE, candle.close))).label("close"),
+        func.max(case((candle.ts == opened + duration - MINUTE, candle.close))).label("close"),
         func.sum(candle.volume).label("volume"),
     ).where(
         candle.symbol.in_(symbols), candle.timeframe == "1minute", candle.source == "upstox_v3",
-        candle.ts >= windows[0], candle.ts < windows[-1] + HOUR, opened.in_(windows),
+        candle.ts >= windows[0], candle.ts < windows[-1] + duration, opened.in_(windows),
         candle.ts == func.date_trunc("minute", candle.ts),
         candle.fetched_at >= candle.ts + MINUTE, candle.fetched_at <= as_of,
         candle.low > 0, candle.high < float("inf"),
         candle.open.between(candle.low, candle.high), candle.close.between(candle.low, candle.high),
         candle.volume >= 0, candle.volume < float("inf"),
-    ).group_by(candle.symbol, opened).having(func.count() == 60)
+    ).group_by(candle.symbol, opened).having(func.count() == duration // MINUTE)
     for row in db.execute(minutes).yield_per(5000):
         bar = valid_ohlc(row)
-        if bar is not None and bar.volume > 0:
+        if bar is not None and (allow_zero_volume or bar.volume > 0):
             histories[row.symbol].setdefault(row.ts, bar)
 
 

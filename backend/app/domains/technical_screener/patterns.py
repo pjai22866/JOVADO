@@ -148,12 +148,17 @@ CANDLESTICK_CONDITIONS = {
 }
 
 
-def evaluate_opening_range(opening_rows, latest_row):
+def evaluate_opening_range(opening_rows, latest_row, provider_opening_row=None):
     opening = [valid_ohlc(row) for row in opening_rows]
     latest = valid_ohlc(latest_row)
     complete = opening and all(bar is not None and bar.volume is not None and bar.volume >= 0 for bar in opening)
     high = max(bar.high for bar in opening) if complete and any(bar.volume > 0 for bar in opening) else None
     low = min(bar.low for bar in opening) if high is not None else None
+    source = "1m candles" if high is not None else None
+    if high is None and (provider := valid_ohlc(provider_opening_row)) is not None:
+        if provider.volume is not None and provider.volume > 0:
+            high, low = provider.high, provider.low
+            source = "Upstox 15m candle"
     direction = None
     if high is None:
         reason = "The opening range is incomplete."
@@ -170,6 +175,7 @@ def evaluate_opening_range(opening_rows, latest_row):
         "volume": latest.volume if latest else None,
         "range_high": float(high) if high is not None else None,
         "range_low": float(low) if low is not None else None,
+        "opening_range_source": source,
         "direction": direction,
         "status": "DATA_REQUIRED" if reason else "MATCH" if direction else "NO_MATCH",
         "reason": reason,

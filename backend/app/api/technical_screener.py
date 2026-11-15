@@ -1,6 +1,7 @@
 """Read-only technical screening over stored NSE data."""
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+from math import isfinite
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -16,29 +17,40 @@ from app.domains.research_v2.calendar import SessionKind
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.domains.market_data.equity_sessions import EquitySessionPolicy
 from app.domains.technical_screener.custom import CustomSma, evaluate_custom
+from app.domains.technical_screener.custom_daily import CustomDaily, combine_checks, rule_check
 from app.domains.technical_screener.delivery import (
     DELIVERY_ACTIVITY, DELIVERY_CONDITIONS, STOCKEZEE_DELIVERY_AVERAGE, evaluate_delivery, regular_delivery_dates,
 )
 from app.domains.technical_screener.hourly import (
     HOUR, MINUTE, hourly_close, hourly_duration, hourly_windows, read_hourly_closes, read_hourly_ohlc,
+    read_complete_minute_bars,
 )
-from app.domains.technical_screener.ohlc import OHLC_CONDITIONS, evaluate_ohlc, reference_dates, reference_sessions
+from app.domains.technical_screener.ohlc import OHLC_CONDITIONS, evaluate_ohlc, reference_dates, reference_sessions, valid_ohlc
 from app.domains.technical_screener.patterns import (
     CANDLESTICK_CONDITIONS, DAILY_PRICE_ACTION_CONDITIONS, HOURLY_PRICE_ACTION_CONDITIONS, ORB_CARD,
     STOCKEZEE_PREVIOUS_DAY_HIGH, evaluate_opening_range,
 )
+from app.domains.technical_screener.relative_strength import RS_CARDS, screen_relative_strength
 from app.domains.technical_screener.rsi import RSI_CONDITIONS, RSI_HISTORY_HOURS, RSI_HISTORY_SESSIONS, evaluate_rsi, evaluate_rsi_closes, rsi_period
 from app.domains.technical_screener.sma import PERIODS_BY_TIMEFRAME, SMA_CONDITIONS, SMA_PERIODS, evaluate_sma, valid_close, validate
-from app.domains.technical_screener.stockezee import StockeZeeError, stockezee_reference_list
+from app.domains.technical_screener.stockezee import (
+    StockeZeeError, stockezee_candlestick_symbols, stockezee_reference_list,
+)
 from app.domains.technical_screener.trend import TREND_CONDITIONS, TREND_HISTORY_SESSIONS, evaluate_trend
 from app.domains.technical_screener.universe import stock_universe_rows
 
 from app.domains.technical_screener.volume import VOLUME_CONDITIONS, evaluate_volume
+from app.domains.technical_screener.vwap import VWAP_CARDS, VWAP_INTERVAL, evaluate_session_vwap
 
 from app.services.market_data_freshness import latest_completed_market_date
+from app.services.opening_range_sync import OPENING_RANGE_SETTLE_DELAY, OPENING_RANGE_TIMEFRAME
 
 router = APIRouter(prefix='/api/technical-screener', tags=['technical-screener'])
 IST = ZoneInfo('Asia/Kolkata')
+VOLUME_SHOCKER = {
+    'id': 'volume_shocker', 'title': 'Volume Shocker', 'group': 'Intraday Volume',
+    'description': 'Current traded volume at least 2× its historical average at the same time of day.',
+}
 
 
 @router.get('/catalog')
@@ -52,6 +64,12 @@ def catalog():
             'id': 'delivery', 'label': 'Delivery', 'timeframes': ['1D'],
             'conditions': [rule.card() for key, rule in DELIVERY_CONDITIONS.items()
                            if key not in {'above_20d', 'quantity_spike'}],
+        }, {
+            'id': 'relative-strength', 'label': 'Relative Strength', 'timeframes': ['1D'],
+            'conditions': RS_CARDS,
+        }, {
+            'id': 'vwap', 'label': 'VWAP', 'timeframes': ['15m'],
+            'conditions': list(VWAP_CARDS.values()),
         }, {
             'id': 'ohlc', 'label': 'OHLC', 'timeframes': ['1D'],
             'conditions': [rule.card() for rule in OHLC_CONDITIONS.values()],
@@ -67,7 +85,7 @@ def catalog():
             'conditions': [rule.card() for rule in TREND_CONDITIONS.values()],
         }, {
             'id': 'volume', 'label': 'Volume Based', 'timeframes': ['1D'],
-            'conditions': [rule.card() for rule in VOLUME_CONDITIONS.values()],
+            'conditions': [VOLUME_SHOCKER, *[rule.card() for rule in VOLUME_CONDITIONS.values()]],
         }, {
             'id': 'oscillators', 'label': 'Overbought / Sold', 'timeframes': ['1D', '1H'],
             'conditions': [dict(id=key, title=title, group=group, description=description, period=rsi_period(key))
@@ -193,6 +211,11 @@ def _screen(db, timeframe, index_name, needed, evaluate, settings, as_of=None):
     }
 
 
+@router.get('/relative-strength')
+def relative_strength_results(db: Session = Depends(get_db)):
+    return screen_relative_strength(db)
+
+
 @router.get('/sma')
 def sma_results(condition: str = 'cross_above', period: int = 20, long_period: int = 200,
                 proximity_pct: float = Query(1.0, gt=0, le=10), index_name: str | None = None,
@@ -216,10 +239,29 @@ def custom_results(settings: CustomSma, db: Session = Depends(get_db)):
 
 @router.get('/delivery')
 def delivery_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+    result = _daily_delivery_results(db, condition, index_name)
+    target = result['as_of_date']
+    if condition != DELIVERY_ACTIVITY or target is None:
+        return result
+    reference_lists = {}
+    unavailable = []
+    for key, label in ((STOCKEZEE_DELIVERY_AVERAGE, 'Delivery %'), ('stockezee_quantity_spike', 'Delivery Quantity')):
+        try:
+            reference_lists[key], _ = stockezee_reference_list(key, target)
+        except StockeZeeError:
+            unavailable.append(label)
+    if unavailable:
+        result['notice'] = f"Same-session StockeZee results unavailable for {' and '.join(unavailable)}."
+    percentage_reference = set(reference_lists.get(STOCKEZEE_DELIVERY_AVERAGE, ()))
+    quantity_reference = set(reference_lists.get('stockezee_quantity_spike', ()))
+    return _include_delivery_references(result, percentage_reference, quantity_reference, all_stocks=not index_name)
+
+
+def _daily_delivery_results(db, condition, index_name, as_of=None):
     rule = DELIVERY_CONDITIONS.get(condition)
     if rule is None:
         raise HTTPException(status_code=422, detail='Unknown delivery condition')
-    now = datetime.now(IST)
+    now = as_of or datetime.now(IST)
     expected, _ = latest_completed_market_date(now)
     dates = _daily_window(db, now, 21)
     if not dates:
@@ -282,20 +324,7 @@ def delivery_results(condition: str, index_name: str | None = None, db: Session 
             'matches': sum(row['status'] == 'MATCH' for row in rows),
         },
     }
-    if condition != DELIVERY_ACTIVITY:
-        return result
-    reference_lists = {}
-    unavailable = []
-    for key, label in ((STOCKEZEE_DELIVERY_AVERAGE, 'Delivery %'), ('stockezee_quantity_spike', 'Delivery Quantity')):
-        try:
-            reference_lists[key], _ = stockezee_reference_list(key, target)
-        except StockeZeeError:
-            unavailable.append(label)
-    if unavailable:
-        result['notice'] = f"Same-session StockeZee results unavailable for {' and '.join(unavailable)}."
-    percentage_reference = set(reference_lists.get(STOCKEZEE_DELIVERY_AVERAGE, ()))
-    quantity_reference = set(reference_lists.get('stockezee_quantity_spike', ()))
-    return _include_delivery_references(result, percentage_reference, quantity_reference, all_stocks=not index_name)
+    return result
 
 
 def _include_delivery_references(result, percentage_reference, quantity_reference, *, all_stocks):
@@ -333,7 +362,15 @@ def candlestick_results(condition: str, index_name: str | None = None, db: Sessi
         raise HTTPException(status_code=422, detail='Unknown candlestick pattern')
     if timeframe == '1H':
         return _hourly_ohlc_results(db, rule, index_name, show_candles=True)
-    return _daily_ohlc_results(db, rule, index_name, show_candles=True)
+    result = _daily_ohlc_results(db, rule, index_name, show_candles=True)
+    if result['as_of_date'] is None:
+        return result
+    try:
+        reference = stockezee_candlestick_symbols(condition, result['as_of_date'])
+    except StockeZeeError as exc:
+        result['notice'] = f"{exc} Showing JOVADO matches."
+        return result
+    return _include_stockezee_matches(result, reference, all_stocks=not index_name)
 
 
 def _include_stockezee_matches(result, reference, *, all_stocks):
@@ -361,11 +398,12 @@ def _include_stockezee_matches(result, reference, *, all_stocks):
 @router.get('/price-action')
 def price_action_results(condition: str, index_name: str | None = None,
                          opening_minutes: Literal['5', '15', '30'] = '15', db: Session = Depends(get_db),
-                         timeframe: Literal['1D', '1H'] = '1D'):
+                         timeframe: Literal['1D', '1H'] = '1D', volume_shocker: bool = False):
     if condition == ORB_CARD['id']:
         if timeframe == '1H':
             raise HTTPException(status_code=422, detail='Opening Range Breakout uses completed one-minute candles.')
-        return _opening_range_results(db, index_name, int(opening_minutes), datetime.now(IST))
+        return _opening_range_results(db, index_name, int(opening_minutes), datetime.now(IST),
+                                      volume_shocker=volume_shocker)
     if condition == STOCKEZEE_PREVIOUS_DAY_HIGH.id and timeframe == '1D':
         return _daily_ohlc_results(db, STOCKEZEE_PREVIOUS_DAY_HIGH, index_name)
     conditions = HOURLY_PRICE_ACTION_CONDITIONS if timeframe == '1H' else DAILY_PRICE_ACTION_CONDITIONS
@@ -377,8 +415,8 @@ def price_action_results(condition: str, index_name: str | None = None,
     return _daily_ohlc_results(db, rule, index_name)
 
 
-def _daily_ohlc_results(db, rule, index_name, *, show_candles=False, eq_only=False):
-    now = datetime.now(IST)
+def _daily_ohlc_results(db, rule, index_name, *, show_candles=False, eq_only=False, as_of=None):
+    now = as_of or datetime.now(IST)
     expected, _ = latest_completed_market_date(now)
     stored_dates = _daily_window(db, now, 2)
     if not stored_dates:
@@ -480,16 +518,22 @@ def _hourly_ohlc_results(db, rule, index_name, *, show_candles=False, as_of=None
     }
 
 
-def _opening_range_results(db, index_name, opening_minutes, now):
+def _latest_intraday_session(now):
+    calendar = build_nse_capital_market_calendar(now.year)
+    if now.date() in calendar.pending_special_session_dates:
+        raise ValueError("Today's NSE session timing is unverified.")
+    days = [session.trading_date for session in calendar.sessions if session.trading_date <= now.date()]
+    if not days:
+        days = [session.trading_date for session in build_nse_capital_market_calendar(now.year - 1).sessions]
+    target = days[-1]
+    session = EquitySessionPolicy().resolve("", target)
+    return session
+
+
+def _opening_range_results(db, index_name, opening_minutes, now, *, volume_shocker=False):
     try:
-        calendar = build_nse_capital_market_calendar(now.year)
-        if now.date() in calendar.pending_special_session_dates:
-            raise ValueError("Today's NSE session timing is unverified.")
-        days = [session.trading_date for session in calendar.sessions if session.trading_date <= now.date()]
-        if not days:
-            days = [session.trading_date for session in build_nse_capital_market_calendar(now.year - 1).sessions]
-        target = days[-1]
-        session = EquitySessionPolicy().resolve("", target)
+        session = _latest_intraday_session(now)
+        target = session.opens_at.date()
         symbols = screen_universe(db, index_name, target)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -501,6 +545,7 @@ def _opening_range_results(db, index_name, opening_minutes, now):
     latest = closed_through - MINUTE
     ready = latest > opening[-1]
     history = defaultdict(dict)
+    fallback = {}
     if ready:
         candle = IntradayCandle
         query = select(candle.symbol, candle.ts, candle.open, candle.high, candle.low, candle.close, candle.volume).where(
@@ -509,13 +554,30 @@ def _opening_range_results(db, index_name, opening_minutes, now):
         )
         for bar in db.execute(query).yield_per(5000):
             history[bar.symbol][bar.ts] = bar
+        if opening_minutes == 15:
+            stored = select(candle.symbol, candle.ts, candle.open, candle.high, candle.low, candle.close, candle.volume).where(
+                candle.symbol.in_(symbols), candle.timeframe == OPENING_RANGE_TIMEFRAME,
+                candle.source == "upstox_v3", candle.ts == opening[0],
+                candle.fetched_at >= opening[-1] + MINUTE + OPENING_RANGE_SETTLE_DELAY, candle.fetched_at <= now,
+                candle.volume > 0, candle.volume < float("inf"),
+            )
+            fallback = {bar.symbol: bar for bar in db.execute(stored).yield_per(5000)}
     names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name).where(NseSymbol.symbol.in_(symbols))).all())
+    _, volume_rows = _intraday_volume_snapshot(now, target) if volume_shocker and ready else (None, {})
     rows = [
         {'symbol': symbol, 'name': names.get(symbol), **evaluate_opening_range(
             [history[symbol].get(stamp) for stamp in opening], history[symbol].get(latest),
+            fallback.get(symbol),
         )}
         for symbol in symbols
     ]
+    if volume_shocker:
+        for row in rows:
+            if row['status'] != 'MATCH':
+                continue
+            volume = _volume_shocker_row(volume_rows.get(row['symbol']))
+            row.update({key: volume[key] for key in ('relative_volume', 'relative_volume_sessions', 'volume_as_of')})
+            row.update(status=volume['status'], reason=volume['reason'])
     missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
     return {
         'as_of_date': target, 'expected_date': target,
@@ -527,12 +589,70 @@ def _opening_range_results(db, index_name, opening_minutes, now):
         },
     }
 
+@router.get('/vwap')
+def vwap_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+    if condition not in VWAP_CARDS:
+        raise HTTPException(status_code=422, detail='Unknown VWAP condition')
+    now = datetime.now(IST)
+    try:
+        session = _latest_intraday_session(now)
+        target = session.opens_at.date()
+        symbols = screen_universe(db, index_name, target)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    end = min(now - timedelta(seconds=75), session.continuous_close)
+    count = max(0, (end - session.opens_at) // VWAP_INTERVAL)
+    windows = [session.opens_at + position * VWAP_INTERVAL for position in range(count)]
+    history = defaultdict(dict)
+    if count >= 2 and symbols:
+        candle = IntradayCandle
+        native = select(candle.symbol, candle.ts, candle.open, candle.high, candle.low, candle.close, candle.volume).where(
+            candle.symbol.in_(symbols), candle.ts.in_(windows), candle.timeframe == OPENING_RANGE_TIMEFRAME,
+            candle.source == 'upstox_v3', candle.fetched_at <= now,
+            candle.fetched_at >= candle.ts + VWAP_INTERVAL + OPENING_RANGE_SETTLE_DELAY,
+            candle.volume >= 0, candle.volume < float('inf'),
+        )
+        for row in db.execute(native).yield_per(5000):
+            if (bar := valid_ohlc(row)) is not None:
+                history[row.symbol][row.ts] = bar
+        missing = [symbol for symbol in symbols if len(history[symbol]) < count]
+        if missing:
+            read_complete_minute_bars(
+                db, missing, windows, now, history, duration=VWAP_INTERVAL, allow_zero_volume=True,
+            )
+
+    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name).where(NseSymbol.symbol.in_(symbols))).all())
+    rows = [
+        {'symbol': symbol, 'name': names.get(symbol), **evaluate_session_vwap(
+            [history[symbol].get(stamp) for stamp in windows], cross_above=condition == 'cross_above',
+        )}
+        for symbol in symbols
+    ]
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {
+        'as_of_date': target, 'expected_date': target,
+        'as_of_time': (windows[-1] + VWAP_INTERVAL).isoformat() if windows else None,
+        'notice': 'Waiting for two completed 15-minute candles in this session.' if count < 2 else None,
+        'rows': rows, 'coverage': {
+            'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+            'matches': sum(row['status'] == 'MATCH' for row in rows),
+        },
+    }
+
+
 @router.get('/volume')
 def volume_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+    if condition == VOLUME_SHOCKER['id']:
+        return _volume_shocker_results(db, index_name, datetime.now(IST))
+    return _daily_volume_results(db, condition, index_name)
+
+
+def _daily_volume_results(db, condition, index_name, as_of=None):
     rule = VOLUME_CONDITIONS.get(condition)
     if rule is None:
         raise HTTPException(status_code=422, detail='Unknown volume condition')
-    now = datetime.now(IST)
+    now = as_of or datetime.now(IST)
     expected, _ = latest_completed_market_date(now)
     stored = _daily_window(db, now, 1)
     if not stored:
@@ -570,6 +690,60 @@ def volume_results(condition: str, index_name: str | None = None, db: Session = 
     }
 
 
+def _intraday_volume_snapshot(now, day):
+    if day != now.date():
+        return None, {}
+    from app.services.home_breadth import breadth_snapshot
+
+    snapshot = breadth_snapshot()
+    if not snapshot.get('usable') or not snapshot.get('is_market_open') or snapshot.get('session_date') != day.isoformat():
+        return None, {}
+    stocks = {}
+    for row in snapshot.get('stocks', []):
+        stamp = row.get('volume_as_of') or row.get('as_of')
+        try:
+            observed = datetime.fromisoformat(stamp)
+            if not timedelta() <= now - observed <= timedelta(seconds=60):
+                continue
+        except (TypeError, ValueError):
+            continue
+        stocks[row['symbol']] = {**row, 'volume_as_of': stamp}
+    return snapshot.get('as_of'), stocks
+
+
+def _volume_shocker_row(stock):
+    stock = stock or {}
+    ratio = stock.get('relative_volume')
+    usable = ratio is not None and isfinite(ratio) and ratio >= 0 and (stock.get('relative_volume_sessions') or 0) >= 5
+    return {
+        'close': stock.get('price'), 'volume': stock.get('volume'),
+        'relative_volume': ratio if usable else None, 'relative_volume_sessions': stock.get('relative_volume_sessions'),
+        'volume_as_of': stock.get('volume_as_of'),
+        'status': ('MATCH' if ratio >= 2 else 'NO_MATCH') if usable else 'DATA_REQUIRED',
+        'reason': None if usable else 'Current volume or five complete same-time history sessions are unavailable.',
+    }
+
+
+def _volume_shocker_results(db, index_name, now):
+    try:
+        symbols = screen_universe(db, index_name, now.date())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name).where(NseSymbol.symbol.in_(symbols))).all())
+    observed, stocks = _intraday_volume_snapshot(now, now.date())
+    rows = [{'symbol': symbol, 'name': names.get(symbol), **_volume_shocker_row(stocks.get(symbol))}
+            for symbol in symbols]
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {
+        'as_of_date': now.date(), 'expected_date': now.date(), 'as_of_time': observed,
+        'notice': None if observed else 'Waiting for a current NSE volume snapshot.',
+        'rows': rows, 'coverage': {
+            'total': len(rows), 'evaluated': len(rows) - missing, 'needs_data': missing,
+            'matches': sum(row['status'] == 'MATCH' for row in rows),
+        },
+    }
+
+
 @router.get('/stockezee-reference')
 def stockezee_reference(condition: Literal[
     'stockezee_low_delivery', 'stockezee_quantity_spike', 'stockezee_previous_day_high', 'stockezee_delivery_above_20d',
@@ -583,10 +757,14 @@ def stockezee_reference(condition: Literal[
 
 @router.get('/trend')
 def trend_results(condition: str, index_name: str | None = None, db: Session = Depends(get_db)):
+    return _daily_trend_results(db, condition, index_name)
+
+
+def _daily_trend_results(db, condition, index_name, as_of=None):
     rule = TREND_CONDITIONS.get(condition)
     if rule is None:
         raise HTTPException(status_code=422, detail='Unknown trend condition')
-    now = datetime.now(IST)
+    now = as_of or datetime.now(IST)
     expected, _ = latest_completed_market_date(now)
     stored = _daily_window(db, now, 1)
     if not stored:
@@ -644,7 +822,11 @@ def rsi_results(condition: str, index_name: str | None = None, db: Session = Dep
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    now = datetime.now(IST)
+    return _daily_rsi_results(db, condition, index_name)
+
+
+def _daily_rsi_results(db, condition, index_name, as_of=None):
+    now = as_of or datetime.now(IST)
     expected, _ = latest_completed_market_date(now)
     stored = _daily_window(db, now, 1)
     if not stored:
@@ -679,3 +861,146 @@ def rsi_results(condition: str, index_name: str | None = None, db: Session = Dep
             'matches': sum(row['status'] == 'MATCH' for row in rows),
         },
     }
+
+
+@router.get('/custom/daily/catalog')
+def custom_daily_catalog():
+    excluded = {
+        'price-action': {ORB_CARD['id']},
+        'volume': {VOLUME_SHOCKER['id']},
+        'relative-strength': {'sector_leaders'},
+    }
+    additions = {
+        'oscillators': [
+            {'id': f'{prefix}_{bound}', 'title': f'RSI {period} {title}', 'parameter': 'rsi'}
+            for prefix, period in [('rsi', 14), ('rsi_fast', 7)]
+            for bound, title in [('minimum', 'at least'), ('maximum', 'at most')]
+        ],
+        'relative-strength': [
+            {'id': 'nifty_outperformance', 'title': 'RS vs Nifty 50 above (%)', 'parameter': 'relative'},
+            {'id': 'sector_outperformance', 'title': 'RS vs Sector above (%)', 'parameter': 'relative'},
+        ],
+    }
+    return {
+        'periods': SMA_PERIODS,
+        'families': [
+            {'id': family['id'], 'label': family['label'], 'conditions': [
+                *[condition for condition in family['conditions']
+                  if condition['id'] not in excluded.get(family['id'], set())],
+                *additions.get(family['id'], []),
+            ]}
+            for family in catalog()['families'] if family['id'] != 'vwap'
+        ],
+    }
+
+
+def _custom_daily_rule_batch(db, rule, index_name, now):
+    family, condition = rule.family, rule.condition
+    if family == 'sma':
+        return screen_sma(db, condition=condition, period=rule.period, long_period=rule.long_period,
+                          proximity_pct=rule.proximity_pct, index_name=index_name, as_of=now)
+    if family == 'delivery':
+        return _daily_delivery_results(db, condition, index_name, now)
+    if family == 'trend':
+        return _daily_trend_results(db, condition, index_name, now)
+    if family == 'volume':
+        return _daily_volume_results(db, condition, index_name, now)
+    if family == 'oscillators':
+        if rule.threshold is not None:
+            condition = 'rsi_fast_above_70' if rsi_period(condition) == 7 else 'rsi_above_60'
+        return _daily_rsi_results(db, condition, index_name, now)
+    if family == 'relative-strength':
+        return screen_relative_strength(db, now)
+
+    rules = {'ohlc': OHLC_CONDITIONS, 'price-action': DAILY_PRICE_ACTION_CONDITIONS,
+             'candlestick': CANDLESTICK_CONDITIONS}
+    return _daily_ohlc_results(db, rules[family][condition], index_name, eq_only=rule.eq_only, as_of=now)
+
+
+def _custom_daily_batch_key(rule):
+    if rule.family == 'relative-strength':
+        return (rule.family,)
+    if rule.family == 'oscillators' and rule.threshold is not None:
+        return rule.family, 'level', rsi_period(rule.condition)
+    if rule.family == 'sma':
+        return rule.family, rule.condition, rule.period, rule.long_period, rule.proximity_pct
+    return rule.family, rule.condition, rule.eq_only
+
+
+@router.post('/custom/daily')
+def custom_daily_results(settings: CustomDaily, db: Session = Depends(get_db)):
+    choices = {(family['id'], condition['id']): condition
+               for family in custom_daily_catalog()['families'] for condition in family['conditions']}
+    for group in settings.groups:
+        for rule in group.rules:
+            choice = choices.get((rule.family, rule.condition))
+            if choice is None:
+                raise HTTPException(422, 'Choose an available Daily screener rule.')
+            parameter = choice.get('parameter')
+            if bool(parameter) != (rule.threshold is not None):
+                raise HTTPException(422, 'Check the threshold for the selected rule.')
+            if parameter == 'rsi' and not 0 <= rule.threshold <= 100:
+                raise HTTPException(422, 'RSI thresholds must be between 0 and 100.')
+            if rule.eq_only and (rule.family != 'ohlc' or rule.condition not in {'gap_up', 'gap_down'}):
+                raise HTTPException(422, 'EQ-only applies to OHLC gap rules.')
+            if rule.family == 'sma':
+                try:
+                    validate(rule.condition, rule.period, rule.long_period, rule.proximity_pct)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+
+    now = datetime.now(IST)
+    expected, calendar_issue = latest_completed_market_date(now)
+    stored = next(iter(_daily_window(db, now, 1)), None)
+    if calendar_issue or expected is None or stored != expected:
+        return {'as_of_date': None, 'expected_date': expected, 'latest_stored_date': stored,
+                'reason': calendar_issue or 'Awaiting stored closes for the latest verified NSE session.',
+                'rows': [], 'coverage': {'total': 0, 'evaluated': 0, 'needs_data': 0, 'matches': 0}}
+    index_name = settings.index_name or None
+    try:
+        symbols = screen_universe(db, index_name, expected)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    batches = {}
+    for group in settings.groups:
+        for rule in group.rules:
+            key = _custom_daily_batch_key(rule)
+            if key in batches:
+                continue
+            try:
+                batch = _custom_daily_rule_batch(db, rule, index_name, now)
+            except HTTPException as exc:
+                if exc.status_code != 422:
+                    raise
+                batches[key] = ({}, str(exc.detail))
+                continue
+            session = batch['as_of_date']
+            # Sector comparisons can still be present when official Nifty 50 data is missing.
+            if rule.family == 'relative-strength' and batch['expected_date'] == expected:
+                session = expected
+            if str(session) != str(expected):
+                batches[key] = ({}, 'Rule data is unavailable for the target NSE session.')
+                continue
+            batches[key] = ({row['symbol']: row for row in batch['rows']}, None)
+
+    rows = []
+    for symbol in symbols:
+        checks = []
+        group_statuses = []
+        for group in settings.groups:
+            group_checks = []
+            for rule in group.rules:
+                records, issue = batches[_custom_daily_batch_key(rule)]
+                if rule.eq_only and not issue and symbol not in records:
+                    group_checks.append(['NO_MATCH', 'Stock is outside the EQ series filter.', {}])
+                else:
+                    group_checks.append(rule_check(rule, records.get(symbol), issue))
+            checks.extend(group_checks)
+            group_statuses.append(combine_checks(group.mode, [check[0] for check in group_checks]))
+        rows.append({'symbol': symbol, 'status': combine_checks(settings.mode, group_statuses), 'checks': checks})
+
+    missing = sum(row['status'] == 'DATA_REQUIRED' for row in rows)
+    return {'as_of_date': expected, 'expected_date': expected, 'latest_stored_date': stored, 'reason': None,
+            'rows': rows, 'coverage': {'total': len(rows), 'evaluated': len(rows) - missing,
+                                       'needs_data': missing, 'matches': sum(row['status'] == 'MATCH' for row in rows)}}

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from hashlib import sha256
@@ -176,6 +176,11 @@ class DevelopingRelativePulse(ContractModel):
     message: str = "Developing stock and benchmark candles are preview-only and cannot confirm relative strength."
 
 
+class RelativeStrengthPoint(ContractModel):
+    date: date
+    value: Decimal = Field(gt=0)
+
+
 class TimeframeRelativeStrength(ContractModel):
     timeframe: MarketTimeframe
     status: DataStatus
@@ -186,6 +191,7 @@ class TimeframeRelativeStrength(ContractModel):
     confirmed_through: datetime | None = None
     current_ratio: Decimal | None = Field(default=None, gt=0)
     normalized_index: Decimal | None = Field(default=None, gt=0)
+    daily_line: tuple[RelativeStrengthPoint, ...] = ()
     performance: tuple[RelativePerformanceWindow, ...] = ()
     direction: RelativeDirection | None = None
     momentum: RelativeMomentum | None = None
@@ -240,6 +246,11 @@ def _return(start: float, end: float) -> float:
     return end / start - 1.0
 
 
+def relative_return_pct(start_ratio: float, end_ratio: float) -> float:
+    """Percentage change in the same stock/benchmark close ratio used by the RS line."""
+    return _return(start_ratio, end_ratio) * 100
+
+
 def _window(
     stock: list[CanonicalCandle],
     benchmark: list[CanonicalCandle],
@@ -254,13 +265,13 @@ def _window(
         )
     stock_return = _return(float(stock[-1 - bars].close), float(stock[-1].close))
     benchmark_return = _return(float(benchmark[-1 - bars].close), float(benchmark[-1].close))
-    relative_return = _return(ratios[-1 - bars], ratios[-1])
+    relative_return = relative_return_pct(ratios[-1 - bars], ratios[-1])
     return RelativePerformanceWindow(
         bars=bars,
         status=DataStatus.READY,
         stock_return_pct=rounded(stock_return * 100),
         benchmark_return_pct=rounded(benchmark_return * 100),
-        relative_return_pct=rounded(relative_return * 100),
+        relative_return_pct=rounded(relative_return),
     )
 
 
@@ -507,6 +518,15 @@ def analyze_timeframe_relative_strength(
         flags.append("provisional_relative_strength_history")
     if stock_frame.source.adjustment_mode == AdjustmentMode.UNKNOWN:
         flags.append("adjustment_mode_unknown")
+    daily_line = ()
+    if stock_frame.timeframe == MarketTimeframe.DAILY:
+        if stock[-1] != stock_frame.confirmed_candles[-1] or benchmark[-1] != benchmark_frame.confirmed_candles[-1]:
+            flags.append("latest_daily_closes_unaligned")
+        else:
+            daily_line = tuple(
+                RelativeStrengthPoint(date=candle.trading_date, value=rounded(ratio / ratios[0] * 100))
+                for candle, ratio in zip(stock, ratios)
+            )
     return TimeframeRelativeStrength(
         **base,
         status=DataStatus.READY,
@@ -515,6 +535,7 @@ def analyze_timeframe_relative_strength(
         confirmed_through=ends[-1],
         current_ratio=rounded(ratios[-1]),
         normalized_index=rounded(ratios[-1] / ratios[0] * 100),
+        daily_line=daily_line,
         performance=windows,
         direction=direction,
         momentum=momentum,

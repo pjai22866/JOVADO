@@ -1,13 +1,15 @@
 import type { CanonicalResearchReport, ResearchTimeframe } from "../types/research-v2.ts";
 
-/** lightweight-charts appends panes: create Volume before RSI, never skip a slot. */
-export function researchPaneLayout(hasVolume: boolean, showRsi: boolean) {
+/** lightweight-charts appends panes: create Volume, RSI and Relative Strength in order. */
+export function researchPaneLayout(hasVolume: boolean, showRsi: boolean, showRelativeStrength = false) {
   return {
     volume: hasVolume ? 1 : null,
     rsi: showRsi ? (hasVolume ? 2 : 1) : null,
+    relativeStrength: showRelativeStrength ? 1 + Number(hasVolume) + Number(showRsi) : null,
     priceWeight: 6.4,
     volumeWeight: 1.4,
     rsiWeight: 2.2,
+    relativeStrengthWeight: 2.2,
   };
 }
 

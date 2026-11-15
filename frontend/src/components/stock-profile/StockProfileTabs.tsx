@@ -41,6 +41,7 @@ export function StockProfileTabs({
   initialChartSeries,
   initialReport,
   company,
+  expectedDailySession,
   dailyBars,
 }: {
   symbol: string;
@@ -51,6 +52,7 @@ export function StockProfileTabs({
   initialChartSeries?: CanonicalChartSeries;
   initialReport?: CanonicalResearchReport;
   company: SupplementalCompanyFacts;
+  expectedDailySession: string | null;
   dailyBars: ResearchTimeframeChart["bars"];
 }) {
   const searchParams = useSearchParams();
@@ -97,6 +99,8 @@ export function StockProfileTabs({
                 jumpTarget={jumpTarget}
                 onExitComparison={() => setJumpTarget(null)}
                 initialSeries={initialChartSeries}
+                expectedDailySession={expectedDailySession}
+                relativeStrength={initialReport?.reports.relative_strength ?? null}
                 stretch
               />
             }

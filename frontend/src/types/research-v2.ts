@@ -689,6 +689,24 @@ export interface SimpleSupportResistanceFrame {
   reason: string | null;
 }
 
+export interface RelativeStrengthTimeframe {
+  timeframe: ResearchTimeframe;
+  status: DataStatus;
+  reason: string | null;
+  quality_flags: string[];
+  daily_line?: Array<{ date: string; value: NumericValue }>;
+}
+
+export interface RelativeStrengthBenchmark {
+  benchmark_symbol: string;
+  timeframes: RelativeStrengthTimeframe[];
+}
+
+export interface RelativeStrengthReport {
+  market: RelativeStrengthBenchmark;
+  sector: RelativeStrengthBenchmark | null;
+}
+
 export interface CanonicalResearchReport {
   simple_support_resistance?: { version: string; snapshot_id: string; source: string; timeframes: SimpleSupportResistanceFrame[] } | null;
   level_validation?: {
@@ -726,6 +744,7 @@ export interface CanonicalResearchReport {
       };
     };
     rsi_momentum: { status: SnapshotStatus; timeframes: RsiTimeframe[] };
+    relative_strength?: RelativeStrengthReport | null;
     velocity: { status: SnapshotStatus; timeframes: VelocityTimeframe[] };
     market_structure: { status: SnapshotStatus; timeframes: StructureTimeframe[] };
     support_resistance: SupportResistanceReport;
@@ -850,6 +869,7 @@ export interface PaperReplayHistory {
 }
 
 export interface SymbolResearchResponse {
+  expected_daily_session?: string | null;
   execution_history?: PaperReplayHistory | null;
   cash_session?: MarketSessionWindow | null;
   context_sources?: { name: string; status: string; reason: string | null }[];

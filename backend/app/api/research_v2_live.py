@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import lru_cache
 import logging
@@ -124,6 +124,7 @@ class SymbolResearchResponse(ContractModel):
     context_sources: tuple[dict, ...] = ()
     historical_validation: tuple[HistoricalLaneValidation, ...] = ()
     cash_session: SessionWindowMetadata | None = None
+    expected_daily_session: date | None = None
     execution_history: ReplayHistory | None = None
 
 
@@ -366,6 +367,7 @@ def _build_symbol_research(
         context_sources=tuple(context_sources),
         historical_validation=_historical_validation(report, acquisition.snapshot),
         cash_session=acquisition.session_window,
+        expected_daily_session=acquisition.expected_daily_session,
         execution_history=execution_history,
     )
 

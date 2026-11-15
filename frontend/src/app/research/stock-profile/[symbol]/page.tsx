@@ -21,6 +21,7 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
   let initialChartSeries: CanonicalChartSeries;
   let initialReport: CanonicalResearchReport;
   let company: SupplementalCompanyFacts;
+  let expectedDailySession: string | null;
   let dailyBars: ResearchTimeframeChart["bars"];
   try {
     const canonical = await getSymbolResearchReport(upperSymbol);
@@ -28,6 +29,7 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
     initialChartSeries = buildCanonicalChartSeries(canonical);
     initialReport = canonical.report;
     company = canonical.supplemental.company;
+    expectedDailySession = canonical.expected_daily_session ?? null;
     dailyBars = canonical.charts.find(frame => frame.timeframe === "D")?.bars ?? [];
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) notFound();
@@ -55,6 +57,7 @@ export default async function StockProfilePage(props: PageProps<"/research/stock
           initialChartSeries={initialChartSeries}
           initialReport={initialReport}
           company={company}
+          expectedDailySession={expectedDailySession}
           dailyBars={dailyBars}
         />
       </Suspense>

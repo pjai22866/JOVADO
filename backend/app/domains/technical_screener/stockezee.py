@@ -3,6 +3,8 @@ import json
 import re
 from datetime import date
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 
 import requests
 
@@ -13,15 +15,56 @@ _DELIVERY_CONDITIONS = {
 }
 _DELIVERY_URL = "https://webapi.stockezee.com/api/stock/technical-indicators/cross-filter"
 _BREAKOUT_URL = "https://www.stockezee.com/stock-screener/technical/price-action/previous-day-high-breakout"
+_CANDLESTICK_URL = "https://webapi.stockezee.com/api/nse-candle-sticks/per-day-patterns"
 _AUDIT_SESSION = date(2026, 11, 11)
 _AUDIT_SNAPSHOT = Path(__file__).with_name("stockezee_snapshot_2026_11_11.json")
 _NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S)
+_candlestick_lock = Lock()
+_candlestick_cache = None
+_candlestick_cache_until = 0.0
 
 
 class StockeZeeError(ValueError):
     def __init__(self, message, *, status_code=502):
         super().__init__(message)
         self.status_code = status_code
+
+
+def _candlestick_payload():
+    global _candlestick_cache, _candlestick_cache_until
+    with _candlestick_lock:
+        if monotonic() < _candlestick_cache_until:
+            return _candlestick_cache
+        response = requests.get(
+            _CANDLESTICK_URL, headers={"Origin": "https://www.stockezee.com"}, timeout=(3, 8),
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if payload["status"] != 1 or not isinstance(payload["data"], dict):
+            raise StockeZeeError("StockeZee’s daily candlestick list is unavailable.")
+        _candlestick_cache = payload["data"]
+        _candlestick_cache_until = monotonic() + 60
+        return _candlestick_cache
+
+
+def stockezee_candlestick_symbols(condition: str, session: date) -> set[str]:
+    key = condition.replace("_", " ")
+    try:
+        rows = _candlestick_payload().get(key)
+        if not isinstance(rows, list) or not rows:
+            raise StockeZeeError("StockeZee has no dated list for this pattern.")
+        dates = {date.fromisoformat(row["candle_date"][:10]) for row in rows}
+        symbols = {row["symbol_name"].strip().upper() for row in rows}
+        if "" in symbols or len(symbols) != len(rows):
+            raise StockeZeeError("StockeZee’s candlestick list has missing or duplicate symbols.")
+    except StockeZeeError:
+        raise
+    except (requests.RequestException, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise StockeZeeError("StockeZee’s daily candlestick list could not be read.") from exc
+    if dates != {session}:
+        reported = ", ".join(str(day) for day in sorted(dates))
+        raise StockeZeeError(f"StockeZee shows {reported}. JOVADO shows {session}.", status_code=409)
+    return symbols
 
 
 def _delivery_rows(condition):

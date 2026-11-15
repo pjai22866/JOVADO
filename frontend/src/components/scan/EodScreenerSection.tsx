@@ -38,11 +38,14 @@ type Row = {
   quantity_ratio?: number | null; volume_ratio?: number | null;
   recent_delivery?: (number | null)[];
   signal_candles?: SignalCandle[];
+  vwap?: number | null; previous_vwap?: number | null; previous_close?: number | null;
   cmf?: number | null; previous_cmf?: number | null;
   rsi?: number | null; previous_rsi?: number | null;
   trend_value?: number | null; previous_trend_value?: number | null; trend_reference?: number | null;
   trend_pivots?: { date: string; price: number; value: number }[];
   range_high?: number | null; range_low?: number | null; direction?: string | null;
+  opening_range_source?: string | null;
+  relative_volume?: number | null; relative_volume_sessions?: number | null; volume_as_of?: string | null;
   pivots?: { date: string; price: number; cmf: number }[];
 };
 type Result = {
@@ -55,13 +58,14 @@ type Result = {
 };
 type Timeframe = "1D" | "1H";
 type OpeningMinutes = "5" | "15" | "30";
-type Settings = { condition: string; index: string; timeframe?: Timeframe; openingMinutes?: OpeningMinutes; eqOnly?: boolean };
-type Family = "trend" | "delivery" | "ohlc" | "volume" | "oscillators" | "price-action" | "candlestick";
+type Settings = { condition: string; index: string; timeframe?: Timeframe; openingMinutes?: OpeningMinutes; volumeShocker?: boolean; eqOnly?: boolean };
+type Family = "trend" | "delivery" | "ohlc" | "volume" | "oscillators" | "price-action" | "candlestick" | "vwap";
 const gapConditions = new Set(["gap_up", "gap_down"]);
 const openingRange = "opening_range";
 const previousDayHighBreakout = "previous_day_high_breakout";
 const previousDayLowBreakout = "previous_day_low_breakout";
 const stockezeePreviousDayHigh = "stockezee_previous_day_high";
+const volumeShocker = "volume_shocker";
 const deliveryActivity = "delivery_activity";
 const deliveryAbove20d = "stockezee_delivery_above_20d";
 const deliveryQuantitySpike = "stockezee_quantity_spike";
@@ -78,7 +82,8 @@ const cmfValue = new Intl.NumberFormat("en-IN", { minimumFractionDigits: 4, maxi
 const format = (value: number | null | undefined, suffix = "") => value == null ? "—" : decimal.format(value) + suffix;
 const isSame = (a: Settings, b: Settings) => a.condition === b.condition && a.index === b.index && Boolean(a.eqOnly) === Boolean(b.eqOnly) &&
   (a.timeframe ?? "1D") === (b.timeframe ?? "1D") &&
-  (a.condition !== openingRange || (a.openingMinutes ?? "15") === (b.openingMinutes ?? "15"));
+  (a.condition !== openingRange || ((a.openingMinutes ?? "15") === (b.openingMinutes ?? "15") &&
+    Boolean(a.volumeShocker) === Boolean(b.volumeShocker)));
 const hourlyClock = new Intl.DateTimeFormat("en-IN", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata",
 });
@@ -134,19 +139,32 @@ const orbColumns = [
   ["range_high", "Opening high ₹", (row: Row) => format(row.range_high)],
   ["range_low", "Opening low ₹", (row: Row) => format(row.range_low)],
 ] as const;
-type Metric = (typeof deliveryColumns | typeof deliveryActivityColumns | typeof ohlcColumns | typeof volumeColumns | ReturnType<typeof rsiColumns> | ReturnType<typeof trendColumns> | typeof orbColumns)[number][0] | "previous_cmf" | "trend_reference";
+const relativeVolumeColumn = ["relative_volume", "Relative volume", (row: Row) => format(row.relative_volume, "×")] as const;
+const volumeShockerColumns = [
+  relativeVolumeColumn,
+  ["close", "Last price ₹", (row: Row) => format(row.close)],
+  ["volume", "Traded volume", (row: Row) => row.volume == null ? "—" : integer.format(row.volume)],
+] as const;
+const vwapColumns = [
+  ["close", "15m close ₹", (row: Row) => format(row.close)],
+  ["vwap", "Session VWAP ₹", (row: Row) => format(row.vwap)],
+  ["previous_close", "Previous 15m close ₹", (row: Row) => format(row.previous_close)],
+  ["previous_vwap", "Previous session VWAP reading ₹", (row: Row) => format(row.previous_vwap)],
+] as const;
+type Metric = (typeof deliveryColumns | typeof deliveryActivityColumns | typeof ohlcColumns | typeof volumeColumns | ReturnType<typeof rsiColumns> | ReturnType<typeof trendColumns> | typeof orbColumns | typeof volumeShockerColumns | typeof vwapColumns)[number][0] | "previous_cmf" | "trend_reference";
 
 export function EodScreenerSection({ family, indices, indicesError, savedOnly }: {
   family: Family; indices: IndexValue[]; indicesError: string | null; savedOnly: boolean;
 }) {
   const isDelivery = family === "delivery";
+  const isVwap = family === "vwap";
   const isVolume = family === "volume";
   const isTrend = family === "trend";
   const isRsi = family === "oscillators";
   const isCandlestick = family === "candlestick";
   const isPriceAction = family === "price-action";
   const familyLabel = {
-    oscillators: "Overbought / Sold", delivery: "Delivery", volume: "Volume Based", ohlc: "OHLC",
+    vwap: "VWAP", oscillators: "Overbought / Sold", delivery: "Delivery", volume: "Volume Based", ohlc: "OHLC",
     trend: "Trend Indicator", "price-action": "Price Action", candlestick: "Candlestick Patterns",
   }[family];
   const savedKey = `jovado.technical-screener.${family}.saved.v1`;
@@ -159,6 +177,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   const activeTimeframe = selected ? selected.timeframe ?? "1D" : timeframe;
   const isGap = family === "ohlc" && !!selected && gapConditions.has(selected.condition);
   const isOrb = isPriceAction && selected?.condition === openingRange;
+  const isVolumeShocker = isVolume && selected?.condition === volumeShocker;
   const isDeliveryActivity = isDelivery && selected?.condition === deliveryActivity;
   const supportsHourly = isRsi || isPriceAction || isCandlestick;
   const isHourly = supportsHourly && !isOrb && activeTimeframe === "1H";
@@ -167,8 +186,8 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   const comparisonCondition = selected?.condition === previousDayHighBreakout
     ? stockezeePreviousDayHigh : selected?.condition;
   const rsiPeriod = selectedCard?.period ?? 14;
-  const sessionLabel = isOrb ? "INTRADAY" : isHourly ? "1H CLOSE" : "EOD";
-  const columns = isOrb ? orbColumns : isCandlestick ? candleColumns : isRsi ? rsiColumns(rsiPeriod) : isDelivery
+  const sessionLabel = isVwap ? "15M CLOSE" : isOrb || isVolumeShocker ? "INTRADAY" : isHourly ? "1H CLOSE" : "EOD";
+  const columns = isVwap ? vwapColumns : isOrb ? (selected?.volumeShocker ? [...orbColumns, relativeVolumeColumn] : orbColumns) : isVolumeShocker ? volumeShockerColumns : isCandlestick ? candleColumns : isRsi ? rsiColumns(rsiPeriod) : isDelivery
     ? isDeliveryActivity ? deliveryActivityColumns
       : selected?.condition === deliveryAbove20d ? [...deliveryColumns, weightedDeliveryColumn]
       : deliveryColumns
@@ -189,7 +208,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
   const [symbolSearch, setSymbolSearch] = useState("");
   const [status, setStatus] = useState("MATCH");
   const [quantityOnly, setQuantityOnly] = useState(true);
-  const [sort, setSort] = useState<{ key: Metric; descending: boolean }>({ key: isRsi ? "rsi" : isDelivery ? "delivery_pct" : isVolume ? "cmf" : isTrend ? "trend_value" : "change_pct", descending: true });
+  const [sort, setSort] = useState<{ key: Metric; descending: boolean }>({ key: isVwap ? "close" : isRsi ? "rsi" : isDelivery ? "delivery_pct" : isVolume ? "cmf" : isTrend ? "trend_value" : "change_pct", descending: true });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const groups = Array.from(new Set(cards?.map(card => card.group)));
@@ -234,7 +253,10 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     const query = new URLSearchParams({ condition: selected.condition, index_name: selected.index });
     if (isGap && selected.eqOnly) query.set("eq_only", "true");
     if (supportsHourly && !isOrb) query.set("timeframe", activeTimeframe);
-    if (isOrb) query.set("opening_minutes", selected.openingMinutes ?? "15");
+    if (isOrb) {
+      query.set("opening_minutes", selected.openingMinutes ?? "15");
+      if (selected.volumeShocker) query.set("volume_shocker", "true");
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     async function load(first: boolean) {
@@ -249,13 +271,13 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
           setError(err instanceof Error ? err.message : "Results could not load.");
         }
       } finally {
-        if ((isHourly || isOrb) && !controller.signal.aborted) timer = setTimeout(() => void load(false), 60_000);
+        if ((isHourly || isOrb || isVolumeShocker || isVwap) && !controller.signal.aborted) timer = setTimeout(() => void load(false), 60_000);
       }
     }
 
     void load(true);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [selected, refresh, family, supportsHourly, isHourly, isOrb, isGap, activeTimeframe]);
+  }, [selected, refresh, family, supportsHourly, isHourly, isOrb, isVolumeShocker, isGap, isVwap, activeTimeframe]);
 
   const rows = useMemo(() => (data?.rows ?? [])
     .filter(row => (status === "ALL" || (isDeliveryActivity && status === "DATA_REQUIRED"
@@ -293,7 +315,9 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     if (isTrend && sort.key === "trend_reference" && !cards?.find(card => card.id === settings.condition)?.reference_label) {
       setSort({ key: "trend_value", descending: true });
     }
-    if (isVolume && sort.key === "cmf") {
+    if (isVolume && settings.condition === volumeShocker) {
+      setSort({ key: "relative_volume", descending: true });
+    } else if (isVolume && (sort.key === "cmf" || isVolumeShocker)) {
       setSort({ key: "cmf", descending: !/selling|bearish/.test(settings.condition) });
     }
     if (isPriceAction && (settings.condition === openingRange) !== isOrb) {
@@ -328,16 +352,16 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     if (!selectedCard || !data) return;
     const quote = (value: string | number | null | undefined) => `"${String(value ?? "").replaceAll('"', '""')}"`;
     const csv = [
-      ["Symbol", "Signal date", ...(supportsHourly && !isOrb ? ["Timeframe", "Candle close time"] : []),
+      ["Symbol", "Signal date", ...((supportsHourly && !isOrb || isVwap) ? ["Timeframe", "Candle close time"] : []),
         ...(isOrb ? ["Opening range minutes", "Candle close time", "Direction"] : []),
-        "Condition", "Universe", ...(isGap ? ["NSE series"] : []), ...(!isDelivery && !isOrb ? ["Reference from", "Reference to"] : []),
+        "Condition", "Universe", ...(isGap ? ["NSE series"] : []), ...(!isDelivery && !isOrb && !isVwap ? ["Reference from", "Reference to"] : []),
         ...columns.map(([, label]) => label),
         ...(isDelivery ? ["Weighted 5D Delivery %", "Weighted 15D Delivery %", "Valid prior sessions", "NSE quantity prior sessions", "Session quantity source"] : []),
         ...(isDeliveryActivity ? ["JOVADO status", "StockeZee quantity match", "StockeZee percentage match"] : []),
         "Status", "Reason"],
-      ...rows.map(row => [row.symbol, data.as_of_date, ...(supportsHourly && !isOrb ? [activeTimeframe, data.as_of_time] : []),
+      ...rows.map(row => [row.symbol, data.as_of_date, ...((supportsHourly && !isOrb || isVwap) ? [isVwap ? "15m" : activeTimeframe, data.as_of_time] : []),
         ...(isOrb ? [selected?.openingMinutes ?? "15", data.as_of_time, row.direction] : []),
-        selectedCard.title, selected?.index || "All stocks", ...(isGap ? [selected?.eqOnly ? "EQ" : "All eligible"] : []), ...(!isDelivery && !isOrb ? [data.reference_from, data.reference_to] : []),
+        selectedCard.title, selected?.index || "All stocks", ...(isGap ? [selected?.eqOnly ? "EQ" : "All eligible"] : []), ...(!isDelivery && !isOrb && !isVwap ? [data.reference_from, data.reference_to] : []),
         ...columns.map(([key]) => row[key]),
         ...(isDelivery ? [row.weighted_delivery_5, row.weighted_delivery_15, row.regular_delivery_observations, row.official_prior_delivery_observations, row.session_delivery_quantity_source] : []),
         ...(isDeliveryActivity ? [row.outside_jovado_universe ? "OUTSIDE_UNIVERSE" : row.jovado_status ?? row.status,
@@ -347,7 +371,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8;" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    const interval = isOrb ? `-${selected?.openingMinutes ?? "15"}m` : isHourly ? "-1h" : "";
+    const interval = isVwap ? "-15m" : isOrb ? `-${selected?.openingMinutes ?? "15"}m` : isHourly ? "-1h" : "";
     anchor.download = `${family}-${selectedCard.id}${interval}-${data.as_of_date}.csv`;
     anchor.click();
     URL.revokeObjectURL(url);
@@ -364,7 +388,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
       }}>
         <h4>{card.title}</h4><p>{card.description}</p>
         <div className={styles.badges}><span>{settings.index || card.group}</span>{card.id === openingRange && <span>{settings.openingMinutes ?? "15"} min</span>}{settings.eqOnly && <span>EQ only</span>}</div>
-        <div className={styles.cardFooter}><strong>View matching stocks <span aria-hidden="true">›</span></strong><small>NSE · {card.id === openingRange ? "INTRADAY" : settings.timeframe === "1H" ? "1H CLOSE" : "EOD"}</small></div>
+        <div className={styles.cardFooter}><strong>View matching stocks <span aria-hidden="true">›</span></strong><small>NSE · {isVwap ? "15M CLOSE" : card.id === openingRange || card.id === volumeShocker ? "INTRADAY" : settings.timeframe === "1H" ? "1H CLOSE" : "EOD"}</small></div>
       </button>
       <button type="button" className={styles.star} aria-pressed={isSaved} aria-label={`${isSaved ? "Unsave" : "Save"} ${card.title}`} onClick={() => toggleSaved(settings)}>{isSaved ? "★" : "☆"}</button>
     </article>;
@@ -381,7 +405,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     {cards && !selectedCard && <>
       <div className={styles.heading}>
         <div><p className={styles.eyebrow}>TECHNICAL SCREENERS · NSE · {sessionLabel}</p><h2>{savedOnly ? `Saved ${familyLabel} screeners` : `${familyLabel} Screener`}</h2>
-          <p className={styles.secondary}>{isRsi ? "Screen NSE stocks for momentum extremes, crossovers and swing rejections with RSI 14 or RSI Fast 7." : isTrend ? "Scan completed NSE sessions for MACD, ADX, Supertrend, Awesome Oscillator and Rate of Change signals." : isDelivery ? "Compare NSE delivery participation, volume and price across completed sessions." : isVolume
+          <p className={styles.secondary}>{isVwap ? "Find stocks crossing session VWAP on a completed 15-minute candle." : isRsi ? "Screen NSE stocks for momentum extremes, crossovers and swing rejections with RSI 14 or RSI Fast 7." : isTrend ? "Scan completed NSE sessions for MACD, ADX, Supertrend, Awesome Oscillator and Rate of Change signals." : isDelivery ? "Compare NSE delivery participation, volume and price across completed sessions." : isVolume
             ? "Screen completed NSE sessions for CMF 21 buying pressure, selling pressure, zero-line crosses and confirmed divergences."
             : isCandlestick ? "Find candle formations on completed NSE candles."
               : isPriceAction ? "Find narrow ranges and breakouts on completed candles."
@@ -429,6 +453,8 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
             onChange={event => open({ ...selected, openingMinutes: event.target.value as OpeningMinutes })}>
             <option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option>
           </select></label>}
+          {isOrb && <label><input type="checkbox" checked={Boolean(selected.volumeShocker)}
+            onChange={event => open({ ...selected, volumeShocker: event.target.checked })} /> Volume Shocker ≥2×</label>}
           {isReversal && supportsEarly && <label>Reversal stage
             <select value={selected.condition} onChange={event => open({ ...selected, condition: event.target.value })}>
               <option value={reversal}>Confirmed</option>
@@ -471,9 +497,11 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
             {rows.slice(offset, offset + pageSize).map(row => <tr key={row.symbol}>
               <td><Link href={`/research/stock-profile/${encodeURIComponent(row.symbol)}`}>{row.symbol}</Link></td>
               {columns.map(([key, , render]) => <td className={styles.number} key={key}>{render(row)}</td>)}
-              <td><details><summary>{row.stockezee_match ? (row.jovado_status === "MATCH" ? "JOVADO + StockeZee" : "StockeZee match") : row.direction ? `${row.direction} opening range` : row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
-                {row.stockezee_match && row.jovado_status === "DATA_REQUIRED" && <p>JOVADO delivery data unavailable.</p>}
+              <td><details><summary>{row.stockezee_match ? (row.jovado_status === "MATCH" ? "JOVADO + StockeZee" : "StockeZee match") : row.direction && row.status === "MATCH" ? `${row.direction} opening range` : row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
+                {row.stockezee_match && row.jovado_status === "DATA_REQUIRED" && <p>JOVADO {isDeliveryActivity ? "delivery data" : "candle data"} unavailable.</p>}
                 {row.reason && <p>{row.reason}</p>}
+                {row.opening_range_source && <p>Opening range from {row.opening_range_source}</p>}
+                {row.volume_as_of && <p>Volume observed {hourlyClock.format(new Date(row.volume_as_of))} IST · {row.relative_volume_sessions ?? 0} history sessions</p>}
                 {row.signal_candles && <ul aria-label="Candle values, oldest first">
                   {row.signal_candles.map(candle => <li key={candle.date}>
                     <strong>{isHourly ? `${hourlyClock.format(new Date(candle.date))} IST` : candle.date}</strong>{" · "}
@@ -522,7 +550,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         </>}
       </div>
       <details className={styles.method}><summary>About this calculation</summary>
-        <p>{isRsi
+        <p>{isVwap ? "Session VWAP is estimated from completed 15-minute candles using (High + Low + Close) ÷ 3, weighted by traded volume. The calculation restarts at the session open." : isRsi
           ? isHourly
             ? `Hourly RSI ${rsiPeriod} uses Wilder smoothing on 120 completed Upstox candle closes. Results refresh every minute while this page is visible.`
             : `Daily RSI ${rsiPeriod} uses Wilder smoothing and up to 120 completed NSE sessions. For recently listed stocks, the calculation starts at listing when enough closes are available.`
@@ -530,14 +558,15 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
           ? "Calculations use up to 150 completed NSE daily candles. Divergences use two candles on each side to confirm a price pivot and compare with the preceding pivot within 20 sessions."
           : isDelivery
           ? "Delivery quantities use the stored NSE daily cash file. Where historical NSE quantity is unavailable, the estimate uses traded volume × delivery percentage ÷ 100."
-
+          : isVolumeShocker
+            ? "Compares current cumulative volume with volume at the same time of day, using at least five complete historical sessions. Uses the same coverage as Home Unusual volume."
           : isVolume
             ? "CMF 21 is the sum of money flow volume divided by total traded volume over 21 completed sessions. Pressure bands use the stated JOVADO thresholds. A divergence compares CMF at two price pivots. Each pivot needs two completed candles on both sides, and the preceding pivot must be within 20 sessions."
-            : isOrb ? "Upstox minute candles supply the opening high and low and the latest completed close. Results refresh every minute while this page is visible."
+            : isOrb ? "Upstox minute candles supply the opening range and the latest completed close. An available completed Upstox 15-minute candle fills an incomplete 15-minute opening range. The optional volume filter uses the current relative-volume observation."
               : isHourly ? "Uses completed 1H candles with verified open, high, low and close. Results refresh every minute while this page is visible."
-              : isCandlestick ? "The Scan and Research screens use the same JOVADO candlestick rules. Only patterns ending on the latest stored daily candle qualify."
+              : isCandlestick ? "Daily results include JOVADO patterns and available StockeZee matches from the same session. The Details column identifies StockeZee matches. Candle values shown here come from JOVADO."
                 : "OHLC values come from the stored NSE daily cash file. All scheduled sessions in a reference window are required."}</p>
-        <p>{isDeliveryActivity ? "The quantity shortlist includes JOVADO ratios of 1.5× or higher and available StockeZee quantity matches for the same session. All delivery matches also includes percentage matches. The 20D figures use the same 20 valid prior regular sessions." : isRsi ? "Crossovers compare the latest completed candle with the preceding completed candle. Missing closes are shown as Not evaluated." : isTrend ? "Crossovers compare the latest completed session with the previous session. Missing or invalid required candles are shown as Not evaluated." : isVolume ? "The latest CMF window includes the signal session. Missing required price or volume is shown as Not evaluated." : "Baselines exclude the current session. Missing required observations are reported separately from failed conditions."}</p>
+        <p>{isVwap ? "A crossover compares each of the last two completed candles with its own VWAP reading. Incomplete candle history is shown as Not evaluated." : isDeliveryActivity ? "The quantity shortlist includes JOVADO ratios of 1.5× or higher and available StockeZee quantity matches for the same session. All delivery matches also includes percentage matches. The 20D figures use the same 20 valid prior regular sessions." : isRsi ? "Crossovers compare the latest completed candle with the preceding completed candle. Missing closes are shown as Not evaluated." : isTrend ? "Crossovers compare the latest completed session with the previous session. Missing or invalid required candles are shown as Not evaluated." : isVolume ? "The latest CMF window includes the signal session. Missing required price or volume is shown as Not evaluated." : "Baselines exclude the current session. Missing required observations are reported separately from failed conditions."}</p>
       </details>
     </>}
   </section>;

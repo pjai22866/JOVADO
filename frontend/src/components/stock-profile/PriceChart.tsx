@@ -12,6 +12,7 @@ import {
   type MouseEventParams,
 } from "lightweight-charts";
 import { researchPaneLayout } from "@/lib/research-chart-layout";
+import { formatDisplayDate } from "@/lib/date-format";
 import { getStockProfileChart } from "@/lib/api";
 import { ComparisonPane } from "./ComparisonPane";
 import { IndicatorCheckbox } from "@/components/ui/IndicatorCheckbox";
@@ -20,6 +21,7 @@ import { DrawingPersistenceStatus } from "@/components/charts/DrawingPersistence
 import { useDrawingTools } from "@/components/charts/useDrawingTools";
 import type { ChartBar, ChartJumpTarget, ChartTimeframe } from "@/types/stock-profile";
 import type { CanonicalChartSeries } from "@/lib/research-v2-adapter";
+import type { RelativeStrengthReport } from "@/types/research-v2";
 
 const TIMEFRAMES: { value: ChartTimeframe; label: string }[] = [
   { value: "1d", label: "1D" },
@@ -54,6 +56,7 @@ function readThemeColors() {
     accent: v("--accent", "#0F766E"),
     rsi: v("--chart-rsi", "#2563EB"),
     rsiBand: v("--chart-rsi-upper", "#94A3B8"),
+    relativeStrength: v("--chart-ema50", "#A78BFA"),
     volumeUp: v("--chart-volume-up", "#22D3EE"),
     volumeDown: v("--chart-volume-down", "#FB923C"),
     volumeAverage: v("--chart-volume-ma", "#E2E8F0"),
@@ -78,6 +81,8 @@ export function PriceChart({
   jumpTarget,
   onExitComparison,
   initialSeries,
+  relativeStrength,
+  expectedDailySession,
   stretch = false,
 }: {
   symbol: string;
@@ -85,6 +90,8 @@ export function PriceChart({
   jumpTarget?: ChartJumpTarget | null;
   onExitComparison?: () => void;
   initialSeries?: CanonicalChartSeries;
+  relativeStrength?: RelativeStrengthReport | null;
+  expectedDailySession?: string | null;
   stretch?: boolean;
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -105,6 +112,8 @@ export function PriceChart({
   const timeframe: ChartTimeframe = jumpTarget ? "1d" : preferredTimeframe;
   const [fetched, setFetched] = useState<{ key: string; bars: ChartBar[] | null; error: string | null }>({ key: "", bars: null, error: null });
   const [showRsi, setShowRsi] = useState(true);
+  const [showRelativeStrength, setShowRelativeStrength] = useState(false);
+  const [benchmarkKey, setBenchmarkKey] = useState<"market" | "sector">("market");
   const [overlays, setOverlays] = useState<Record<OverlayKey, boolean>>({
     ema_9: false,
     ema_20: false,
@@ -208,7 +217,21 @@ export function PriceChart({
   // derived above while a comparison is active, leaving the saved choice
   // untouched for when the user exits comparison mode.
 
-  // All panes are created in display order: Price, Volume, then RSI.
+  const selectedBenchmark = relativeStrength?.[benchmarkKey];
+  const benchmarkLabel = benchmarkKey === "market" ? "Nifty 50" : selectedBenchmark?.benchmark_symbol ?? "Sector Index";
+  const relativeFrame = selectedBenchmark?.timeframes.find((frame) => frame.timeframe === "D");
+  const relativeLine = showRelativeStrength && timeframe === "1d" && !jumpTarget && relativeFrame?.status === "READY"
+    ? relativeFrame.daily_line
+    : undefined;
+  const latestRelativePoint = relativeLine?.at(-1);
+  const relativeIsStale = latestRelativePoint && expectedDailySession && latestRelativePoint.date < expectedDailySession;
+  const relativeStatus = timeframe !== "1d"
+    ? "Relative Strength is available on the daily chart."
+    : relativeFrame?.quality_flags.includes("latest_daily_closes_unaligned")
+      ? "Awaiting matching confirmed closes for the latest session."
+      : relativeFrame?.reason ?? `Confirmed daily data unavailable for ${benchmarkLabel}.`;
+
+  // Create panes in display order so optional indicators never leave gaps.
   // Sparse pane indices are clamped by lightweight-charts, so calculate
   // contiguous indices before creating series (including when RSI is off).
   useEffect(() => {
@@ -245,7 +268,7 @@ export function PriceChart({
     setDrawingContainer(containerRef.current);
 
     const hasVolume = bars.some((b) => b.volume !== null);
-    const paneLayout = researchPaneLayout(hasVolume, showRsi);
+    const paneLayout = researchPaneLayout(hasVolume, showRsi, Boolean(relativeLine?.length));
     if (hasVolume) {
       const volumePaneIndex = paneLayout.volume!;
       const volumeSeries = chart.addSeries(
@@ -302,10 +325,28 @@ export function PriceChart({
       rsiRef.current = null;
     }
 
+    if (relativeLine?.length && paneLayout.relativeStrength !== null) {
+      const relativeSeries = chart.addSeries(
+        LineSeries,
+        {
+          color: colors.relativeStrength,
+          lineWidth: 2,
+          priceLineVisible: false,
+          title: `RS vs ${benchmarkLabel}`,
+          priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+        },
+        paneLayout.relativeStrength,
+      );
+      relativeSeries.setData(relativeLine.map(({ date, value }) => ({ time: date, value: Number(value) })));
+      relativeSeries.createPriceLine({ price: 100, color: colors.rsiBand, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
+    }
+
     const panes = chart.panes();
     panes[0]?.setStretchFactor(paneLayout.priceWeight);
     if (paneLayout.volume !== null) panes[paneLayout.volume]?.setStretchFactor(paneLayout.volumeWeight);
     if (paneLayout.rsi !== null) panes[paneLayout.rsi]?.setStretchFactor(paneLayout.rsiWeight);
+
+    if (paneLayout.relativeStrength !== null) panes[paneLayout.relativeStrength]?.setStretchFactor(paneLayout.relativeStrengthWeight);
 
     chart.timeScale().fitContent();
 
@@ -326,7 +367,7 @@ export function PriceChart({
       setSeriesApi(null);
       setDrawingContainer(null);
     };
-  }, [bars, showRsi]);
+  }, [bars, showRsi, relativeLine, benchmarkLabel]);
 
   // Overlay toggles (EMA/VWAP/Bollinger): add/remove individual lines on
   // the existing chart instance, without recreating candles/RSI/volume.
@@ -388,7 +429,7 @@ export function PriceChart({
         }
       });
     }
-  }, [bars, overlays]);
+  }, [bars, chartApi, overlays]);
 
   // Re-theme the chart in place when the user toggles light/dark — the
   // series were created with a snapshot of the colors, so this only needs
@@ -437,7 +478,7 @@ export function PriceChart({
         setExpanded(false);
       }
       if (event.key !== "Tab") return;
-      const controls = wrapperRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]');
+      const controls = wrapperRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), [tabindex="0"]');
       if (!controls?.length) return;
       const first = controls[0], last = controls[controls.length-1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
@@ -504,7 +545,7 @@ export function PriceChart({
   const prevBar = bars && displayBarIndex !== null && displayBarIndex > 0 ? bars[displayBarIndex - 1] : null;
   const displayChangePct = displayBar && prevBar ? ((displayBar.close - prevBar.close) / prevBar.close) * 100 : null;
 
-  const activeIndicatorCount = (showRsi ? 1 : 0) + Object.values(overlays).filter(Boolean).length;
+  const activeIndicatorCount = Number(showRsi) + Number(showRelativeStrength) + Object.values(overlays).filter(Boolean).length;
 
   const isComparing = Boolean(jumpTarget) && Boolean(bars);
 
@@ -574,6 +615,17 @@ export function PriceChart({
                     style={{ borderColor: "var(--border)", backgroundColor: "var(--surface)" }}
                   >
                     <IndicatorCheckbox label="RSI" checked={showRsi} onChange={() => setShowRsi((v) => !v)} />
+                    {relativeStrength !== undefined && (
+                      <IndicatorCheckbox
+                        label="Relative Strength"
+                        checked={showRelativeStrength}
+                        onChange={() => {
+                          setShowRelativeStrength((active) => !active);
+                          if (!showRelativeStrength) setTimeframe("1d");
+                          setIndicatorsOpen(false);
+                        }}
+                      />
+                    )}
                     <div className="my-1 border-t" style={{ borderColor: "var(--border)" }} />
                     {OVERLAY_TOGGLES.map((o) => (
                       <IndicatorCheckbox
@@ -602,6 +654,28 @@ export function PriceChart({
               </div>
             </div>
           </div>
+
+          {showRelativeStrength && (
+            <div className="mb-2 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs" style={{ color: "var(--text-secondary)" }}>
+              <label className="flex items-center gap-2">
+                RS benchmark
+                <select
+                  value={benchmarkKey}
+                  onChange={(event) => setBenchmarkKey(event.target.value === "sector" ? "sector" : "market")}
+                  className="rounded-md border px-2 py-1"
+                  style={{ backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text-primary)" }}
+                >
+                  <option value="market">Nifty 50</option>
+                  <option value="sector">Sector Index</option>
+                </select>
+              </label>
+              <span role="status">
+                {latestRelativePoint
+                  ? `${benchmarkLabel} · ${Number(latestRelativePoint.value).toFixed(2)} · Base 100 · Confirmed ${formatDisplayDate(latestRelativePoint.date)}${relativeIsStale ? " · Latest session pending" : ""}`
+                  : relativeStatus}
+              </span>
+            </div>
+          )}
 
           {error && (
             <p className="text-sm" style={{ color: "var(--down-text)" }}>
@@ -650,7 +724,7 @@ export function PriceChart({
 
           {bars && (
             <div className="mt-1 flex shrink-0 flex-wrap items-center justify-center gap-2 text-xs">
-              <span className="mr-auto text-xs" style={{color:"var(--text-secondary)"}}>Price → Volume{showRsi ? " → RSI" : ""}{expanded ? " · Esc to return" : ""}</span>
+              <span className="mr-auto text-xs" style={{color:"var(--text-secondary)"}}>Price → Volume{showRsi ? " → RSI" : ""}{latestRelativePoint ? " → RS" : ""}{expanded ? " · Esc to return" : ""}</span>
               <button onClick={() => handleZoom(1.25)} className="rounded-full px-3 py-1" style={toggleButtonStyle(false)} title="Zoom out">
                 −
               </button>

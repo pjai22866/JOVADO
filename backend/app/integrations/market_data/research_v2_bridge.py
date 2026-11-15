@@ -78,6 +78,7 @@ class AcquiredResearchSnapshot(ContractModel):
     market_session_state: MarketSessionState
     acquisitions: tuple[ResearchTimeframeAcquisition, ...]
     session_window: SessionWindowMetadata | None = None
+    expected_daily_session: date | None = None
 
 
 _TIMEFRAME_MAP = {
@@ -481,6 +482,10 @@ class UpstoxResearchSnapshotService:
         )
         daily_calendar = self._session_policy.calendar(normalized_symbol, calendar, daily_finality=True, instrument_type=source_instrument.instrument_type) if calendar is not None else None
         continuous_calendar = self._session_policy.calendar(normalized_symbol, calendar, instrument_type=source_instrument.instrument_type) if calendar is not None else None
+        expected_daily_session = next(
+            (session.trading_date for session in reversed(daily_calendar.sessions) if session.closes_at <= as_of),
+            None,
+        ) if daily_calendar is not None else None
         return AcquiredResearchSnapshot(
             snapshot=convert_raw_acquisition_snapshot(
                 frozen.analysis_input,
@@ -489,5 +494,6 @@ class UpstoxResearchSnapshotService:
             ),
             market_session_state=market_session_state(as_of, continuous_calendar),
             acquisitions=_acquisitions(frozen),
+            expected_daily_session=expected_daily_session,
             session_window=next((s.session_window for s in frozen.analysis_input.series if s.timeframe == SourceTimeframe.FIFTEEN_MINUTES), None),
         )

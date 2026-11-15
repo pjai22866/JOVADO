@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from app.api import technical_screener
+from app.api.technical_screener import _volume_shocker_row
 from app.domains.technical_screener.ohlc import Candle, evaluate_ohlc
 from app.domains.technical_screener.hourly import HALF_HOUR, IST, MINUTE, combine_half_hours
 from app.domains.technical_screener.patterns import (
@@ -12,6 +13,7 @@ from app.domains.technical_screener.patterns import (
     PRICE_ACTION_CONDITIONS, evaluate_opening_range,
 )
 from app.services.bulk_hourly_close_sync import _due_captures
+from app.services.opening_range_sync import OPENING_RANGE_DURATION, opening_range_record
 
 
 def candle(open_, high, low, close, day=11, volume=100):
@@ -72,6 +74,34 @@ def test_orb_reports_actual_bounds_and_requires_the_opening_window():
     assert evaluate_opening_range(opening, candle(103, 104, 97, 99))["direction"] == "Below"
     assert evaluate_opening_range([opening[0], None], candle(109, 114, 108, 112))["status"] == "DATA_REQUIRED"
     assert evaluate_opening_range(opening, candle(109, 114, 108, 112, volume=0))["status"] == "DATA_REQUIRED"
+
+
+def test_orb_falls_back_to_completed_exact_opening_bar():
+    start = datetime(2026, 11, 12, 9, 15, tzinfo=IST)
+    opening = candle(105, 110, 102, 108)
+    data = {"ts": start, "open": 105, "high": 110, "low": 102, "close": 108, "volume": 100}
+    closed = start + OPENING_RANGE_DURATION
+    assert opening_range_record([data], "ABC", start, closed) is None
+    assert opening_range_record([{**data, "ts": closed}], "ABC", start, closed + MINUTE) is None
+    assert opening_range_record([{**data, "volume": 0}], "ABC", start, closed + MINUTE) is None
+    assert opening_range_record([data], "ABC", start, closed + MINUTE)["high"] == opening.high
+
+    latest = candle(109, 114, 108, 112)
+    fallback = evaluate_opening_range([None], latest, opening)
+    assert (fallback["status"], fallback["range_high"], fallback["opening_range_source"]) == (
+        "MATCH", 110, "Upstox 15m candle",
+    )
+    assert evaluate_opening_range([None], None, opening)["status"] == "DATA_REQUIRED"
+    verified = evaluate_opening_range([opening], latest, candle(105, 115, 102, 108))
+    assert verified["range_high"] == 110 and verified["opening_range_source"] == "1m candles"
+
+
+def test_volume_shocker_requires_five_sessions_and_uses_inclusive_threshold():
+    sample = {"relative_volume": 2.0, "relative_volume_sessions": 5}
+    assert _volume_shocker_row(sample)["status"] == "MATCH"
+    assert _volume_shocker_row({**sample, "relative_volume": 1.99})["status"] == "NO_MATCH"
+    assert _volume_shocker_row({**sample, "relative_volume_sessions": 4})["status"] == "DATA_REQUIRED"
+    assert _volume_shocker_row(None)["status"] == "DATA_REQUIRED"
 
 
 def test_hourly_capture_requests_both_halves_and_keeps_the_terminal_minute():

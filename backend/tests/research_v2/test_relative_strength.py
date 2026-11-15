@@ -1,6 +1,7 @@
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.domains.research_v2.contracts import (
@@ -72,6 +73,13 @@ def test_ratio_normalization_and_relative_return_use_exact_price_ratio() -> None
 
     assert daily.current_ratio == Decimal("1.0909")
     assert daily.normalized_index == Decimal("109.0909")
+    assert [point.date for point in daily.daily_line] == [
+        candle.trading_date for candle in stock.timeframes[2].confirmed_candles
+    ]
+    assert [point.value for point in daily.daily_line] == [
+        Decimal("100"), Decimal("100.9901"), Decimal("101.9608"),
+        Decimal("103.8462"), Decimal("107.4766"), Decimal("109.0909"),
+    ]
     assert daily.performance[0].stock_return_pct == Decimal("20.0000")
     assert daily.performance[0].benchmark_return_pct == Decimal("10.0000")
     assert daily.performance[0].relative_return_pct == Decimal("9.0909")
@@ -135,12 +143,13 @@ def test_new_listing_history_is_provisional_and_still_analyzed() -> None:
     assert "provisional_relative_strength_history" in daily.quality_flags
 
 
-def test_missing_benchmark_timestamp_is_not_forward_filled() -> None:
+@pytest.mark.parametrize("missing_index", [5, -1])
+def test_missing_benchmark_timestamp_is_not_forward_filled(missing_index: int) -> None:
     stock = _snapshot("STOCK", list(range(100, 112)))
     benchmark = _snapshot("NIFTY50", [100.0] * 12)
     frames = list(benchmark.timeframes)
     daily = frames[2]
-    removed = daily.confirmed_candles[5]
+    removed = daily.confirmed_candles[missing_index]
     remaining = tuple(item for item in daily.confirmed_candles if item.candle_id != removed.candle_id)
     frames[2] = daily.model_copy(
         update={
@@ -158,6 +167,12 @@ def test_missing_benchmark_timestamp_is_not_forward_filled() -> None:
 
     assert result.aligned_candles == 11
     assert "unaligned_stock_candles:1" in result.quality_flags
+    if missing_index == -1:
+        assert not result.daily_line
+        assert "latest_daily_closes_unaligned" in result.quality_flags
+    else:
+        assert len(result.daily_line) == 11
+        assert removed.trading_date not in {point.date for point in result.daily_line}
 
 
 def test_adjustment_mode_mismatch_is_invalid_not_silently_compared() -> None:
@@ -179,6 +194,7 @@ def test_developing_relative_strength_is_preview_only() -> None:
         _market(_snapshot("NIFTY50", [100.0] * 12)),
     ).market.timeframes[2]
 
+    assert with_preview.daily_line == without_preview.daily_line
     assert with_preview.current_ratio == without_preview.current_ratio
     assert with_preview.direction == without_preview.direction
     assert with_preview.developing_pulse is not None

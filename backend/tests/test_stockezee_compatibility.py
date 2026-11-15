@@ -105,3 +105,46 @@ def test_audit_snapshot_is_available_only_for_its_dated_session(monkeypatch):
     assert "20MICRONS" in symbols
     with pytest.raises(stockezee.StockeZeeError):
         stockezee.stockezee_reference_list("stockezee_previous_day_high", date(2026, 11, 12))
+
+
+def test_daily_candlestick_reference_checks_pattern_and_session(monkeypatch):
+    monkeypatch.setattr(stockezee, "_candlestick_payload", lambda: {
+        "bullish engulfing": [{"candle_date": "2026-11-11", "symbol_name": " infy "}],
+    })
+    assert stockezee.stockezee_candlestick_symbols("bullish_engulfing", date(2026, 11, 11)) == {"INFY"}
+    with pytest.raises(stockezee.StockeZeeError, match="2026-11-12"):
+        stockezee.stockezee_candlestick_symbols("bullish_engulfing", date(2026, 11, 12))
+    with pytest.raises(stockezee.StockeZeeError, match="no dated list"):
+        stockezee.stockezee_candlestick_symbols("shooting_star", date(2026, 11, 11))
+
+
+@pytest.mark.parametrize("index", [None, "Nifty 50"])
+def test_daily_candlestick_includes_reference_matches_without_losing_jovado_matches(monkeypatch, index):
+    session = date(2026, 11, 11)
+    monkeypatch.setattr(technical_screener, "_daily_ohlc_results", lambda *args, **kwargs: {
+        "as_of_date": session,
+        "rows": [
+            {"symbol": "BOTH", "status": "MATCH"},
+            {"symbol": "LOCAL", "status": "MATCH"},
+            {"symbol": "REFERENCE", "status": "NO_MATCH"},
+            {"symbol": "MISSING", "status": "DATA_REQUIRED"},
+        ],
+    })
+
+    def reference(condition, day):
+        assert (condition, day) == ("doji", session)
+        return {"BOTH", "REFERENCE", "OUTSIDE"}
+
+    monkeypatch.setattr(technical_screener, "stockezee_candlestick_symbols", reference)
+    result = technical_screener.candlestick_results("doji", index, None)
+    rows = {row["symbol"]: row for row in result["rows"]}
+    matched = {symbol for symbol, row in rows.items() if row["status"] == "MATCH"}
+    expected = {"BOTH", "LOCAL", "REFERENCE"}
+    if index is None:
+        expected.add("OUTSIDE")
+        assert rows["OUTSIDE"]["close"] is None
+    assert matched == expected
+    assert rows["REFERENCE"]["jovado_status"] == "NO_MATCH"
+    assert rows["BOTH"]["stockezee_match"] is True
+    assert result["coverage"]["needs_data"] == 1
+    assert result["coverage"]["matches"] == len(expected)

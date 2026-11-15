@@ -7,7 +7,9 @@ import { groupUniverseIndices } from "@/lib/screener-library";
 import { getSmaResults, type SmaResponse, type SmaSettings, type SmaTimeframe } from "@/lib/technical-screener";
 import { SMA_GROUPS, cardsForTimeframe, cardForSettings, filterSortSmaRows, type SmaCard, type SortKey } from "@/lib/sma-cards";
 import { EodScreenerSection } from "./EodScreenerSection";
+import { CustomDailySection } from "./CustomDailySection";
 import { CustomSmaSection } from "./CustomSmaSection";
+import { RelativeStrengthSection } from "./RelativeStrengthSection";
 import { StockeZeeAudit } from "./StockeZeeAudit";
 import styles from "./screener-library.module.css";
 
@@ -19,11 +21,11 @@ const families = [
   ["price-action", "Price Action", "Narrow ranges and breakouts"], ["candlestick", "Candlestick Patterns", "Candle formations"],
   ["fibonacci", "Fibonacci", "Retracement levels"], ["vwap", "VWAP", "Volume-weighted price"],
   ["pivot", "Pivot Point", "Pivot levels"], ["overlay", "Overlay", "Bands, SAR and Ichimoku"],
-  ["trend", "Trend Indicator", "Trend and momentum"], ["volume", "Volume Based", "Volume and money flow"],
+  ["trend", "Trend Indicator", "Trend and momentum"], ["relative-strength", "Relative Strength", "Stock and sector leaders"], ["volume", "Volume Based", "Volume and money flow"],
   ["delivery", "Delivery", "Delivery participation"], ["oscillators", "Overbought / Sold", "RSI and oscillators"],
 ];
 const familyCounts: Record<string, number | undefined> = {
-  ohlc: 26, "price-action": 10, candlestick: 16, trend: 34, delivery: 13, volume: 10, oscillators: 17,
+  "relative-strength": 2, ohlc: 26, "price-action": 10, candlestick: 16, trend: 34, delivery: 13, vwap: 2, volume: 11, oscillators: 17,
 };
 const price = (value?: number | null) => value == null ? "—" : value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const signature = (s: SmaSettings) => JSON.stringify([
@@ -42,6 +44,7 @@ function validSaved(value: unknown): value is SmaSettings {
 
 export function ScreenerLibrarySection() {
   const [tab, setTab] = useState<Tab>("Technical");
+  const [legacySmaOpen, setLegacySmaOpen] = useState(false);
   const [family, setFamily] = useState("sma");
   const [view, setView] = useState<"library" | "results">("library");
   const [settings, setSettings] = useState<SmaSettings>(initial);
@@ -73,7 +76,7 @@ export function ScreenerLibrarySection() {
   const maCross = settings.condition.startsWith("ma_");
   const near = settings.condition.startsWith("near_");
   const eodFamily = family === "delivery" || family === "ohlc" || family === "volume" || family === "oscillators" ||
-    family === "price-action" || family === "candlestick" || family === "trend" ? family : null;
+    family === "price-action" || family === "candlestick" || family === "trend" || family === "vwap" ? family : null;
   const showResults = view === "results" && (tab === "Technical" || tab === "Saved") && family === "sma";
 
   useEffect(() => {
@@ -168,10 +171,15 @@ export function ScreenerLibrarySection() {
         )}
         {tab === "StockeZee Audit" && <StockeZeeAudit />}
         {tab === "Fundamental" && <div className={styles.panel}><h3>Fundamental screeners — later phase</h3><p className={styles.secondary}>Valuation, growth and financial health follow the technical categories.</p><Link className={styles.action} href="/research/stock-profile">Open Research →</Link></div>}
-        {tab === "Custom" && <CustomSmaSection indices={indices} indicesError={indicesError}/> }
+        {(tab === "Custom" || tab === "Saved") && <CustomDailySection indices={indices} indicesError={indicesError} savedOnly={tab === "Saved"} />}
+        {tab === "Custom" && <details className={styles.method} onToggle={event => setLegacySmaOpen(event.currentTarget.open)}>
+          <summary>Existing SMA custom filters</summary>
+          {legacySmaOpen && <CustomSmaSection indices={indices} indicesError={indicesError} />}
+        </details>}
         {(tab === "Technical" || tab === "Saved") && eodFamily &&
           <EodScreenerSection key={`${eodFamily}:${tab}`} family={eodFamily} indices={indices} indicesError={indicesError} savedOnly={tab === "Saved"}/>}
-        {tab === "Technical" && family !== "sma" && !eodFamily && <div className={styles.panel}><p className={styles.eyebrow}>COMING NEXT</p><h2>{families.find(([id]) => id === family)?.[1]}</h2><p className={styles.secondary}>This family will be added after its conditions, settings and data coverage are verified.</p><button type="button" onClick={() => setFamily("sma")}>Browse SMA screeners</button></div>}
+        {tab === "Technical" && family === "relative-strength" && <RelativeStrengthSection />}
+        {tab === "Technical" && family !== "sma" && family !== "relative-strength" && !eodFamily && <div className={styles.panel}><p className={styles.eyebrow}>COMING NEXT</p><h2>{families.find(([id]) => id === family)?.[1]}</h2><p className={styles.secondary}>This family will be added after its conditions, settings and data coverage are verified.</p><button type="button" onClick={() => setFamily("sma")}>Browse SMA screeners</button></div>}
         {(tab === "Technical" || tab === "Saved") && family === "sma" && view === "library" && <>
           <div className={styles.heading}><div><p className={styles.eyebrow}>TECHNICAL SCREENERS · NSE · {isHourly ? "1H CLOSE" : "END-OF-DAY"}</p><h2>{tab === "Saved" ? "Saved SMA screeners" : "SMA Screener"}</h2><p className={styles.secondary}>Choose a named condition. Open its card to see matching stocks.</p></div><span className={styles.source}>{tab === "Saved" ? saved.length : cards.length} conditions · {tab === "Saved" ? "Daily and 1H" : timeframeLabel}</span></div>
           {tab === "Technical" && <><div className={styles.toolbar}><label className={styles.grow}>Search screeners<input aria-label="Search SMA screeners" placeholder="Try ‘65 SMA’ or ‘cross above’…" value={librarySearch} onChange={event => setLibrarySearch(event.target.value)}/></label><label>Screener group<select aria-label="SMA screener group" value={group} onChange={event => setGroup(event.target.value)}><option value="">All groups</option>{SMA_GROUPS.map(g => <option key={g.id} value={g.id}>{g.label}</option>)}</select></label><label>Signal profile<select aria-label="SMA signal profile" value={signal} onChange={event => setSignal(event.target.value)}><option value="">All profiles</option><option>Bullish</option><option>Bearish</option></select></label><label className={styles.check}><input type="checkbox" checked={savedOnly} onChange={event => setSavedOnly(event.target.checked)}/>Saved only</label></div><p className={styles.secondary}>SMA periods: {isHourly ? "10, 20, 50, 100, 200" : "5, 10, 15, 20, 50, 65, 100, 200"}. Two-SMA crossover conditions are grouped separately below.</p>{!displayedCards.length && <p className={styles.empty}>No conditions match these filters.</p>}{SMA_GROUPS.map(g => {

@@ -35,3 +35,60 @@ export function getCustomSmaResults(settings: CustomSmaSettings, signal: AbortSi
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings), signal,
   });
 }
+
+export type RelativeStrengthScan = {
+  expected_date: string | null;
+  as_of_date: string | null;
+  start_date: string | null;
+  latest_benchmark_date: string | null;
+  latest_stock_date: string | null;
+  reason: string | null;
+  coverage: SmaResponse["coverage"] & { sectors_evaluated: number };
+  sectors: { name: string; rs_vs_nifty: number | null; reason: string | null }[];
+  rows: {
+    symbol: string;
+    rank: number | null;
+    rs_vs_nifty: number | null;
+    sector_rs: Record<string, number | null>;
+    status: SmaRow["status"];
+    reason: string | null;
+  }[];
+};
+
+export function getRelativeStrengthScan(signal: AbortSignal): Promise<RelativeStrengthScan> {
+  return apiFetch("/api/technical-screener/relative-strength", { signal });
+}
+
+export type DailyMode = "AND" | "OR";
+export type DailyRule = {
+  family: string;
+  condition: string;
+  period?: number;
+  long_period?: number;
+  proximity_pct?: number;
+  threshold?: number;
+  eq_only?: boolean;
+};
+export type DailyGroup = { mode: DailyMode; rules: DailyRule[] };
+export type CustomDailySettings = { mode: DailyMode; groups: DailyGroup[]; index_name: string };
+export type DailyCondition = {
+  id: string; title?: string; label?: string; description?: string; parameter?: "rsi" | "relative";
+};
+export type DailyCatalog = { periods: number[]; families: { id: string; label: string; conditions: DailyCondition[] }[] };
+type DailyStatus = SmaRow["status"];
+export type RuleCheck = [DailyStatus, string | null, Record<string, string | number>];
+export type CustomDailyResult = Omit<SmaResponse, "universe" | "status" | "rows"> & {
+  latest_stored_date: string | null;
+  reason: string | null;
+  rows: { symbol: string; status: DailyStatus; checks: RuleCheck[] }[];
+};
+
+export function getCustomDailyCatalog(signal: AbortSignal): Promise<DailyCatalog> {
+  return apiFetch("/api/technical-screener/custom/daily/catalog", { signal });
+}
+
+export function getCustomDailyResults(settings: CustomDailySettings, signal: AbortSignal): Promise<CustomDailyResult> {
+  return apiFetch("/api/technical-screener/custom/daily", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings), signal,
+  });
+}

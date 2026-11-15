@@ -9,6 +9,9 @@ test('pane indices stay contiguous as optional data/RSI change',()=>{
   assert.equal(researchPaneLayout(true,false).rsi,null);
   assert.equal(researchPaneLayout(true,false).volume,1);
   assert.equal(researchPaneLayout(false,false).volume,null);
+  assert.equal(researchPaneLayout(true,true,true).relativeStrength,3);
+  assert.equal(researchPaneLayout(true,false,true).relativeStrength,2);
+  assert.equal(researchPaneLayout(false,false,true).relativeStrength,1);
   assert.ok(researchPaneLayout(true,true).priceWeight > researchPaneLayout(true,true).volumeWeight);
 });
 
