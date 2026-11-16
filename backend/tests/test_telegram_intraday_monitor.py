@@ -191,6 +191,8 @@ def test_stable_rotation_sent_and_no_repeat(monkeypatch):
         monitor.monitor_once(Mock(), 'token', NOW+timedelta(minutes=minutes))
     assert send.call_count == 1
     assert send.call_args.kwargs['category'] == 'INTRADAY_SECTOR_ROTATION'
+    assert send.call_args.kwargs['photo'].startswith(b'\x89PNG\r\n\x1a\n')
+    assert 'Sector Rotation Alert' in send.call_args.kwargs['message']
     assert send.call_args.args[2].group_enabled
 
 
@@ -266,3 +268,22 @@ def test_live_watchlist_changes_never_go_to_family_and_are_deduplicated(monkeypa
     assert monitor.live_watchlist_changes(Mock(),'unused',policy,NOW)
     assert not monitor.live_watchlist_changes(Mock(),'unused',policy,NOW)
     assert len(sent)==1 and 'Above Vwap' in sent[0]['message']
+
+
+
+def test_sector_photo_retry_keeps_the_original_key_and_image(monkeypatch):
+    send = Mock(side_effect=[dict(sent=1, skipped=0, failed=1), dict(sent=1, skipped=1, failed=0)])
+    monkeypatch.setattr(monitor, '_deliver_event', send)
+    state = {}
+    monitor.queue_event(state, scope='live:day', category='INTRADAY_SECTOR_ROTATION',
+                        signature='a', message='Fallback text', now=NOW)
+    state['pending'].update(caption='Sector Rotation Alert', rotation_image={
+        'quote_as_of': NOW.isoformat(), 'nifty_change_pct': 0.25,
+        'rows': [], 'changes': [{'name': 'Nifty IT', 'from': 'WEAK', 'to': 'INLINE'}],
+    })
+    assert not monitor.deliver_pending(None, 'token', None, state, NOW)
+    assert monitor.deliver_pending(None, 'token', None, state, NOW+timedelta(minutes=5))
+    before, after = (call.kwargs for call in send.call_args_list)
+    assert before == after
+    assert before['photo'].startswith(b'\x89PNG\r\n\x1a\n')
+    assert before['message'] == 'Sector Rotation Alert'

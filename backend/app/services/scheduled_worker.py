@@ -10,6 +10,9 @@ JOBS={
     'weekly':(71840302,'app.services.market_reports'),
     'monthly':(71840303,'app.engines.data.jobs.refresh_monthly_returns'),
     'fno':(71840304,'app.engines.data.jobs.upstox_fno_candles'),
+    'opening':(71840305,'app.services.opening_pulse'),
+    'hourly-pulse':(71840306,'app.services.hourly_pulse'),
+    'home-market-map':(71840307,'app.services.home_market_map'),
 }
 
 

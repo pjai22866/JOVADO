@@ -22,10 +22,11 @@ class TelegramBotClient:
             raise TelegramBotError("Telegram bot token is not configured.")
         self._base_url = f"https://api.telegram.org/bot{token.strip()}"
 
-    def _request(self, endpoint: str, payload: dict[str, Any] | None = None, *, timeout_seconds: float = 12.0, _rate_limit_retry: bool = True) -> Any:
+    def _request(self, endpoint: str, payload: dict[str, Any] | None = None, *, timeout_seconds: float = 12.0, files: dict[str, tuple[str, bytes, str]] | None = None, _rate_limit_retry: bool = True) -> Any:
         try:
             with httpx.Client(timeout=timeout_seconds) as client:
-                response = client.post(f"{self._base_url}/{endpoint}", json=payload)
+                url = f"{self._base_url}/{endpoint}"
+                response = client.post(url, data=payload, files=files) if files else client.post(url, json=payload)
         except httpx.HTTPError as exc:
             raise TelegramBotError("Telegram could not be reached. Check your internet connection and try again.") from exc
 
@@ -37,7 +38,7 @@ class TelegramBotClient:
             delay = (body.get('parameters') or {}).get('retry_after')
             if isinstance(delay, (int, float)) and 0 <= delay <= 60:
                 time.sleep(delay + 0.1)
-                return self._request(endpoint, payload, timeout_seconds=timeout_seconds, _rate_limit_retry=False)
+                return self._request(endpoint, payload, timeout_seconds=timeout_seconds, files=files, _rate_limit_retry=False)
         if not response.is_success or not body.get("ok"):
             raise TelegramBotError(str(body.get("description") or "Telegram rejected the request."))
         return body.get("result")
@@ -125,6 +126,30 @@ class TelegramBotClient:
             payload["reply_markup"] = reply_markup
         result = self._request("sendMessage", payload)
         return str(result.get("message_id")) if isinstance(result, dict) and result.get("message_id") is not None else None
+
+    def send_photo(self, chat_id: str, photo: bytes, caption: str) -> str | None:
+        result = self._request(
+            "sendPhoto", {"chat_id": chat_id, "caption": caption},
+            files={"photo": ("jovado-morning-brief.png", photo, "image/png")}, timeout_seconds=30,
+        )
+        return str(result["message_id"]) if isinstance(result, dict) and result.get("message_id") is not None else None
+
+    def send_photo_album(self, chat_id: str, photos: tuple[bytes, ...], caption: str) -> str | None:
+        if not 2 <= len(photos) <= 10:
+            raise ValueError("A Telegram photo album must contain 2–10 images")
+        from json import dumps
+
+        media = [{"type":"photo", "media":f"attach://page{i}"} for i in range(1,len(photos)+1)]
+        media[0]["caption"] = caption
+        files = {f"page{i}": (f"jovado-hourly-{i}.png", photo, "image/png")
+                 for i, photo in enumerate(photos, 1)}
+        result = self._request("sendMediaGroup", {"chat_id":chat_id,"media":dumps(media)},
+                               files=files, timeout_seconds=45)
+        if not isinstance(result,list) or len(result) != len(photos) or not all(
+            isinstance(row,dict) and row.get("message_id") is not None for row in result
+        ):
+            raise TelegramBotError("Telegram did not acknowledge all album pages")
+        return str(result[0]["message_id"])
 
     def send_ephemeral_message(
         self,

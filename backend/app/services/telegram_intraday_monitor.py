@@ -11,6 +11,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta
 import hashlib
 import json
+import logging
 import math
 import time
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from app.db.base import SessionLocal, engine
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 from app.engines.data.upstox.candles import NotConnectedError
 from app.engines.data.upstox.quotes import fetch_quotes, quote_timestamp
+from app.services.home_radar import opportunity_radar
 from app.services.market_data_freshness import INDIA_TIME, latest_completed_market_date
 from app.services.telegram_alerts import _deliver_event, get_or_create_market_pulse_policy
 
@@ -30,6 +32,8 @@ COOLDOWN_SECONDS = 900
 CONFIRMATIONS = 2
 RELATIVE_THRESHOLD_PP = 0.35  # Same leading/lagging boundary as the Indices radar.
 LOCK_ID = 71840223
+SECTOR_STOCK_LIMIT = 6
+log = logging.getLogger(__name__)
 
 
 def session_at(now: datetime):
@@ -106,9 +110,9 @@ def morning_plan(db, today, as_of) -> dict:
     cached = load_state(db,scope)
     if cached:
         return cached
-    sent = db.execute(text('''SELECT 1 FROM india.telegram_deliveries WHERE event_key=:key
+    sent = db.execute(text('''SELECT 1 FROM india.telegram_deliveries WHERE event_key IN (:key,:brief)
         AND category='MARKET_PULSE_MAP' AND status='SENT' LIMIT 1'''),
-        {"key":f"market-pulse-morning:{today}:1"}).scalar()
+        {"key":f"market-pulse-morning:{today}:1", "brief":f"market-pulse-morning:{today}:brief"}).scalar()
     if not sent or as_of is None:
         return {}
     report = db.execute(text('''SELECT payload FROM india.market_reports WHERE report_kind='DAILY'
@@ -161,6 +165,7 @@ def shared_live_snapshot(db, now: datetime):
         as_of,_=latest_completed_market_date(now)
         plan=morning_plan(db,now.astimezone(INDIA_TIME).date(),as_of)
         rows=[]
+        movement = {r['name']:r for r in (value.get('movement') or {}).get('sectors',[])}
         for sector in (value.get('sectors') or {}).get('all',[]):
             at=quote_timestamp(sector.get('as_of'))
             if not at or not 0<=(now-at).total_seconds()<=120 or abs((at-stamp).total_seconds())>60:continue
@@ -175,14 +180,18 @@ def shared_live_snapshot(db, now: datetime):
                 if not ts or not 0<=(now-ts).total_seconds()<=120 or abs((ts-stamp).total_seconds())>60:continue
                 if rel is None or (stock.get('turnover_proxy') or 0)<10000000 or (stock.get('price') or 0)<20:continue
                 if label=='LEADING' and rel<=0 or label=='WEAK' and rel>=0:continue
-                members.append({'symbol':stock['symbol'],'change_pct':stock['change_pct'],'relative_pp':rel})
+                members.append({'symbol':stock['symbol'],'change_pct':stock['change_pct'],'relative_pp':rel,
+                                'above_vwap':stock.get('above_vwap'),'relative_volume':stock.get('relative_volume')})
             rows.append({'name':sector['index_name'],'change_pct':sector['change_pct'],'relative_pp':relative,
                 'label':label,'quote_time':at.isoformat(),'morning':plan.get('labels',{}).get(sector['index_name']),
-                'stocks':sorted(members,key=lambda r:r['relative_pp'],reverse=label=='LEADING')[:2]})
+                'stocks':sorted(members,key=lambda r:r['relative_pp'],reverse=label=='LEADING')[:SECTOR_STOCK_LIMIT],
+                'move_15m':movement.get(sector['index_name'],{}).get('move_15m'),
+                'advances':sector.get('advances'),'declines':sector.get('declines')})
         if not rows:return None
         return {'status':'READY','checked_at':now.isoformat(),'quote_as_of':stamp.isoformat(),
             'daily_as_of':str(as_of),'nifty_change_pct':nifty['change_pct'],'rows':rows,'issues':[],
-            'morning_plan':plan,'source':'Shared desktop collector'}
+            'morning_plan':plan,'source':'Shared desktop collector','breadth':{k:value.get(k) for k in ('covered','advances','declines')},
+            'radar':opportunity_radar(value['stocks']) if value.get('covered') and value.get('stocks') else None}
     except Exception:return None
 
 
@@ -242,7 +251,7 @@ def live_snapshot(db, now: datetime) -> dict:
             if (sector['label']=='LEADING' and relative<=0) or (sector['label']=='WEAK' and relative>=0):
                 continue
             stocks.append({'symbol':item['symbol'],'change_pct':round(change_pct(quote),2),'relative_pp':round(relative,2)})
-        sector['stocks']=sorted(stocks,key=lambda row:row['relative_pp'],reverse=sector['label']=='LEADING')[:2]
+        sector['stocks']=sorted(stocks,key=lambda row:row['relative_pp'],reverse=sector['label']=='LEADING')[:SECTOR_STOCK_LIMIT]
     return {'status':'READY' if rows else 'UNAVAILABLE','checked_at':local.isoformat(),'quote_as_of':nifty['quote_time'],
         'daily_as_of':str(as_of),'nifty_change_pct':round(change_pct(nifty),2),'rows':rows,'issues':issues,'morning_plan':plan}
 
@@ -283,7 +292,7 @@ def render_live(snapshot: dict, *, changed: list[str] | None = None) -> str:
             lines.append(f"• {row['name']} {row['change_pct']:+.2f}% · vs Nifty {row['relative_pp']:+.2f}pp")
             if row.get('morning'):
                 lines.append('  '+('✅ Morning plan holding' if row['morning']==label else '⚠️ Against the morning plan'))
-            lines.append('  '+(' · '.join(f"{stock['symbol']} {stock['change_pct']:+.2f}%" for stock in row['stocks']) or 'Live stock confirmation unavailable'))
+            lines.append('  '+(' · '.join(f"{stock['symbol']} {stock['change_pct']:+.2f}%" for stock in row['stocks'][:2]) or 'Live stock confirmation unavailable'))
     if changed:
         neutral=[row['name'] for row in snapshot['rows'] if row['name'] in changed and row['label']=='INLINE']
         if neutral: lines.append('\n🟡 Lost relative edge: '+', '.join(neutral))
@@ -318,7 +327,17 @@ def deliver_pending(db, token, policy, state: dict, now: datetime) -> bool:
     if not pending: return False
     if now.timestamp()-pending['created']>600:
         state.pop('pending');return False
-    result=_deliver_event(db,token,policy,event_key=pending['key'],category=pending['category'],message=pending['message'])
+    photo = None
+    if pending.get('rotation_image') is not None:
+        from app.services.sector_rotation_image import render_sector_rotation
+
+        try:
+            photo = render_sector_rotation(pending['rotation_image'])
+        except (KeyError, TypeError, ValueError, OSError):
+            log.exception('Sector rotation image failed to render; using the saved text alert')
+    message = pending.get('caption', pending['message']) if photo else pending['message']
+    result=_deliver_event(db,token,policy,event_key=pending['key'],category=pending['category'],message=message,
+                          **({'photo':photo} if photo else {}))
     if not result['failed'] and result['sent']+result['skipped']>0:
         state['last_sent']=now.timestamp();state['last_signature']=pending['signature'];state.pop('pending')
         return True
@@ -360,6 +379,34 @@ def live_watchlist_changes(db,token,policy,now):
     return sent
 
 
+def _attach_stock_opening_range(db, sectors, snapshot, now):
+    """Reuse the ORB screener against only the stocks shown in this alert."""
+    from app.api.technical_screener import _opening_range_results
+
+    symbols = {stock['symbol'] for sector in sectors for stock in sector.get('stocks',[])}
+    if not symbols:
+        return
+    quote_time = quote_timestamp(snapshot.get('quote_as_of'))
+    if not quote_time:
+        return
+    try:
+        with db.begin_nested():
+            results = _opening_range_results(db,None,15,now,restrict_symbols=symbols)
+    except Exception:
+        log.warning('Opening range checks unavailable for sector alert',exc_info=True)
+        return
+    end = quote_timestamp(results.get('as_of_time'))
+    if not end or results.get('as_of_date') != quote_time.astimezone(INDIA_TIME).date():
+        return
+    if not -60 <= (quote_time-end).total_seconds() <= 180:
+        return
+    directions = {r['symbol']:r['direction'] for r in results['rows'] if r['status']=='MATCH'}
+    for sector in sectors:
+        for stock in sector.get('stocks',[]):
+            if direction := directions.get(stock['symbol']):
+                stock['opening_range'] = direction
+
+
 def monitor_once(db, token: str, now: datetime) -> dict:
     policy=get_or_create_market_pulse_policy(db)
     if not policy.enabled or not token: return {'status':'DISABLED'}
@@ -382,24 +429,46 @@ def monitor_once(db, token: str, now: datetime) -> dict:
     if snapshot['status'] != 'READY':
         # A failed feed or closed session must never retry a live notification.
         if state.get('pending'):
-            state['changed'] = sorted(set(state.get('changed', [])) | {
+            image_data = state['pending'].get('rotation_image') or {}
+            restore = {r['name']:r.get('from') for r in image_data.get('changes',[])}
+            restore.update(state.get('transition_from',{}))
+            state['transition_from'] = restore
+            state['changed'] = sorted(set(state.get('changed', [])) | set(restore) | {
                 name for name, label in state.get('confirmed', {}).items() if label != 'INLINE'})
         state.pop('pending', None)
     sent=deliver_pending(db,token,policy,state,now) if snapshot['status']=='READY' else False
     session=session_at(now)
     if snapshot['status']=='READY' and session and local>=session.opens_at+timedelta(minutes=15):
+        previous = state.get('confirmed',{})
         state,changed=observe(state,snapshot['rows'],now)
+        transitions = state.setdefault('transition_from',{})
+        for name in changed:
+            transitions.setdefault(name,previous.get(name))
         # Persist unreported transitions through cooldown, rather than lose them.
         waiting=set(state.get('changed',[]))|set(changed)
         state['changed']=sorted(waiting)
         fresh_rows=[row for row in snapshot['rows'] if state['confirmed'].get(row['name'])==row['label']]
         signature=hashlib.sha256(json.dumps({row['name']:row['label'] for row in fresh_rows},sort_keys=True).encode()).hexdigest()
         if waiting and not state.get('pending') and now.timestamp()-state.get('last_sent',0)>=COOLDOWN_SECONDS and signature!=state.get('last_signature'):
-            message=render_live({**snapshot,'rows':fresh_rows},changed=sorted(waiting))
-            queue_event(state,scope=scope,category='INTRADAY_SECTOR_ROTATION',signature=signature,message=message,now=now)
-            save_state(db,scope,state)  # Freeze retry text/key before any recipient receives it.
-            sent=deliver_pending(db,token,policy,state,now) or sent
-            state['changed']=[]
+            from app.services.sector_rotation_image import rotation_sectors
+
+            eligible = {r['name']:r for r in fresh_rows}
+            confirmed = [{'name':name,'from':transitions.get(name),'to':eligible[name]['label']}
+                         for name in sorted(waiting) if name in eligible]
+            if confirmed:
+                message=render_live({**snapshot,'rows':fresh_rows},changed=[r['name'] for r in confirmed])
+                queue_event(state,scope=scope,category='INTRADAY_SECTOR_ROTATION',signature=signature,message=message,now=now)
+                shown = deepcopy(rotation_sectors(fresh_rows))
+                _attach_stock_opening_range(db, shown, snapshot, now)
+                state['pending']['rotation_image'] = {**snapshot,'rows':shown,'changes':confirmed,
+                    'against_morning_plan':[r['name'] for r in fresh_rows if r.get('morning') and r['label'] in ('LEADING','WEAK') and r['label'] != r['morning']]}
+                quote_time = quote_timestamp(snapshot['quote_as_of']).astimezone(INDIA_TIME)
+                state['pending']['caption'] = f"JOVADO · Sector Rotation Alert\nQuotes as of {quote_time:%d %b %Y · %H:%M:%S} IST"
+                reported = {r['name'] for r in confirmed}
+                state['changed'] = sorted(waiting - reported)
+                state['transition_from'] = {k:v for k,v in transitions.items() if k not in reported}
+                save_state(db,scope,state)  # Freeze the payload/key before any recipient receives it.
+                sent=deliver_pending(db,token,policy,state,now) or sent
     save_state(db,scope,state)
     # Operational and watchlist details stay personal, never in the family group.
     personal=SimpleNamespace(personal_enabled=policy.personal_enabled,group_enabled=False)

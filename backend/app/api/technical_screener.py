@@ -530,11 +530,11 @@ def _latest_intraday_session(now):
     return session
 
 
-def _opening_range_results(db, index_name, opening_minutes, now, *, volume_shocker=False):
+def _opening_range_results(db, index_name, opening_minutes, now, *, volume_shocker=False, restrict_symbols=None):
     try:
         session = _latest_intraday_session(now)
         target = session.opens_at.date()
-        symbols = screen_universe(db, index_name, target)
+        symbols = sorted(restrict_symbols) if restrict_symbols is not None else screen_universe(db, index_name, target)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

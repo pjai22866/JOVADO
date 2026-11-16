@@ -66,6 +66,12 @@ telegram_command_runner="$runtime_scripts/run_telegram_command_listener.sh"
 intraday_monitor_runner="$runtime_scripts/run_telegram_intraday_monitor.sh"
 intraday_monitor_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.intraday-monitor.plist"
 morning_market_pulse_runner="$runtime_scripts/run_morning_market_pulse.sh"
+opening_pulse_runner="$runtime_scripts/run_opening_pulse.sh"
+hourly_pulse_runner="$runtime_scripts/run_hourly_pulse.sh"
+home_market_map_runner="$runtime_scripts/run_home_market_map.sh"
+home_market_map_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.home-market-map.plist"
+hourly_pulse_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.hourly-pulse.plist"
+opening_pulse_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.opening-pulse.plist"
 market_refresh_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.market-refresh.plist"
 weekly_market_report_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.weekly-market-report.plist"
 monthly_seasonality_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.monthly-seasonality-refresh.plist"
@@ -304,7 +310,8 @@ chmod 700 "$weekly_market_report_runner"
 chmod 700 "$monthly_seasonality_runner"
 chmod 700 "$fno_candle_refresh_runner"
 chmod 700 "$telegram_command_runner"
-rsync -a "$project_dir/scripts/run_telegram_intraday_monitor.sh" "$runtime_scripts/"
+rsync -a "$project_dir/scripts/run_telegram_intraday_monitor.sh" "$project_dir/scripts/run_opening_pulse.sh" "$project_dir/scripts/run_hourly_pulse.sh" "$project_dir/scripts/run_home_market_map.sh" "$runtime_scripts/"
+chmod 700 "$opening_pulse_runner" "$hourly_pulse_runner" "$home_market_map_runner"
 chmod 700 "$intraday_monitor_runner"
 chmod 700 "$morning_market_pulse_runner"
 chmod 700 "$runtime_root"
@@ -484,6 +491,98 @@ PLIST
   launchctl bootout "gui/$(id -u)" "$morning_market_pulse_launch_agent" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$morning_market_pulse_launch_agent" >/dev/null 2>&1 || \
     echo "JOVADO could not activate the morning Market Pulse+ schedule; it will retry on the next launch."
+
+  cat > "$opening_pulse_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jaimin.jovado.opening-pulse</string>
+  <key>ProgramArguments</key><array><string>$opening_pulse_runner</string></array>
+  <key>StartCalendarInterval</key><array>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>31</integer></dict>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>32</integer></dict>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>33</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/tmp/jovado-opening-pulse.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-opening-pulse.log</string>
+</dict></plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$opening_pulse_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$opening_pulse_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the Opening Pulse schedule; it will retry on the next launch."
+
+  cat > "$hourly_pulse_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jaimin.jovado.hourly-pulse</string>
+  <key>ProgramArguments</key><array><string>$hourly_pulse_runner</string></array>
+  <key>StartCalendarInterval</key><array>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>18</integer></dict>
+    <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>19</integer></dict>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>18</integer></dict>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>19</integer></dict>
+    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>18</integer></dict>
+    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>19</integer></dict>
+    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>18</integer></dict>
+    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>19</integer></dict>
+    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>18</integer></dict>
+    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>19</integer></dict>
+    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>18</integer></dict>
+    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>19</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/tmp/jovado-hourly-pulse.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-hourly-pulse.log</string>
+</dict></plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$hourly_pulse_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$hourly_pulse_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate Hourly Pulse data capture; it will retry on the next launch."
+
+  cat > "$home_market_map_launch_agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaimin.jovado.home-market-map</string>
+  <key>ProgramArguments</key><array><string>$home_market_map_runner</string></array>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>46</integer></dict>
+    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>47</integer></dict>
+    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>46</integer></dict>
+    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>47</integer></dict>
+    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>40</integer></dict>
+    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Hour</key><integer>16</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Hour</key><integer>16</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>17</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Hour</key><integer>18</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>20</integer></dict>
+    <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>15</integer></dict>
+    <dict><key>Hour</key><integer>21</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+  <key>StandardOutPath</key><string>/tmp/jovado-home-market-map.log</string>
+  <key>StandardErrorPath</key><string>/tmp/jovado-home-market-map.log</string>
+</dict></plist>
+PLIST
+  launchctl bootout "gui/$(id -u)" "$home_market_map_launch_agent" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$home_market_map_launch_agent" >/dev/null 2>&1 || \
+    echo "JOVADO could not activate the Home Market Map schedule; it will retry on the next launch."
 
   cat > "$weekly_market_report_launch_agent" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

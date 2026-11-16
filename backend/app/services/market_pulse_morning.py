@@ -12,7 +12,7 @@ from app.services.telegram_research_workflow import dispatch_weekend
 
 
 def maybe_morning_catchup(db, now):
-    """Bounded morning recovery, respecting per-recipient multipart delivery."""
+    """Bounded morning recovery, respecting per-recipient photo and legacy delivery."""
     local=now.astimezone(INDIA_TIME)
     if not (8*60+45<=local.hour*60+local.minute<10*60): return {'status':'OUTSIDE_RECOVERY_WINDOW'}
     from app.services.telegram_alerts import _is_nse_market_day, _eligible_recipients, get_or_create_market_pulse_policy
@@ -24,8 +24,12 @@ def maybe_morning_catchup(db, now):
     receivers=_eligible_recipients(db,policy)
     if not receivers: return {'status':'NO_RECIPIENTS'}
     prefix=f'market-pulse-morning:{local.date()}'
-    delivered={(r[0],r[1]) for r in db.execute(text("SELECT recipient_id,event_key FROM india.telegram_deliveries WHERE event_key=ANY(:keys) AND status='SENT'"),{'keys':[prefix+':1',prefix+':2',prefix+':status']})}
-    if all((r.recipient_id,prefix+':status') in delivered or all((r.recipient_id,prefix+f':{part}') in delivered for part in (1,2)) for r in receivers):
+    delivered={(r[0],r[1]) for r in db.execute(text("SELECT recipient_id,event_key FROM india.telegram_deliveries WHERE event_key=ANY(:keys) AND status='SENT'"),{'keys':[prefix+':brief',prefix+':1',prefix+':2',prefix+':status']})}
+    if all(
+        any((r.recipient_id, prefix+suffix) in delivered for suffix in (':brief', ':status'))
+        or all((r.recipient_id, prefix+f':{part}') in delivered for part in (1,2))
+        for r in receivers
+    ):
         return {'status':'ALREADY_DELIVERED'}
     with engine.connect() as lock:
         if not lock.execute(text('SELECT pg_try_advisory_lock(71840301)')).scalar(): return {'status':'ALREADY_RUNNING'}

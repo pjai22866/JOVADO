@@ -425,7 +425,7 @@ def _eligible_recipients(db: Session, policy: TelegramAlertPolicy) -> list[Teleg
 
 def _deliver_event(
     db: Session, token: str, policy: TelegramAlertPolicy, *, event_key: str, category: str, message: str,
-    recipient_ids: set[str] | None = None,
+    recipient_ids: set[str] | None = None, photo: bytes | None = None, album: tuple[bytes, ...] = (),
 ) -> dict[str, int]:
     recipients = _eligible_recipients(db, policy)
     if recipient_ids is not None:
@@ -461,7 +461,12 @@ def _deliver_event(
         delivery.attempted_at = datetime.now(timezone.utc)
         db.flush()
         try:
-            delivery.provider_message_id = client.send_message(recipient.chat_id, message)
+            if album:
+                delivery.provider_message_id = client.send_photo_album(recipient.chat_id, album, message)
+            elif photo is not None:
+                delivery.provider_message_id = client.send_photo(recipient.chat_id, photo, message)
+            else:
+                delivery.provider_message_id = client.send_message(recipient.chat_id, message)
             delivery.status = "SENT"
             delivery.delivered_at = datetime.now(timezone.utc)
             sent += 1
@@ -727,9 +732,8 @@ def dispatch_morning_market_pulse(
 ) -> dict[str, object]:
     """Deliver the user-approved 8:45 AM Market Pulse+ or an honest stale notice.
 
-    The morning schedule sends exactly one status for a market day: the two
-    fresh-data messages or one short pending-data message.  Event keys are
-    tied to the morning date, so launchd retries can never create duplicates.
+    Fresh completed market data generates one teal photo. Pending source data
+    still uses a short status so stale values never appear as verified.
     """
     local_now = (now or datetime.now(INDIA_TIME)).astimezone(INDIA_TIME)
     sent_on = local_now.date()
@@ -755,18 +759,12 @@ def dispatch_morning_market_pulse(
         return {"status": "STALE_STATUS_SENT", "freshness": freshness, "events": [outcome]}
 
     as_of = date.fromisoformat(str(freshness["latest_price_date"]))
-    result = _dispatch_market_pulse_for_completed_data(
-        db,
-        token,
-        policy,
-        as_of,
-        event_key_prefix=f"market-pulse-morning:{sent_on.isoformat()}",
-        morning_date=sent_on,
-    )
-    if result.get("status") == "SKIPPED":
-        # A fresh price date alone is insufficient when the derived sector
-        # report is missing. Still send the promised morning status.
-        pending = {**freshness, "reason": result.get("reason")}
+    report = latest_market_report("DAILY")
+    if (
+        not report or report.get("status") not in {"COMPLETED", "PARTIAL"}
+        or str(report.get("market_date")) != as_of.isoformat()
+    ):
+        pending = {**freshness, "reason": "The derived sector report is unavailable for the verified close."}
         outcome = _deliver_event(
             db, token, policy,
             event_key=f"market-pulse-morning:{sent_on.isoformat()}:status",
@@ -774,7 +772,17 @@ def dispatch_morning_market_pulse(
             message=_compose_market_pulse_stale_status(pending, sent_on),
         )
         return {"status": "STALE_STATUS_SENT", "freshness": pending, "events": [outcome]}
-    return result
+
+    from app.services.morning_brief_data import build_morning_brief
+    from app.services.morning_brief_image import render_morning_brief
+
+    photo = render_morning_brief(build_morning_brief(db, as_of, local_now, report), local_now)
+    caption = f"JOVADO · Morning market brief · {sent_on:%d-%m-%Y}\nNSE data: {as_of:%d-%m-%Y} close"
+    outcome = _deliver_event(
+        db, token, policy, event_key=f"market-pulse-morning:{sent_on.isoformat()}:brief",
+        category="MARKET_PULSE_MAP", message=caption, photo=photo,
+    )
+    return {"status": "READY", "market_date": as_of.isoformat(), "format": "photo", "events": [outcome]}
 
 
 def dispatch_gcd_cycle_alerts(db: Session, token: str | None, as_of: date) -> dict[str, object]:

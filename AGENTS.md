@@ -9,3 +9,8 @@
 - Ask Jaimin for explicit approval before implementing any JOVADO website change, including additions, edits, removals, rollbacks, deployments, and changes to website behavior.
 - If the request is ambiguous, ask for clarification and wait for the answer before starting implementation.
 - Requests to compare, verify, review, or report are read-only. Share findings in the chat or a requested report. Propose website changes separately and wait for approval before making them.
+
+## JOVADO report image design
+
+- Jaimin's default for new JOVADO report images is the approved Morning Market Brief visual style. Match its 1500 × 1620 px canvas, dark teal palette, typography, compact card grid, and spacing. Reuse the visual constants in `backend/app/services/morning_brief_image.py`.
+- Keep the most important reading and next focus visible at the top. Preserve each report's approved details and use additional same-size pages when needed.
