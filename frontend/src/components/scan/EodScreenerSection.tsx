@@ -221,7 +221,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
     apiFetch<{ families: { id: string; conditions: Card[]; hourly_conditions?: Card[] }[] }>("/api/technical-screener/catalog", { signal: controller.signal })
       .then(result => {
         const entry = result.families.find(item => item.id === family);
-        if (!entry) throw new Error(`${familyLabel} conditions are unavailable. Check that JOVADO is up to date.`);
+        if (!entry) throw new Error(`${familyLabel} conditions are unavailable. Check that TradON is up to date.`);
         if (!controller.signal.aborted) {
           setCards(entry.conditions);
           setHourlyCards(entry.hourly_conditions ?? null);
@@ -357,7 +357,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         "Condition", "Universe", ...(isGap ? ["NSE series"] : []), ...(!isDelivery && !isOrb && !isVwap ? ["Reference from", "Reference to"] : []),
         ...columns.map(([, label]) => label),
         ...(isDelivery ? ["Weighted 5D Delivery %", "Weighted 15D Delivery %", "Valid prior sessions", "NSE quantity prior sessions", "Session quantity source"] : []),
-        ...(isDeliveryActivity ? ["JOVADO status", "StockeZee quantity match", "StockeZee percentage match"] : []),
+        ...(isDeliveryActivity ? ["TradON status", "StockeZee quantity match", "StockeZee percentage match"] : []),
         "Status", "Reason"],
       ...rows.map(row => [row.symbol, data.as_of_date, ...((supportsHourly && !isOrb || isVwap) ? [isVwap ? "15m" : activeTimeframe, data.as_of_time] : []),
         ...(isOrb ? [selected?.openingMinutes ?? "15", data.as_of_time, row.direction] : []),
@@ -476,7 +476,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
         {indicesError && <p role="alert" className={styles.coverage}>{indicesError}</p>}
         <div className={styles.tableTools}>
           <label>Results<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
-            <option value="MATCH">Matches</option><option value="DATA_REQUIRED">{isDeliveryActivity ? "JOVADO not evaluated" : "Not evaluated"}</option><option value="ALL">All records</option>
+            <option value="MATCH">Matches</option><option value="DATA_REQUIRED">{isDeliveryActivity ? "TradON not evaluated" : "Not evaluated"}</option><option value="ALL">All records</option>
           </select></label>
           {isDeliveryActivity && status === "MATCH" && <label>Delivery view
             <select value={quantityOnly ? "quantity" : "all"} onChange={event => { setQuantityOnly(event.target.value === "quantity"); setPage(1); }}>
@@ -497,8 +497,8 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
             {rows.slice(offset, offset + pageSize).map(row => <tr key={row.symbol}>
               <td><Link href={`/research/stock-profile/${encodeURIComponent(row.symbol)}`}>{row.symbol}</Link></td>
               {columns.map(([key, , render]) => <td className={styles.number} key={key}>{render(row)}</td>)}
-              <td><details><summary>{row.stockezee_match ? (row.jovado_status === "MATCH" ? "JOVADO + StockeZee" : "StockeZee match") : row.direction && row.status === "MATCH" ? `${row.direction} opening range` : row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
-                {row.stockezee_match && row.jovado_status === "DATA_REQUIRED" && <p>JOVADO {isDeliveryActivity ? "delivery data" : "candle data"} unavailable.</p>}
+              <td><details><summary>{row.stockezee_match ? (row.jovado_status === "MATCH" ? "TradON + StockeZee" : "StockeZee match") : row.direction && row.status === "MATCH" ? `${row.direction} opening range` : row.status === "MATCH" ? "Matched" : row.status === "NO_MATCH" ? "Not matched" : "Not evaluated"}</summary>
+                {row.stockezee_match && row.jovado_status === "DATA_REQUIRED" && <p>TradON {isDeliveryActivity ? "delivery data" : "candle data"} unavailable.</p>}
                 {row.reason && <p>{row.reason}</p>}
                 {row.opening_range_source && <p>Opening range from {row.opening_range_source}</p>}
                 {row.volume_as_of && <p>Volume observed {hourlyClock.format(new Date(row.volume_as_of))} IST · {row.relative_volume_sessions ?? 0} history sessions</p>}
@@ -541,7 +541,7 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
           <p className={styles.coverage}>NSE {sessionLabel} · {data.as_of_time
             ? `${hourlyClock.format(new Date(data.as_of_time))} IST${data.as_of_duration_minutes === 55 ? " (Muhurat 55-minute close)" : ""}`
             : data.as_of_date ?? "No completed candle"} · {data.local_coverage
-              ? `JOVADO evaluated ${data.local_coverage.evaluated} of ${data.local_coverage.total} · ${data.local_coverage.matches} local matches · ${data.local_coverage.needs_data} locally not evaluated · ${data.coverage.matches} combined matches`
+              ? `TradON evaluated ${data.local_coverage.evaluated} of ${data.local_coverage.total} · ${data.local_coverage.matches} local matches · ${data.local_coverage.needs_data} locally not evaluated · ${data.coverage.matches} combined matches`
               : `${data.coverage.evaluated} of ${data.coverage.total} evaluated · ${data.coverage.matches} matches · ${data.coverage.needs_data} not evaluated`}</p>
           {data.reference_from && <p className={styles.coverage}>{isHourly ? "Reference candle closes" : "Reference sessions"} · {isHourly && data.reference_to
             ? `${hourlyClock.format(new Date(data.reference_from))} to ${hourlyClock.format(new Date(data.reference_to))} IST`
@@ -561,12 +561,12 @@ export function EodScreenerSection({ family, indices, indicesError, savedOnly }:
           : isVolumeShocker
             ? "Compares current cumulative volume with volume at the same time of day, using at least five complete historical sessions. Uses the same coverage as Home Unusual volume."
           : isVolume
-            ? "CMF 21 is the sum of money flow volume divided by total traded volume over 21 completed sessions. Pressure bands use the stated JOVADO thresholds. A divergence compares CMF at two price pivots. Each pivot needs two completed candles on both sides, and the preceding pivot must be within 20 sessions."
+            ? "CMF 21 is the sum of money flow volume divided by total traded volume over 21 completed sessions. Pressure bands use the stated TradON thresholds. A divergence compares CMF at two price pivots. Each pivot needs two completed candles on both sides, and the preceding pivot must be within 20 sessions."
             : isOrb ? "Upstox minute candles supply the opening range and the latest completed close. An available completed Upstox 15-minute candle fills an incomplete 15-minute opening range. The optional volume filter uses the current relative-volume observation."
               : isHourly ? "Uses completed 1H candles with verified open, high, low and close. Results refresh every minute while this page is visible."
-              : isCandlestick ? "Daily results include JOVADO patterns and available StockeZee matches from the same session. The Details column identifies StockeZee matches. Candle values shown here come from JOVADO."
+              : isCandlestick ? "Daily results include TradON patterns and available StockeZee matches from the same session. The Details column identifies StockeZee matches. Candle values shown here come from TradON."
                 : "OHLC values come from the stored NSE daily cash file. All scheduled sessions in a reference window are required."}</p>
-        <p>{isVwap ? "A crossover compares each of the last two completed candles with its own VWAP reading. Incomplete candle history is shown as Not evaluated." : isDeliveryActivity ? "The quantity shortlist includes JOVADO ratios of 1.5× or higher and available StockeZee quantity matches for the same session. All delivery matches also includes percentage matches. The 20D figures use the same 20 valid prior regular sessions." : isRsi ? "Crossovers compare the latest completed candle with the preceding completed candle. Missing closes are shown as Not evaluated." : isTrend ? "Crossovers compare the latest completed session with the previous session. Missing or invalid required candles are shown as Not evaluated." : isVolume ? "The latest CMF window includes the signal session. Missing required price or volume is shown as Not evaluated." : "Baselines exclude the current session. Missing required observations are reported separately from failed conditions."}</p>
+        <p>{isVwap ? "A crossover compares each of the last two completed candles with its own VWAP reading. Incomplete candle history is shown as Not evaluated." : isDeliveryActivity ? "The quantity shortlist includes TradON ratios of 1.5× or higher and available StockeZee quantity matches for the same session. All delivery matches also includes percentage matches. The 20D figures use the same 20 valid prior regular sessions." : isRsi ? "Crossovers compare the latest completed candle with the preceding completed candle. Missing closes are shown as Not evaluated." : isTrend ? "Crossovers compare the latest completed session with the previous session. Missing or invalid required candles are shown as Not evaluated." : isVolume ? "The latest CMF window includes the signal session. Missing required price or volume is shown as Not evaluated." : "Baselines exclude the current session. Missing required observations are reported separately from failed conditions."}</p>
       </details>
     </>}
   </section>;

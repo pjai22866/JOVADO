@@ -25,7 +25,8 @@ import httpx
 
 from app.domains.research_v2.nse_calendar import build_nse_capital_market_calendar
 
-CATALOG = 'https://www.nseindia.com/api/daily-reports?key=FO'
+CATALOG = 'https://www.nseindia.in/api/daily-reports?key=FO'
+ARCHIVE = 'https://archives.nseindia.com/archives'
 INTERVAL = 900
 MAX_BYTES = 2 * 1024 * 1024
 _lock = threading.Lock()
@@ -68,9 +69,13 @@ def parse_ban(raw, expected):
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines or len(raw) > MAX_BYTES:
         raise ValueError('Empty or oversized ban file')
-    header = re.fullmatch(r'Securities in Ban For Trade Date (\d{2}-[A-Za-z]{3}-\d{4}):?', lines[0], re.I)
+    header = re.fullmatch(r'Securities in Ban For Trade Date (\d{2}-[A-Za-z]{3}-\d{4})(?::\s*(NIL)?)?', lines[0], re.I)
     if not header or _date(header[1]) != expected:
         raise ValueError('Ban effective trade date mismatch')
+    if header[2]:
+        if len(lines) != 1:
+            raise ValueError('Conflicting empty ban declaration')
+        return []
     if len(lines) == 1:
         raise ValueError('Empty membership needs an explicit NIL declaration')
     symbols = []
@@ -125,7 +130,7 @@ def parse_mwpl(raw, expected):
 
 def _download(client, url):
     parsed = urlsplit(url)
-    if parsed.scheme != 'https' or parsed.hostname not in {'www.nseindia.com', 'nsearchives.nseindia.com'} or parsed.username or parsed.password:
+    if parsed.scheme != 'https' or parsed.hostname not in {'www.nseindia.in', 'www.nseindia.com', 'archives.nseindia.com', 'nsearchives.nseindia.com'} or parsed.username or parsed.password:
         raise ValueError('Unapproved official source URL')
     with client.stream('GET', url) as response:
         response.raise_for_status()
@@ -155,43 +160,57 @@ def _save_source(root, name, raw, url):
     return {'url': url, 'sha256': checksum, 'archive_file': filename}
 
 
+def _read_dated_report(client, meta, directory, name):
+    archive_url = f'{ARCHIVE}/{directory}/{name}'
+    if meta:
+        url = meta.get('filePath', '') + name
+        if url != archive_url:
+            try:
+                return _download(client, url), url
+            except (httpx.HTTPError, ValueError):
+                pass
+    return _download(client, archive_url), archive_url
+
+
 def collect(now=None, root=None):
     """One bounded run. Daily ban publication is authoritative, not a threshold guess."""
     now = now or datetime.now(timezone.utc)
     root = root or archive_root()
     target, reference, prior = session_dates(now)
     with httpx.Client(timeout=15, follow_redirects=False, headers={'User-Agent': 'Mozilla/5.0', 'Accept': '*/*'}) as client:
-        catalog_raw = _download(client, CATALOG)
-        catalog = json.loads(catalog_raw)
-        reports = [row for key in ('CurrentDay', 'PreviousDay', 'FutureDay') for row in catalog.get(key, [])]
+        sources = {}
+        reports = []
+        try:
+            catalog_raw = _download(client, CATALOG)
+            catalog = json.loads(catalog_raw)
+            reports = [row for key in ('CurrentDay', 'PreviousDay', 'FutureDay')
+                       for row in catalog.get(key, []) if isinstance(row, dict)]
+            sources['catalog'] = _save_source(root, f'catalog-{target}', catalog_raw, CATALOG)
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+            # The dated official files remain independently verifiable when
+            # the reports catalogue is temporarily unavailable.
+            pass
         ban_name = f'fo_secban_{target:%d%m%Y}.csv'
         ban_meta = next((row for row in reports if row.get('fileKey') == 'FO-SEC-BAN' and row.get('fileActlName') == ban_name), None)
-        if not ban_meta:
-            raise ValueError(f'Official ban file not published for {target}')
-        ban_url = ban_meta['filePath'] + ban_name
-        ban_raw = _download(client, ban_url)
+        ban_raw, ban_url = _read_dated_report(client, ban_meta, 'fo/sec_ban', ban_name)
         banned = parse_ban(ban_raw, target)
-        sources = {'catalog': _save_source(root, f'catalog-{target}', catalog_raw, CATALOG),
-                   'ban': _save_source(root, ban_name, ban_raw, ban_url)}
+        sources['ban'] = _save_source(root, ban_name, ban_raw, ban_url)
         snapshot = {'effective_date': target.isoformat(), 'retrieved_at': now.isoformat(), 'banned': banned,
                     'reference_date': None, 'prior_date': None, 'records': {}, 'sources': sources, 'warnings': []}
         mwpl_name = f'combineoi_{reference:%d%m%Y}.zip'
         meta = next((row for row in reports if row.get('fileKey') == 'FO-COMBINE-OI-EXCHANGE' and row.get('fileActlName') == mwpl_name), None)
         try:
-            if not meta or _date(meta['tradingDate']) != reference:
-                raise ValueError('Matching previous-session MWPL report not published')
-            url = meta['filePath'] + mwpl_name
-            raw = _download(client, url)
+            if meta and _date(meta['tradingDate']) != reference:
+                raise ValueError('Previous-session MWPL catalogue date mismatch')
+            raw, url = _read_dated_report(client, meta, 'nsccl/mwpl', mwpl_name)
             records = parse_mwpl(raw, reference)
             if {symbol for symbol, row in records.items() if row['no_fresh_positions']} != set(banned):
                 raise ValueError('Official ban and next-day restriction reports disagree')
             sources['mwpl'] = _save_source(root, mwpl_name, raw, url)
             snapshot.update(records=records, reference_date=reference.isoformat())
             try:
-                # Same discovered official archive, previous verified session;
-                # its embedded row dates must independently match the request.
-                prior_url = meta['filePath'] + f'combineoi_{prior:%d%m%Y}.zip'
-                prior_raw = _download(client, prior_url)
+                prior_name = f'combineoi_{prior:%d%m%Y}.zip'
+                prior_raw, prior_url = _read_dated_report(client, meta, 'nsccl/mwpl', prior_name)
                 previous = parse_mwpl(prior_raw, prior)
                 sources['prior_mwpl'] = _save_source(root, f'combineoi-{prior}', prior_raw, prior_url)
                 snapshot['prior_date'] = prior.isoformat()

@@ -162,7 +162,7 @@ def test_cycle_and_seasonality_history_keep_their_evidence_separate():
     candidate = _candidate()
     assert "Positive / Negative: 2 / 1" in _returns_summary(candidate["cycle"])
     seasonal = _seasonality_reply(candidate, "2026-10-13")
-    assert "JOVADO • SEASONALITY CHECK" in seasonal
+    assert "TradON • SEASONALITY CHECK" in seasonal
     assert "▸ SEASONAL EDGE" in seasonal
     assert "Historical result: 🟢 +4.20% avg · 83% win" in seasonal
     assert "▸ CURRENT CONFIRMATION" in seasonal

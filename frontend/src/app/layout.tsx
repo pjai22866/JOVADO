@@ -8,7 +8,8 @@ import { BackToTopButton } from "@/components/layout/BackToTopButton";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 
 export const metadata: Metadata = {
-  title: "JOVADO",
+  title: { default: "TradON", template: "%s | TradON" },
+  applicationName: "TradON",
   description: "India-first trading research, scanning, and decision-support dashboard.",
 };
 

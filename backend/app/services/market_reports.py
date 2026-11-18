@@ -153,7 +153,7 @@ def latest_market_report(report_kind: str) -> dict | None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Generate a stored JOVADO market report")
+    parser = argparse.ArgumentParser(description="Generate a stored TradON market report")
     parser.add_argument("--kind", choices=("daily", "weekly"), required=True)
     arguments = parser.parse_args()
     print(generate_market_report(arguments.kind))

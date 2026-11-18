@@ -313,7 +313,7 @@ export function CanonicalSetupPanel({ report }: { report: CanonicalResearchRepor
         </p>
         {entryReady ? (
           <p className="mt-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>
-            {setup.reason} Entry guidance is analysis only; JOVADO does not place an order automatically.
+            {setup.reason} Entry guidance is analysis only; TradON does not place an order automatically.
           </p>
         ) : nextItems.length ? (
           <ul className="mt-2 space-y-1 text-xs leading-5" style={{ color: "var(--text-secondary)" }}>

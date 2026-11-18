@@ -182,7 +182,7 @@ def run(db, now, *, send=False, token=None):
     photo = render_market_map(data)
     title = "Closing Market Map" if slot=="close" else "Home Market Map"
     delivery = _deliver_event(db,token,policy,event_key=key,category="HOME_MARKET_MAP",
-                              message=f"JOVADO · {title} · {day}",photo=photo)
+                              message=f"TradON · {title} · {day}",photo=photo)
     if not delivery["failed"] and delivery["sent"]+delivery["skipped"]:
         save_state(db,key,{"data":data,"delivered":True})
     return {"status":"PROCESSED","event":key,"delivery":delivery}

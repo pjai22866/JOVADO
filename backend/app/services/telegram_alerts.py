@@ -160,7 +160,7 @@ def get_or_create_market_pulse_policy(db: Session) -> TelegramAlertPolicy:
 def compose_research_alert(alert: ResearchAlert) -> str:
     """Return a recipient-safe research message with no personal trade data."""
     lines = [
-        "JOVADO • Research candidate",
+        "TradON • Research candidate",
         f"{alert.symbol} — {alert.status}",
         f"Source: {alert.sources}",
         f"Why it is on the radar: {alert.reason}",
@@ -365,7 +365,7 @@ def _clustered_cycle_lines(candidates: list[dict]) -> list[str]:
 
 
 def _compose_gcd_digest(title: str, candidates: list[dict], as_of: date, intro: str) -> str:
-    lines = [f"🗓️ JOVADO • {title}", "", intro, ""]
+    lines = [f"🗓️ TradON • {title}", "", intro, ""]
     lines.extend(_clustered_cycle_lines(candidates))
     lines.extend([
         "",
@@ -387,7 +387,7 @@ def _compose_active_priority(candidate: dict, as_of: date) -> str:
     risk = candidate.get("risk_profile") or cycle.get("risk_profile") or {}
     regime = candidate.get("market_regime") or {}
     lines = [
-        "JOVADO • High-Conviction GCD Research",
+        "TradON • High-Conviction GCD Research",
         f"{candidate.get('symbol', 'SYMBOL')} — Bullish cycle active",
         f"Theme: {candidate.get('sector') or 'Sector unavailable'} · {candidate.get('industry') or 'Industry unavailable'}",
         "",
@@ -540,7 +540,7 @@ def _compose_market_pulse_map(
     title = "Morning Market Pulse+" if morning_date else "Market Pulse+"
     title_date = morning_date or as_of
     lines = [
-        f"📊 JOVADO • {title} · {_telegram_date(title_date)}",
+        f"📊 TradON • {title} · {_telegram_date(title_date)}",
         "",
         f"🟢 Data verified: {_telegram_date(as_of)} close · {report.get('basis', {}).get('primary_window_days', 20)}D sector map",
         f"{mood} MARKET MOOD",
@@ -597,7 +597,7 @@ def _compose_market_research_queue(
     bullish_rows = unique_rows(leaders, 4)
     bearish_rows = unique_rows(laggards, 2)
     lines = [
-        f"🎯 JOVADO • Today's Research Queue · {_telegram_date(morning_date or as_of)}",
+        f"🎯 TradON • Today's Research Queue · {_telegram_date(morning_date or as_of)}",
         f"Verified close: {_telegram_date(as_of)}",
         "",
         "🟢 REVIEW INSIDE LEADING SECTORS",
@@ -711,7 +711,7 @@ def _compose_market_pulse_stale_status(freshness: dict, sent_on: date) -> str:
     expected = freshness.get("expected_market_date") or "Unavailable"
     reason = freshness.get("reason") or "The latest completed session is not yet verified locally."
     return "\n".join([
-        f"⚠️ JOVADO • Morning Data Status · {_telegram_date(sent_on)}",
+        f"⚠️ TradON • Morning Data Status · {_telegram_date(sent_on)}",
         "",
         "No change in confirmed market data.",
         "",
@@ -719,7 +719,7 @@ def _compose_market_pulse_stale_status(freshness: dict, sent_on: date) -> str:
         f"Expected completed session: {_telegram_date(expected)}",
         f"Reason: {reason}",
         "",
-        "Use the last confirmed Market Pulse as reference. JOVADO will retry the data refresh automatically after market, from 18:45 IST.",
+        "Use the last confirmed Market Pulse as reference. TradON will retry the data refresh automatically after market, from 18:45 IST.",
         "Status message only — no fresh sector or stock list is shown until the source is verified.",
     ])
 
@@ -777,7 +777,7 @@ def dispatch_morning_market_pulse(
     from app.services.morning_brief_image import render_morning_brief
 
     photo = render_morning_brief(build_morning_brief(db, as_of, local_now, report), local_now)
-    caption = f"JOVADO · Morning market brief · {sent_on:%d-%m-%Y}\nNSE data: {as_of:%d-%m-%Y} close"
+    caption = f"TradON · Morning market brief · {sent_on:%d-%m-%Y}\nNSE data: {as_of:%d-%m-%Y} close"
     outcome = _deliver_event(
         db, token, policy, event_key=f"market-pulse-morning:{sent_on.isoformat()}:brief",
         category="MARKET_PULSE_MAP", message=caption, photo=photo,
@@ -861,7 +861,42 @@ def dispatch_gcd_cycle_alerts(db: Session, token: str | None, as_of: date) -> di
                 ))
 
     outcomes: list[dict[str, object]] = []
+    digest_categories = {"GCD_UPCOMING", "GCD_FOCUS"}
+    digest_events = [event for event in events if event[1] in digest_categories]
+    if digest_events:
+        from app.services.gcd_digest_image import render_gcd_digest
+
+        from app.services.gcd_digest_changes import compare_digest
+        from app.services.telegram_intraday_monitor import load_state, save_state
+
+        scope = f"gcd-digest-preview:{as_of.isoformat()}"
+        saved = load_state(db, scope)
+        if not saved:
+            previous = load_state(db, "gcd-digest-delivered")
+            quick_rows = upcoming[:12] if any(e[1]=="GCD_UPCOMING" for e in digest_events) else []
+            focus_rows = focus[:12] if any(e[1]=="GCD_FOCUS" for e in digest_events) else []
+            lists, baseline = compare_digest(quick_rows, focus_rows, previous or None, as_of)
+            saved = {"lists":lists,"baseline":baseline}
+            save_state(db, scope, saved)
+        pages = ()
+        for category, title, selected, is_focus in (
+            ("GCD_FOCUS", "GCD Focus Digest", saved["lists"]["focus"], True),
+            ("GCD_UPCOMING", "GCD Quick Digest", saved["lists"]["quick"], False),
+        ):
+            event = next((event for event in digest_events if event[1] == category), None)
+            if event:
+                pages += render_gcd_digest(title, selected, as_of, focus=is_focus)
+        outcome = _deliver_event(
+            db, token, policy, event_key=f"gcd-digest-album:{as_of.isoformat()}",
+            category="GCD_DIGEST_ALBUM", message=f"TradON · GCD Digests\nData as of: {_telegram_date(as_of)}",
+            **({"album": pages} if len(pages)>1 else {"photo": pages[0]}),
+        )
+        if not outcome["failed"] and outcome["sent"]+outcome["skipped"]>0:
+            save_state(db, "gcd-digest-delivered", saved["baseline"])
+        outcomes.append({"category": "GCD_DIGEST_ALBUM", **outcome})
     for event_key, category, message in events:
+        if category in digest_categories:
+            continue
         outcome = _deliver_event(db, token, policy, event_key=event_key, category=category, message=message)
         outcomes.append({"category": category, **outcome})
     return {"status": "READY", "events": outcomes, "eligible_candidates": len(candidates)}
@@ -993,7 +1028,7 @@ def _compose_seasonality_digest(
     selected = candidates[:3]
     bearish_selected = list(bearish_fno or [])[:3]
     lines = [
-        f"📈 JOVADO • {target_month.strftime('%B')} Seasonality Planner",
+        f"📈 TradON • {target_month.strftime('%B')} Seasonality Planner",
         "",
         "Historical seasonality with current flow context — review the live chart before any decision.",
         "",

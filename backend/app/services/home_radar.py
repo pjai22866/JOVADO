@@ -34,10 +34,12 @@ def _measurements(row):
     return values, covered
 
 
-def opportunity_radar(stocks):
+def opportunity_radar(stocks, *, eligible=None, limit=2):
     results = {label:[] for label in FILTERS}
     checked = dict.fromkeys(FILTERS,0)
     for row in stocks:
+        if eligible is not None and row["symbol"] not in eligible:
+            continue
         if not (all(_number(row.get(k)) for k in ("turnover_proxy","price","change_pct"))
                 and row["turnover_proxy"]>=10_000_000 and row["price"]>0):
             continue
@@ -49,4 +51,4 @@ def opportunity_radar(stocks):
                 results[label].append({"symbol":row["symbol"],"value":value,"change_pct":row["change_pct"]})
     for label, rows in results.items():
         rows.sort(key=lambda r:r["change_pct"], reverse=label not in ("Losers","Gap down","Near day low"))
-    return {label:{"count":len(rows),"rows":rows[:2],"checked":checked[label]} for label,rows in results.items()}
+    return {label:{"count":len(rows),"rows":rows[:limit],"checked":checked[label]} for label,rows in results.items()}

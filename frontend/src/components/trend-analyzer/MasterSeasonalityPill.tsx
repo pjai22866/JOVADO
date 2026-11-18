@@ -36,7 +36,7 @@ export function MasterSeasonalityPill({ symbol }: { symbol: string }) {
   const value = month ? `${month.avg_return >= 0 ? "+" : ""}${month.avg_return.toFixed(2)}% avg` : error ? "Unavailable" : "Loading…";
   const description = month
     ? `${month.month_name} · ${month.years} completed samples · ${month.win_rate.toFixed(0)}% positive${detail?.history_through ? ` · history through ${detail.history_through}` : ""}`
-    : error ?? "Reading JOVADO master Seasonality data.";
+    : error ?? "Reading TradON master Seasonality data.";
 
   return (
     <details className="min-w-[132px] flex-1 rounded-lg border px-2.5 py-2" style={{ borderColor: "var(--border)", backgroundColor: "var(--bg)" }}>

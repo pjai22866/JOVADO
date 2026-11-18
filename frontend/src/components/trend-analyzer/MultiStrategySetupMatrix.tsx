@@ -154,7 +154,7 @@ export function MultiStrategySetupMatrix({ registry }: { registry?: MultiStrateg
     return (
       <GlassCard className="p-4">
         <h2 className="font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>Multi-timeframe setup desk</h2>
-        <p className="mt-2 text-sm" style={{ color: "var(--text-secondary)" }}>Restart JOVADO once to load the new Daily, 1H and 15m strategy registry. The existing analysis remains available.</p>
+        <p className="mt-2 text-sm" style={{ color: "var(--text-secondary)" }}>Restart TradON once to load the new Daily, 1H and 15m strategy registry. The existing analysis remains available.</p>
       </GlassCard>
     );
   }
@@ -185,7 +185,7 @@ export function MultiStrategySetupMatrix({ registry }: { registry?: MultiStrateg
         {registry.lanes.map((lane) => <LaneCard key={lane.timeframe} lane={lane} profile={registry.personal_profile} />)}
       </div>
       <p className="text-[11px] leading-4" style={{ color: "var(--text-secondary)" }}>
-        Each family is checked independently. Opening-range and VWAP setups are intentionally intraday-only; unavailable strategies stay visible so nothing is silently omitted. JOVADO provides analysis, never automatic order placement.
+        Each family is checked independently. Opening-range and VWAP setups are intentionally intraday-only; unavailable strategies stay visible so nothing is silently omitted. TradON provides analysis, never automatic order placement.
       </p>
     </section>
   );

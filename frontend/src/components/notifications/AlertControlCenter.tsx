@@ -17,7 +17,7 @@ export function AlertControlCenter() {
   const refresh = useCallback(async () => {
     setLoading(true); setError(null);
     try { setData(await apiFetch<Status>("/api/notifications/telegram/control-center")); }
-    catch { setError("Cannot read alert status. Check that JOVADO and the database are running, then retry."); }
+    catch { setError("Cannot read alert status. Check that TradON and the database are running, then retry."); }
     finally { setLoading(false); }
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);

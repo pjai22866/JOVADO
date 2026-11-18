@@ -35,7 +35,7 @@ function freshnessLabel(refresh: MarketRefreshStatus | null): { tone: BadgeTone;
 
 function readableLoadError(cause: unknown): string {
   if (cause instanceof ApiError && cause.status === 404) {
-    return "JOVADO’s local service is still on the previous update. Reopen JOVADO once, then select Try again.";
+    return "TradON’s local service is still on the previous update. Reopen TradON once, then select Try again.";
   }
   return cause instanceof ApiError ? cause.message : "Couldn't load the market report.";
 }

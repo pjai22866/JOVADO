@@ -69,12 +69,20 @@ def test_watchlist_change_is_private_and_failed_delivery_keeps_previous_state(mo
     from unittest.mock import Mock
     prior = {'as_of_date': date(2026,10,19), 'payload': {'daily': 'ALIGNED', 'weekly': 'ALIGNED'}}
     class Database:
-        def __init__(self): self.writes = []
+        def __init__(self):
+            self.writes = []
+            self.frozen = None
         def execute(self, query, parameters=None):
+            import json
             sql = str(query)
+            if "SELECT payload FROM india.telegram_monitor_state" in sql:
+                return SimpleNamespace(scalar=lambda: self.frozen)
+            if "INSERT INTO india.telegram_monitor_state" in sql:
+                self.frozen = json.loads(parameters["payload"])
+                return None
             if 'SELECT symbol FROM' in sql:
                 return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: ['TEST']))
-            if 'FOR UPDATE' in sql:
+            if 'SELECT as_of_date,payload FROM india.telegram_watchlist_state' in sql:
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: prior))
             self.writes.append(parameters)
         def commit(self): pass
@@ -88,8 +96,13 @@ def test_watchlist_change_is_private_and_failed_delivery_keeps_previous_state(mo
     monkeypatch.setattr(alerts, '_deliver_event', deliver)
     workflow.watchlist_changes(db, 'test', date(2026,10,21))
     assert deliver.call_args.args[2].group_enabled is False
-    assert 'ALIGNED → CONFLICTING' in deliver.call_args.kwargs['message']
+    assert deliver.call_args.kwargs["photo"].startswith(b"\x89PNG")
+    fields = db.frozen["report"]["changes"][0]["fields"]
+    assert {"field":"daily","before":"ALIGNED","after":"CONFLICTING"} in fields
+    frozen = db.frozen
+    monkeypatch.setattr(workflow, "stock_snapshot", lambda _: (_ for _ in ()).throw(AssertionError("retry must reuse frozen report")))
     assert not db.writes
     deliver.return_value = {'sent': 1, 'failed': 0, 'skipped': 0}
     workflow.watchlist_changes(db, 'test', date(2026,10,21))
     assert len(db.writes) == 1
+    assert db.frozen == frozen

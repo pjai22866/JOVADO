@@ -421,10 +421,10 @@ def dispatch(db, token, now):
     if data := saved["data"]:
         from app.services.opening_pulse_image import render_opening_pulse
         photo = render_opening_pulse({**data, "opened": opened, "closed": closed})
-        message = (f"JOVADO · Opening Pulse · {opened:%d %b %Y}\n"
+        message = (f"TradON · Opening Pulse · {opened:%d %b %Y}\n"
                    f"First 15 minutes · {opened:%H:%M}–{closed:%H:%M} IST")
     else:
-        message = (f"JOVADO · Opening Pulse · {opened:%d %b %Y}\n"
+        message = (f"TradON · Opening Pulse · {opened:%d %b %Y}\n"
                    f"Opening data incomplete · {opened:%H:%M}–{closed:%H:%M} IST\n"
                    "The completed Nifty opening candle could not be verified.")
     result = _deliver_event(db, token, policy, event_key=key, category=LOG_CATEGORY,

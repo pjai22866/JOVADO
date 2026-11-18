@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 import io
 import zipfile
 
+import httpx
 import pytest
 
 from app.services.fno_restrictions import parse_ban, parse_mwpl, project, session_dates, symbol_restriction
@@ -37,6 +38,36 @@ def test_explicit_empty_list_and_futeq_numerator():
     # Notional OI=1500 must never be used for the utilization numerator.
     with pytest.raises(ValueError):
         parse_mwpl(archive(),date(2026,10,28))
+
+
+def test_nse_inline_nil_is_dated_and_cannot_have_members():
+    body = b'Securities in Ban For Trade Date 30-OCT-2026: NIL'
+    assert parse_ban(body, date(2026, 10, 30)) == []
+    with pytest.raises(ValueError):
+        parse_ban(body, date(2026, 10, 29))
+    with pytest.raises(ValueError):
+        parse_ban(body + b'\n1,SAIL', date(2026, 10, 30))
+
+
+def test_official_dated_files_work_when_catalogue_is_unavailable(tmp_path, monkeypatch):
+    from app.services import fno_restrictions as service
+
+    expected = {
+        service.CATALOG: httpx.Response(503),
+        f'{service.ARCHIVE}/fo/sec_ban/fo_secban_30102026.csv':
+            httpx.Response(200, content=b'Securities in Ban For Trade Date 30-OCT-2026: NIL'),
+        f'{service.ARCHIVE}/nsccl/mwpl/combineoi_29102026.zip':
+            httpx.Response(200, content=archive()),
+        f'{service.ARCHIVE}/nsccl/mwpl/combineoi_28102026.zip':
+            httpx.Response(200, content=archive(day='28-OCT-2026', oi='800')),
+    }
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: expected[str(request.url)]))
+    monkeypatch.setattr(service.httpx, 'Client', lambda **kwargs: client)
+    saved = service.collect(NOW, root=tmp_path)
+    assert service.project(saved, NOW)['status'] == 'READY'
+    assert len(saved['records']) == 100 and saved['banned'] == []
+    assert saved['records']['S0']['change_pp'] == 10
+    assert set(saved['sources']) == {'ban', 'mwpl', 'prior_mwpl'}
 
 
 @pytest.mark.parametrize('oi,limit', [('NaN','1000'),('-1','1000'),('100','0'),('inf','1000')])

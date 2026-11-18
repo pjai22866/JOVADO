@@ -54,7 +54,7 @@ export function HeroCard({
 
         <div className="max-w-72 border-l pl-6" style={{ borderColor: "var(--border)" }}>
           <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-secondary)" }}>
-            JOVADO workspace
+            TradON workspace
           </div>
           <div className="mt-1 font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
             Research + Technical

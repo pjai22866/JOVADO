@@ -100,7 +100,7 @@ def render_morning_brief(data, now):
     options = data["options"].get("Nifty 50", {})
     gift, gift_stamp, gift_color = _quote(data["quotes"].get("GIFT NIFTY", {}), now)
     vix, vix_stamp, vix_color = _quote(data["quotes"].get("India VIX", {}), now)
-    write(MARGIN, 24, "J O V A D O", 20, TEAL, True)
+    write(MARGIN, 24, "TradON", 20, TEAL, True)
     write(MARGIN, 54, "Morning market brief", 46, bold=True)
     write(WIDTH-MARGIN, 38, f"{data['report_date']:%d %b %Y · %A}", 23, bold=True, anchor="rt")
     write(WIDTH-MARGIN, 69, f"NSE data · {data['as_of']:%d %b close}", 19, MUTED, anchor="rt")

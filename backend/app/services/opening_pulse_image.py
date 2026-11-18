@@ -43,7 +43,7 @@ def render_opening_pulse(data):
     opened, closed = data["opened"], data["closed"]
     nifty = data["bars"]["Nifty 50"]
     title, tint = _verdict(nifty)
-    write(34, 28, "J O V A D O", 20, TEAL, True)
+    write(34, 28, "TradON", 20, TEAL, True)
     write(34, 58, "Opening Pulse", 53, bold=True)
     write(1166, 31, f"{opened:%d %b %Y}", 22, bold=True, anchor="rt")
     write(1166, 69, f"{opened:%H:%M}–{closed:%H:%M} IST", 26, TEAL, True, "rt")
@@ -177,7 +177,7 @@ def render_opening_pulse(data):
 
     draw.line((34, 1774, 1166, 1774), fill=LINE, width=2)
     write(34, 1790, "Relative volume uses the first 15 minutes of 20 prior verified sessions.", 20, MUTED)
-    write(34, 1820, "Source · Upstox intraday candles / snapshots and JOVADO's completed-session data", 18, MUTED)
+    write(34, 1820, "Source · Upstox intraday candles / snapshots and TradON's completed-session data", 18, MUTED)
     output = BytesIO()
     image.save(output, format="PNG", optimize=True)
     return output.getvalue()

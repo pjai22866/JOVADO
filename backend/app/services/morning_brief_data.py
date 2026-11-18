@@ -193,7 +193,7 @@ def _bullish_delivery_rows(db, delivery, as_of):
 def build_morning_brief(db, as_of, now, report):
     overview = read_overview(db)
     if not _same_date(overview.get("price_as_of"), as_of):
-        raise ValueError("The completed JOVADO overview does not match the Brief session.")
+        raise ValueError("The completed TradON overview does not match the Brief session.")
     indices = {r["name"]: r for r in overview["indices"] if _same_date(r.get("as_of"), as_of)}
     nifty = indices.get("Nifty 50", {})
     baseline = (overview.get("breadth") or {}).get("previous_session")

@@ -325,7 +325,7 @@ def get_data_health() -> dict[str, Any]:
     except SQLAlchemyError as exc:
         return {
             "status": "UNAVAILABLE",
-            "message": "JOVADO could not read the master database health.",
+            "message": "TradON could not read the master database health.",
             "reason": f"{type(exc).__name__}: {exc}",
             "freshness": freshness,
             "components": [],
@@ -408,7 +408,7 @@ def get_data_health() -> dict[str, Any]:
             "status": "READY" if latest_month else "UNAVAILABLE",
             "as_of": latest_month_text,
             "detail": f"{seasonality_rows:,} completed monthly observations",
-            "source": "Derived only from JOVADO completed daily prices",
+            "source": "Derived only from TradON completed daily prices",
         },
         {
             "key": "indices",

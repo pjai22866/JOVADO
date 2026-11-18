@@ -12,7 +12,7 @@ from app.api.data import upstox_auth
 from app.db.base import engine
 
 
-app = FastAPI(title="JOVADO Upstox OAuth callback")
+app = FastAPI(title="TradON Upstox OAuth callback")
 app.include_router(upstox_auth.router)
 
 

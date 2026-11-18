@@ -1,6 +1,8 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
+import tradonMark from "@/app/icon.png";
 import { usePathname } from "next/navigation";
 import { ThemeToggle } from "./ThemeToggle";
 import { UpstoxStatusBadge } from "./UpstoxStatusBadge";
@@ -27,11 +29,12 @@ export function TopNav() {
       className="sticky top-0 z-30 flex min-h-16 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 md:flex-nowrap md:px-6"
       style={{ borderColor: "var(--nav-border)", backgroundColor: "var(--nav-bg)", backdropFilter: "blur(16px)" }}
     >
-      <div className="flex min-w-0 items-center gap-5 md:gap-8">
-        <Link href="/" className="font-[family-name:var(--font-heading)] text-lg font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>
-          JOVADO
+      <div className="flex min-w-0 items-center gap-4 md:gap-5">
+        <Link href="/" aria-label="TradON home" className="flex shrink-0 items-center gap-2 rounded-lg text-[1.375rem] font-extrabold tracking-[-0.06em]" style={{ color: "var(--text-primary)" }}>
+          <Image src={tradonMark} alt="" width={32} height={32} unoptimized />
+          <span aria-hidden="true">Trad<span style={{ color: "var(--accent-up-text)" }}>ON</span></span>
         </Link>
-        <nav aria-label="Primary navigation" className="hidden items-center gap-1 lg:flex">
+        <nav aria-label="Primary navigation" className="hidden items-center gap-1 xl:flex">
           {TABS.map((tab) => {
             const isCurrent = tab.active && pathname.startsWith(tab.href);
             if (!tab.active) {
@@ -69,7 +72,7 @@ export function TopNav() {
         <UpstoxStatusBadge />
         <ThemeToggle />
       </div>
-      <nav aria-label="Primary navigation on compact screens" className="order-3 flex w-full items-center gap-1 overflow-x-auto lg:hidden">
+      <nav aria-label="Primary navigation on compact screens" className="order-3 flex w-full items-center gap-1 overflow-x-auto xl:hidden">
         {TABS.map((tab) => {
           const isCurrent = tab.active && pathname.startsWith(tab.href);
           if (!tab.active) {

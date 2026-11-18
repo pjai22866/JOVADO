@@ -261,7 +261,7 @@ def weekly_gcd_messages(db, as_of: date, planning_day: date) -> list[str]:
     for label, cards in buckets.items():
         sections.append(f"{label} · {len(cards)} cycles")
         sections.extend(theme_sections(cards))
-    return split_messages(f"🗓 JOVADO • Weekend GCD · {dated(planning_day)} to {dated(end)}", sections, as_of)
+    return split_messages(f"🗓 TradON • Weekend GCD · {dated(planning_day)} to {dated(end)}", sections, as_of)
 
 
 def monthly_messages(target: date, as_of: date) -> list[str]:
@@ -337,7 +337,7 @@ def monthly_messages(target: date, as_of: date) -> list[str]:
         sections.extend(' · '.join(names[i:i+30]) for i in range(0, len(names), 30))
     sections.append(f"🗓 3-MONTH CONTINUITY · {len(continuity)} stocks")
     sections.extend(continuity)
-    return split_messages(f"📅 JOVADO • {target:%B %Y} Seasonality Planner", sections, as_of)
+    return split_messages(f"📅 TradON • {target:%B %Y} Seasonality Planner", sections, as_of)
 
 
 def stored_monthly_messages(db, target: date, as_of: date) -> list[str]:
@@ -362,39 +362,79 @@ def stored_monthly_messages(db, target: date, as_of: date) -> list[str]:
 
 def watchlist_changes(db, token: str | None, as_of: date) -> dict:
     from app.services.telegram_alerts import _deliver_event, get_or_create_market_pulse_policy
+    from app.services.telegram_intraday_monitor import load_state
+    from app.services.watchlist_review_image import render_watchlist_review
     from types import SimpleNamespace
+
     base_policy = get_or_create_market_pulse_policy(db)
     policy = SimpleNamespace(personal_enabled=base_policy.personal_enabled, group_enabled=False)
-    if not token or not base_policy.enabled:
-        return {"status": "SKIPPED", "reason": "Telegram unavailable or policy disabled"}
-    symbols = db.execute(text('SELECT symbol FROM india.manual_watchlist_items ORDER BY symbol')).scalars().all()
-    events, baseline = [], 0
-    for symbol in symbols:
-        snapshot = stock_snapshot(symbol)
-        if snapshot.get('as_of') != as_of.isoformat():
-            continue
-        technical, delivery = snapshot['technical'], snapshot['delivery']
-        state = {t: (technical.get(t) or {}).get('cycle_alignment', 'UNAVAILABLE') for t in ('daily', 'weekly')}
-        state.update({"daily_structure": (snapshot.get('structure') or {}).get('daily', 'insufficient'), "weekly_structure": (snapshot.get('structure') or {}).get('weekly', 'insufficient')})
-        state.update({"delivery": delivery.get('baseline_trend', 'UNAVAILABLE') if delivery.get('data_as_of') == as_of.isoformat() else 'UNAVAILABLE', "obv": (delivery.get('obv') or {}).get('trend', 'UNAVAILABLE')})
-        state['confirmation'] = 'SUPPORTING' if all(state[t] == 'ALIGNED' for t in ('daily', 'weekly')) and state['delivery'] in {'RISING', 'STABLE'} and state['obv'] == 'RISING' else 'CONFLICTING' if any(state[t] == 'CONFLICTING' for t in ('daily', 'weekly')) else 'WAITING'
-        prior = db.execute(text('SELECT as_of_date, payload FROM india.telegram_watchlist_state WHERE symbol=:symbol FOR UPDATE'), {'symbol': symbol}).mappings().first()
-        if prior and prior['as_of_date'] >= as_of:
-            continue
-        changes = [f"{key}: {prior['payload'].get(key, 'UNAVAILABLE')} → {value}" for key, value in state.items() if prior and prior['payload'].get(key) != value]
-        if changes:
-            message = f"🔔 JOVADO • {symbol} WATCHLIST UPDATE\nData as of: {dated(as_of)}\nPrevious check: {dated(prior['as_of_date'])}\n\n" + '\n'.join(changes) + '\n\nNext check: review Daily/Weekly structure and participation on the current chart.'
-            result = _deliver_event(db, token, policy, event_key=f'watchlist-change:{symbol}:{as_of}', category='WATCHLIST_STRUCTURE_CHANGE', message=message)
-            events.append(result)
-            if result['failed'] or not (result['sent'] or result['skipped']):
-                continue  # preserve the previous state so the next pass retries
-        else:
-            baseline += int(prior is None)
-        db.execute(text('''INSERT INTO india.telegram_watchlist_state(symbol, as_of_date, payload)
-            VALUES (:symbol,:day,CAST(:payload AS jsonb)) ON CONFLICT(symbol)
-            DO UPDATE SET as_of_date=EXCLUDED.as_of_date, payload=EXCLUDED.payload'''), {'symbol': symbol, 'day': as_of, 'payload': json.dumps(state)})
+    if not token or not base_policy.enabled or not base_policy.personal_enabled:
+        return {"status": "SKIPPED", "reason": "Telegram unavailable or personal policy disabled"}
+    scope = f"watchlist-review:{as_of}"
+    saved = load_state(db, scope)
+    if not saved:
+        symbols = db.execute(text('SELECT symbol FROM india.manual_watchlist_items ORDER BY symbol')).scalars().all()
+        report = {"as_of":dated(as_of),"total":len(symbols),"checked":0,"pending":0,
+                  "unchanged":0,"new_baselines":0,"changes":[]}
+        states = {}
+        for symbol in symbols:
+            snapshot = stock_snapshot(symbol)
+            if snapshot.get("as_of") != as_of.isoformat():
+                report["pending"] += 1
+                continue
+            technical, delivery = snapshot['technical'], snapshot['delivery']
+            state = {t: (technical.get(t) or {}).get('cycle_alignment', 'UNAVAILABLE') for t in ('daily', 'weekly')}
+            state.update({"daily_structure": (snapshot.get('structure') or {}).get('daily', 'insufficient'), "weekly_structure": (snapshot.get('structure') or {}).get('weekly', 'insufficient')})
+            state.update({"delivery": delivery.get('baseline_trend', 'UNAVAILABLE') if delivery.get('data_as_of') == as_of.isoformat() else 'UNAVAILABLE', "obv": (delivery.get('obv') or {}).get('trend', 'UNAVAILABLE')})
+            state['confirmation'] = 'SUPPORTING' if all(state[t] == 'ALIGNED' for t in ('daily', 'weekly')) and state['delivery'] in {'RISING', 'STABLE'} and state['obv'] == 'RISING' else 'CONFLICTING' if any(state[t] == 'CONFLICTING' for t in ('daily', 'weekly')) else 'WAITING'
+            prior = db.execute(text("SELECT as_of_date,payload FROM india.telegram_watchlist_state WHERE symbol=:symbol"),
+                               {"symbol":symbol}).mappings().first()
+            report["checked"] += 1
+            if prior and prior["as_of_date"] >= as_of:
+                report["unchanged"] += 1
+                continue
+            states[symbol] = state
+            changes = [{"field":key,"before":prior["payload"].get(key,"UNAVAILABLE"),"after":value}
+                       for key,value in state.items() if prior and prior["payload"].get(key)!=value]
+            if changes:
+                report["changes"].append({"symbol":symbol,"previous_date":dated(prior["as_of_date"]),"fields":changes})
+            elif prior is None:
+                report["new_baselines"] += 1
+            else:
+                report["unchanged"] += 1
+        saved = {"report":report,"states":states}
+        # Freeze the exact image payload before any recipient receives it.
+        db.execute(text("""INSERT INTO india.telegram_monitor_state(scope,payload,updated_at)
+            VALUES(:scope,CAST(:payload AS jsonb),CURRENT_TIMESTAMP) ON CONFLICT(scope) DO NOTHING"""),
+            {"scope":scope,"payload":json.dumps(saved)})
         db.commit()
-    return {'status': 'READY', 'baselines': baseline, 'events': events}
+        saved = load_state(db, scope)
+    report = saved["report"]
+    events = []
+    if report["changes"]:
+        pages = render_watchlist_review(report)
+        # Telegram accepts at most ten pages per album. Preserve every page in
+        # independently deduplicated parts when a large watchlist exceeds this.
+        for offset in range(0,len(pages),10):
+            batch=pages[offset:offset+10]
+            result = _deliver_event(
+                db,token,policy,event_key=f"watchlist-review:{as_of}:part:{offset//10}",
+                category="WATCHLIST_STRUCTURE_CHANGE",
+                message=f"TradON · Watchlist Review\nData as of: {dated(as_of)} · {len(report['changes'])} stocks changed",
+                **({"album":batch} if len(batch)>1 else {"photo":batch[0]}),
+            )
+            events.append(result)
+            if result["failed"] or not (result["sent"] or result["skipped"]):
+                return {"status":"RETRY","events":events}
+    for symbol,state in saved["states"].items():
+        db.execute(text("""INSERT INTO india.telegram_watchlist_state(symbol,as_of_date,payload)
+            VALUES(:symbol,:day,CAST(:payload AS jsonb)) ON CONFLICT(symbol)
+            DO UPDATE SET as_of_date=EXCLUDED.as_of_date,payload=EXCLUDED.payload
+            WHERE india.telegram_watchlist_state.as_of_date < EXCLUDED.as_of_date"""),
+            {"symbol":symbol,"day":as_of,"payload":json.dumps(state)})
+    db.commit()
+    return {"status":"READY","baselines":report["new_baselines"],"events":events,
+            "checked":report["checked"],"pending":report["pending"]}
 
 
 def dispatch_weekend(db, token: str | None, now: datetime | None = None) -> dict:

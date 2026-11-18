@@ -369,7 +369,7 @@ export function AnalysisCandlestickChart({
     const chart = chartApiRef.current;
     if (!chart) return;
     const link = document.createElement("a");
-    link.download = `${symbol}_${label}_jovado.png`;
+    link.download = `${symbol}_${label}_TradON.png`;
     link.href = chart.takeScreenshot().toDataURL("image/png");
     link.click();
   };

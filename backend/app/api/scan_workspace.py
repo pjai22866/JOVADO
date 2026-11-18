@@ -419,7 +419,7 @@ def scanner_results(scanner_id: str, db: Session = Depends(get_db)):
     if run is None:
         message = "No saved output yet."
         if item.source_type == "native_engine":
-            message = "Run all local scanners to evaluate this JOVADO engine."
+            message = "Run all local scanners to evaluate this TradON engine."
         elif item.source_type == "user_formula":
             message = "Run all local scanners to evaluate this formula after its data requirements are available."
         else:
@@ -462,7 +462,7 @@ def scanner_validation(scanner_id: str, db: Session = Depends(get_db)):
         return {
             "available": True,
             "ready": False,
-            "message": "Run the JOVADO scanner and save its reference list for the same date to compare them.",
+            "message": "Run the TradON scanner and save its reference list for the same date to compare them.",
         }
     if calculated_run.as_of_date != reference_run.as_of_date:
         return {
@@ -842,7 +842,7 @@ def _parse_trading_tracker_snapshot(payload: bytes) -> dict[str, object]:
         },
         "performance": _tracker_dashboard(journal),
         "warnings": [
-            "Imported values are a saved Excel snapshot. JOVADO does not alter the original workbook.",
+            "Imported values are a saved Excel snapshot. TradON does not alter the original workbook.",
             "Performance is recalculated from completed Trade Journal rows only, not blank formula rows.",
             "Risk percentages are treated as percentages: 1 means 1%, not 100%.",
         ],

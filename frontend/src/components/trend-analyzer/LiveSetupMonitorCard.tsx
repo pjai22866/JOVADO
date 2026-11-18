@@ -54,7 +54,7 @@ export function LiveSetupMonitorCard({ response, loading, error }: { response?: 
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-[0.18em]" style={{ color: "var(--accent-up-text)" }}>Confirmed-candle monitor</p>
           <h2 id="live-setup-monitor-title" className="mt-1 font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>Live setup monitor</h2>
-          <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>Daily, 1H and 15m history. Background checks continue with the JOVADO server running, even after this page closes. Check the last successful update below.</p>
+          <p className="mt-1 text-xs" style={{ color: "var(--text-secondary)" }}>Daily, 1H and 15m history. Background checks continue with the TradON server running, even after this page closes. Check the last successful update below.</p>
           {observation?.profile_name && <p className="mt-2 text-[11px] font-semibold" style={{ color: "var(--accent-up-text)" }}>{observation.profile_name} · confirm {observation.confirmation_timeframe ?? "—"} · enter {observation.entry_timeframe ?? "—"} · {label(observation.entry_mode)}</p>}
         </div>
         {observation && <span className="rounded-full border px-3 py-1 text-[10px] font-bold uppercase tracking-wider" style={{ color: activeTone.text, borderColor: activeTone.border, backgroundColor: activeTone.bg }}>{label(observation.overall_state)}</span>}

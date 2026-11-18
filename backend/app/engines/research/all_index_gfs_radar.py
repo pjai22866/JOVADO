@@ -117,7 +117,7 @@ def _assemble_radar(memberships: dict[str, list[dict]], histories: dict[str, lis
     }
     return {
         "template": "POSITIONAL_M_W_D",
-        "source": "JOVADO confirmed daily candles; independent of sector relative strength",
+        "source": "TradON confirmed daily candles; independent of sector relative strength",
         "as_of": as_of,
         "index_count": len(index_names),
         "universe_count": len(memberships),

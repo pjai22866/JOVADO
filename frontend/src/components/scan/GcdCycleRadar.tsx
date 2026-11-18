@@ -271,7 +271,7 @@ export function GcdCycleRadar({ onOpenCandidate }: { onOpenCandidate: (symbol: s
       if (message.includes("GCD needs at least one year of daily candle history for RADAR")) {
         setData({
           status: "WAITING_FOR_REFRESH",
-          message: "Cycle Radar is being activated on the local service. Reopen JOVADO once after the current restart completes.",
+          message: "Cycle Radar is being activated on the local service. Reopen TradON once after the current restart completes.",
           horizon_days: nextHorizon,
           candidates: [],
           coverage: null,

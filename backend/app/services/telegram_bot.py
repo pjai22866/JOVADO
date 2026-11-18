@@ -130,7 +130,7 @@ class TelegramBotClient:
     def send_photo(self, chat_id: str, photo: bytes, caption: str) -> str | None:
         result = self._request(
             "sendPhoto", {"chat_id": chat_id, "caption": caption},
-            files={"photo": ("jovado-morning-brief.png", photo, "image/png")}, timeout_seconds=30,
+            files={"photo": ("tradon-report.png", photo, "image/png")}, timeout_seconds=30,
         )
         return str(result["message_id"]) if isinstance(result, dict) and result.get("message_id") is not None else None
 
@@ -141,7 +141,7 @@ class TelegramBotClient:
 
         media = [{"type":"photo", "media":f"attach://page{i}"} for i in range(1,len(photos)+1)]
         media[0]["caption"] = caption
-        files = {f"page{i}": (f"jovado-hourly-{i}.png", photo, "image/png")
+        files = {f"page{i}": (f"tradon-hourly-{i}.png", photo, "image/png")
                  for i, photo in enumerate(photos, 1)}
         result = self._request("sendMediaGroup", {"chat_id":chat_id,"media":dumps(media)},
                                files=files, timeout_seconds=45)

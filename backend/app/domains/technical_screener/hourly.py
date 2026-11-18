@@ -200,7 +200,7 @@ def read_hourly_ohlc(db, symbols, windows, as_of):
     return histories
 
 
-def read_complete_minute_bars(db, symbols, windows, as_of, histories, *, duration, allow_zero_volume=False):
+def read_complete_minute_bars(db, symbols, windows, as_of, histories, *, duration, allow_zero_volume=False, bulk=False):
     candle = IntradayCandle
     opened = func.date_bin(duration, candle.ts, windows[0])
     minutes = select(
@@ -210,7 +210,8 @@ def read_complete_minute_bars(db, symbols, windows, as_of, histories, *, duratio
         func.max(case((candle.ts == opened + duration - MINUTE, candle.close))).label("close"),
         func.sum(candle.volume).label("volume"),
     ).where(
-        candle.symbol.in_(symbols), candle.timeframe == "1minute", candle.source == "upstox_v3",
+        candle.symbol.in_(symbols), candle.timeframe == (BULK_MINUTE_TIMEFRAME if bulk else "1minute"),
+        candle.source == (BULK_MINUTE_SOURCE if bulk else "upstox_v3"),
         candle.ts >= windows[0], candle.ts < windows[-1] + duration, opened.in_(windows),
         candle.ts == func.date_trunc("minute", candle.ts),
         candle.fetched_at >= candle.ts + MINUTE, candle.fetched_at <= as_of,

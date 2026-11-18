@@ -47,7 +47,7 @@ export function IndexStockOutperformance({
         // Keep the sector page usable without presenting that rollout gap as
         // an investment-data failure.
         if (cause instanceof ApiError && cause.status === 404) {
-          setError("Performance comparison will be ready after the local JOVADO service refreshes.");
+          setError("Performance comparison will be ready after the local TradON service refreshes.");
           return;
         }
         setError(cause instanceof ApiError ? cause.message : "Couldn't load confirmed-close performance.");

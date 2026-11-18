@@ -110,7 +110,7 @@ export function AllIndexGfsRadar() {
         if (cause instanceof DOMException && cause.name === "AbortError") return;
         setError(
           cause instanceof ApiError && cause.status === 404
-            ? "The local JOVADO service is still on the previous update. Reopen JOVADO once, then select Try again."
+            ? "The local TradON service is still on the previous update. Reopen TradON once, then select Try again."
             : cause instanceof ApiError
               ? cause.message
               : "Couldn't load the All-Index RSI–GFS Radar.",

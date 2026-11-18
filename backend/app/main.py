@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
             live_worker.join(timeout=3)
 
 
-app = FastAPI(title="JOVADO API", lifespan=lifespan)
+app = FastAPI(title="TradON API", lifespan=lifespan)
 
 # Dev-only: the frontend (localhost:3010) and backend (localhost:8020) are
 # different origins, so every client-side fetch (chart, ticker, symbol

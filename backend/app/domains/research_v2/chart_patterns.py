@@ -318,7 +318,7 @@ def _line_patterns(frame: TimeframeSnapshot, swings: tuple[SwingPoint, ...], atr
                     frame=frame, kind=kind, expected=direction, pivots=pivots,
                     upper=upper_now, lower=lower_now, atr=atr, config=config,
                     measured_move=move,
-                    evidence=(note, "boundaries are fitted from confirmed JOVADO swing points", *extra),
+                    evidence=(note, "boundaries are fitted from confirmed TradON swing points", *extra),
                 )
                 if candidate:
                     result.append(candidate)
@@ -393,7 +393,7 @@ def _cup_with_handle_patterns(frame: TimeframeSnapshot, swings: tuple[SwingPoint
             evidence=(
                 "prior bullish trend with two ATR-tolerant cup rims",
                 "handle retraces less than the configured portion of cup depth",
-                "cup and handle use confirmed JOVADO swing points",
+                "cup and handle use confirmed TradON swing points",
             ),
         )
         if candidate:

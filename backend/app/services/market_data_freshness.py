@@ -95,7 +95,7 @@ def market_source_freshness(now: datetime | None = None) -> dict:
             if fresh and calendar_note
             else None
             if fresh
-            else "Today’s official NSE end-of-day file is still pending. JOVADO will retry automatically at 18:45 IST."
+            else "Today’s official NSE end-of-day file is still pending. TradON will retry automatically at 18:45 IST."
             if refresh_pending
             else "Latest local price date does not match the latest completed NSE session."
         ),

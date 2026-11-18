@@ -26,7 +26,7 @@ class PersonalTargetPolicy(StrEnum):
 class PersonalSetupProfile(ContractModel):
     """Explicit, explainable defaults for the user's preferred trade plan."""
 
-    name: str = Field(default="JOVADO Pullback Profile", min_length=1, max_length=96)
+    name: str = Field(default="TradON Pullback Profile", min_length=1, max_length=96)
     preferred_families: tuple[str, ...] = (
         "LIQUIDITY_SWEEP_PULLBACK",
         "EMA_TREND_PULLBACK",

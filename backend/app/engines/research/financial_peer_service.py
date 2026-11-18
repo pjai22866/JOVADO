@@ -69,10 +69,10 @@ def attach_comparison(report, comparison):
         old_metrics = card['metrics']
         card.update(score=comparison[key]['score'], status=comparison[key]['status'],
                     reason=comparison[key]['reason'], metrics=comparison[f'{key}_metrics'],
-                    context_metrics=old_metrics, score_note='JOVADO v2 provisional peer rank; not historically calibrated.')
+                    context_metrics=old_metrics, score_note='TradON v2 provisional peer rank; not historically calibrated.')
         card['total_inputs'] = len(card['metrics'])
         card['available_inputs'] = sum(m['value'] is not None for m in card['metrics'])
-    report['methodology']['label'] = 'JOVADO peer research v2 · provisional'
+    report['methodology']['label'] = 'TradON peer research v2 · provisional'
     report['methodology']['rules'] = [rule for rule in report['methodology']['rules']
         if not rule.startswith(('Growth:', 'Valuation scores'))] + comparison['rules']
     return report

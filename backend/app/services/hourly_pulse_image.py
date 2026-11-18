@@ -1,11 +1,13 @@
-"""Render the three Hourly Pulse Telegram pages from a single saved report."""
-from datetime import datetime
+"""Render the four Hourly Pulse Telegram pages from a single saved report."""
+from datetime import datetime, timedelta
 from io import BytesIO
 
 from PIL import Image, ImageDraw
 
 from app.services.hourly_pulse import INDEX_FUTURES, IST, MAJOR_INDICES, OPTION_INDICES, POSITION_LABELS, move
-from app.services.morning_brief_image import AMBER, BG, GREEN, HEIGHT, LINE, MUTED, PANEL, RED, TEAL, TEXT, WIDTH, _font
+from app.services.morning_brief_image import AMBER, GREEN, HEIGHT, MUTED, RED, TEXT, WIDTH, _font
+
+BG, PANEL, LINE, ACCENT = "#171c23", "#252e3a", "#465467", "#d2dce8"
 
 LEFT, RIGHT = 44, WIDTH - 44
 CONTENT = RIGHT - LEFT
@@ -37,8 +39,8 @@ class Page:
     def __init__(self, number, title, boundary, start):
         self.image = Image.new("RGB", (WIDTH, HEIGHT), BG)
         self.draw = ImageDraw.Draw(self.image)
-        self.text(LEFT, 29, "J O V A D O   /   HOURLY PULSE", 23, TEAL, True)
-        self.text(RIGHT, 29, f"{number} / 3", 22, MUTED, True, "rt")
+        self.text(LEFT, 29, "TradON   /   HOURLY PULSE", 23, ACCENT, True)
+        self.text(RIGHT, 29, f"{number} / 4", 22, MUTED, True, "rt")
         self.text(LEFT, 73, title, 52, TEXT, True)
         self.text(RIGHT, 82, f"{boundary:%d %b %Y}  ·  {boundary:%H:%M} IST", 23, TEXT, True, "rt")
         self.text(RIGHT, 119, f"{start:%H:%M}–{boundary:%H:%M} IST", 20, MUTED, anchor="rt")
@@ -62,7 +64,7 @@ class Page:
     def rule(self, x, y, end):
         self.draw.line((x, y, end, y), fill=LINE, width=2)
 
-    def hero(self, heading, lines, accent=TEAL):
+    def hero(self, heading, lines, accent=ACCENT):
         self.card(LEFT, 180, CONTENT, 165)
         self.draw.rounded_rectangle((LEFT, 180, LEFT + 6, 345), radius=3, fill=accent)
         self.text(72, 205, heading, 48, TEXT, True, limit=CONTENT - 60)
@@ -168,7 +170,7 @@ def _candle_card(p, x, name, bar, session, start, boundary):
 
     for index, (label, b) in enumerate(candles):
         left = x + 21 + index * (HALF // 2 - 4)
-        p.text(left, y + 59, label, 23, TEAL, True)
+        p.text(left, y + 59, label, 23, ACCENT, True)
         if b not in complete:
             p.text(left, y + 98, "Candle unavailable", 22, AMBER)
             continue
@@ -223,7 +225,7 @@ def _market_page(report, boundary, start):
         opening_bar = opening.get(name, {})
         pos = _opening_position(opening_bar, bar.get("close"))
         levels.append((f"{name} · {_num(opening_bar['low'],0)}–{_num(opening_bar['high'],0)} · {pos}"
-                       if pos else f"{name} · Range unavailable", RED if pos == "Below" else TEAL if pos else AMBER))
+                       if pos else f"{name} · Range unavailable", RED if pos == "Below" else ACCENT if pos else AMBER))
     gap = report.get("opening_gap")
     status = ("Filled" if gap["filled"] else "Unfilled") if gap else "Fill status unavailable"
     levels.append((f"Nifty cash gap {_pct(opening.get('Nifty 50',{}).get('gap'))} · {status}", MUTED))
@@ -268,8 +270,13 @@ def _sector_read(sectors):
     relative = strongest.get("relative_pp")
     if relative is not None:
         context += f"  {_sector(strongest['name'])} vs Nifty {relative:+.2f} pp."
-    against = [_sector(s["name"]) for s in sectors if s.get("against_morning_plan")]
-    return headline, [context, f"Against morning plan · {', '.join(against)}" if against else ""]
+    against = [s for s in sectors if s.get("against_morning_plan")]
+    details = []
+    for sector in against:
+        expected = "lead" if sector.get("morning_plan") == "LEADING" else "lag"
+        actual = "lagged" if sector.get("relative_pp",0)<0 else "led"
+        details.append(f"Morning plan expected {_sector(sector['name'])} to {expected}; it {actual} Nifty ({sector['relative_pp']:+.2f} pp, latest hour).")
+    return headline, [context, " ".join(details)]
 
 
 def _sectors(p, sectors):
@@ -358,24 +365,24 @@ def _movers_page(report, boundary, start):
             p.text(x+18, 849+j*31, symbol, 23, TEXT, True, limit=195)
             p.text(x+323, 849+j*31, _pct(change), 23, _color(change), True, "rt")
 
-    stocks = [r for r in futures.values() if r["name"] not in INDEX_FUTURES]
-    rows = []
-    for group in POSITION_LABELS.values():
-        leader = max((r for r in stocks if r["position"] == group),key=lambda r: abs(r["oi_pct"]),default=None)
-        if leader:
-            ratio = volume.get(leader["instrument_key"], {}).get("ratio")
-            price, oi = leader["price_pct"], leader["oi_pct"]
-            rows.append((leader["name"], group, (_pct(price), _color(price)), (_pct(oi), _color(oi)),
-                         f"{ratio:.2f}×" if ratio is not None else "—"))
-        elif stocks:
-            rows.append(("—", group, "—", "—", "—"))
-    p.table(1037, "Futures positioning · Largest OI move in each group", (
-        ("Stock",22),("Position",280),("Price",834),("OI",1088),("Rel. volume",1388)), rows, step=34, left_columns=(0,1))
+    p.card(LEFT, 1037, CONTENT, 243)
+    p.text(65,1055,"Futures positioning · full hourly stock view on page 4",27,TEXT,True)
+    from app.services.hourly_pulse_insights import active_futures
+    from app.services.hourly_pulse_config import POSITION_COLORS
+    active = report.get("active_futures") if "active_futures" in report else active_futures(report)
+    for index, group in enumerate(POSITION_LABELS.values()):
+        count = sum(row["position"]==group for row in active)
+        p.text(65+index%2*710,1101+index//2*38,f"{group} · {count}",24,POSITION_COLORS[group],True)
+    p.text(65,1188,"Hidden relative strength / weakness · latest hour",22,TEXT,True)
+    hidden = report.get("hidden_strength_weakness",[])[:2]
+    for index, row in enumerate(hidden):
+        p.text(65,1222+index*24,f"{row['symbol']} {_pct(row['move'])} while {_sector(row['sector'])} {_pct(row['sector_move'])}",
+               20,MUTED,limit=CONTENT-45)
     p.card(LEFT, 1298, CONTENT, 123)
     p.text(65, 1310, "What changed on the lists", 27, TEXT, True)
     if changes:
         new, dropped, moved, examples = _rank_examples(changes, name_for)
-        p.text(65, 1350, f"{new} New   ·   {dropped} Dropped   ·   {moved} Rank moved", 30, TEAL, True)
+        p.text(65, 1350, f"{new} New   ·   {dropped} Dropped   ·   {moved} Rank moved", 30, ACCENT, True)
         p.text(65, 1388, examples or "No confirmed changes in covered lists", 23, MUTED, limit=CONTENT-45)
     else:
         message = "First-hour baseline · Rank comparisons start next hour" if report.get("first_hour") else "Prior list comparison unavailable"
@@ -386,9 +393,15 @@ def _movers_page(report, boundary, start):
         if top:
             volumes.append(f"{name_for(top[0])} {name} {top[1]['ratio']:.2f}×")
     p.card(LEFT,1430,CONTENT,104)
-    p.text(65,1441,"Participation & Interest",24,TEAL,True)
-    p.text(65,1470,"Hourly volume standouts · "+"   ·   ".join(volumes) if volumes else "Comparable hourly volume unavailable",
-           20,TEXT,limit=CONTENT-45)
+    p.text(65,1441,"Participation & Interest",24,ACCENT,True)
+    volume_breadth = report.get("volume_breadth") or {}
+    if volume_breadth.get("covered"):
+        total = volume_breadth["up"]+volume_breadth["down"]
+        up_share = 100*volume_breadth["up"]/total if total else 0
+        text = f"Latest-hour up-volume {up_share:.1f}% / down-volume {100-up_share:.1f}% · {volume_breadth['covered']} Nifty 500 stocks"
+    else:
+        text = "Hourly volume standouts · "+"   ·   ".join(volumes) if volumes else "Comparable latest-hour volume unavailable"
+    p.text(65,1470,text,20,TEXT,limit=CONTENT-45)
     evidence = []
     for row in report.get("participation",[]):
         stamp = datetime.fromisoformat(row["as_of"]).astimezone(IST)
@@ -401,7 +414,9 @@ def _movers_page(report, boundary, start):
             line += f" · {row['relative_volume']:.2f}× live RVOL"
         dated = "/".join(str(row[k]).title() for k in ("delivery","obv") if row.get(k))
         if dated and row.get("daily_as_of"):
-            line += f" · {dated} ({row['daily_as_of']})"
+            day = str(row["daily_as_of"])
+            label = "today" if day == boundary.date().isoformat() else "yesterday" if day == (boundary.date()-timedelta(days=1)).isoformat() else "dated "+day
+            line += f" · {dated} ({label})"
         evidence.append(line)
     p.text(65,1501,"   |   ".join(evidence) or "Aligned Home pressure and dated Delivery / OBV unavailable for this report.",
            18,MUTED,limit=CONTENT-45)
@@ -467,7 +482,7 @@ def _oi_card(p,x,name,chain,hour,base,first,prior):
         if hour and not first:
             value = _num(hour["previous"].get(field),digits)+"  →  "+value
         p.text(x+21, yy, label, 24, TEXT)
-        p.text(x+HALF-21, yy, value, 28, TEAL, True, "rt")
+        p.text(x+HALF-21, yy, value, 28, ACCENT, True, "rt")
     stamp = chain.get("observed_at")
     time = datetime.fromisoformat(stamp).astimezone(IST).strftime("%H:%M:%S")+" IST" if stamp else "unavailable"
     if base and not first:
@@ -530,4 +545,15 @@ def _comparison_page(report, boundary, start):
 
 def render_hourly_pulse(report, boundary):
     start = datetime.fromisoformat(report["window_open"]).astimezone(IST)
-    return (_market_page(report,boundary,start),_movers_page(report,boundary,start),_comparison_page(report,boundary,start))
+    from app.services.hourly_pulse_pages import market_page, options_page, futures_page
+    pages = []
+    for render in (market_page, _movers_page, options_page, futures_page):
+        try:
+            pages.append(render(report,boundary,start))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            import logging
+            logging.getLogger(__name__).exception("Hourly report page unavailable")
+            page = Page(len(pages)+1, ("Market View","Sectors & Stock Focus","Options & OI","F&O Stocks")[len(pages)], boundary,start)
+            page.note(LEFT,180,CONTENT,150,"Section data unavailable", [("Other pages retain their verified observations.",MUTED)])
+            pages.append(page.finish("Review Data Health for this dated report."))
+    return tuple(pages)

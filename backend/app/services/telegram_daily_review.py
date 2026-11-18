@@ -70,7 +70,7 @@ def daily_review(db, token, as_of):
     scope=f'daily-review:{as_of}'
     frozen=load_state(db,scope)
     if not frozen:
-        message=f'🌙 JOVADO • Daily Review\nData as of: {as_of:%d-%m-%Y}\n\n'+follow_through(db,as_of)+'\n\n🔎 NEW SCANNER MATCHES\n'+'\n\n'.join(scanner_changes(db,as_of))+'\n\nCompleted research only; check liquidity, current flow and the chart before a decision. Not a trade call.'
+        message=f'🌙 TradON • Daily Review\nData as of: {as_of:%d-%m-%Y}\n\n'+follow_through(db,as_of)+'\n\n🔎 NEW SCANNER MATCHES\n'+'\n\n'.join(scanner_changes(db,as_of))+'\n\nCompleted research only; check liquidity, current flow and the chart before a decision. Not a trade call.'
         frozen={'message':message}
         save_state(db,scope,frozen)
     return {'status':'READY',**_deliver_event(db,token,policy,event_key=scope,category='DAILY_REVIEW',message=frozen['message'])}
@@ -107,6 +107,6 @@ def watchlist_setup_changes(db, token, now):
             if current.get('confirmed_through'):
                 end=datetime.fromisoformat(current['confirmed_through']).astimezone(INDIA_TIME)
                 candles.append(f"{lane.get('timeframe')}: {end:%d-%m-%Y %H:%M}")
-        message=f"🔔 JOVADO • {row['symbol']} WATCHLIST SETUP\nObserved: {row['observed_at'].astimezone(INDIA_TIME):%d-%m-%Y %H:%M} IST\nAnalysis as of: {stamp:%d-%m-%Y %H:%M} IST\nConfirmed candles: {', '.join(candles) or 'Unavailable'}\n\n{row['previous_state']} → {row['current_state']}\nSaved setup transition — review the current chart. No order or price-level instruction."
+        message=f"🔔 TradON • {row['symbol']} WATCHLIST SETUP\nObserved: {row['observed_at'].astimezone(INDIA_TIME):%d-%m-%Y %H:%M} IST\nAnalysis as of: {stamp:%d-%m-%Y %H:%M} IST\nConfirmed candles: {', '.join(candles) or 'Unavailable'}\n\n{row['previous_state']} → {row['current_state']}\nSaved setup transition — review the current chart. No order or price-level instruction."
         results.append(_deliver_event(db,token,policy,event_key='setup-transition:'+row['transition_id'],category='WATCHLIST_SETUP_CHANGE',message=message))
     return {'status':'READY','events':results}

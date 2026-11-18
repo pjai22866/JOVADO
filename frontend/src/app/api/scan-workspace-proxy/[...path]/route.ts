@@ -42,7 +42,7 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
       if (attempt < BACKEND_START_RETRIES - 1) await new Promise((resolve) => setTimeout(resolve, BACKEND_RETRY_DELAY_MS));
     }
   }
-  return NextResponse.json({ detail: "Scanner Workspace is unavailable. Check that JOVADO has finished starting, then use Try again." }, { status: 503 });
+  return NextResponse.json({ detail: "Scanner Workspace is unavailable. Check that TradON has finished starting, then use Try again." }, { status: 503 });
 }
 
 export const GET = forward;

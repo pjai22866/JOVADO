@@ -14,3 +14,4 @@
 
 - Jaimin's default for new JOVADO report images is the approved Morning Market Brief visual style. Match its 1500 × 1620 px canvas, dark teal palette, typography, compact card grid, and spacing. Reuse the visual constants in `backend/app/services/morning_brief_image.py`.
 - Keep the most important reading and next focus visible at the top. Preserve each report's approved details and use additional same-size pages when needed.
+- Preserve every existing report field and data item in redesigns and mockups. Remove an item only when Jaimin explicitly asks to remove it. Use additional pages when a single page cannot fit the existing content legibly.

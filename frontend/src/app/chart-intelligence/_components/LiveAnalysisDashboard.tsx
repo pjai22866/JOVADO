@@ -609,7 +609,7 @@ export function LiveAnalysisDashboard({ symbol }: { symbol: string | null }) {
         </section>
       </details>
 
-      <p className={styles.disclaimer}>Decision support only. JOVADO does not place orders. Verify levels and risk before acting.</p>
+      <p className={styles.disclaimer}>Decision support only. TradON does not place orders. Verify levels and risk before acting.</p>
     </div>
   );
 }

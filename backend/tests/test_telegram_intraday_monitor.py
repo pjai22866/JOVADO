@@ -191,7 +191,9 @@ def test_stable_rotation_sent_and_no_repeat(monkeypatch):
         monitor.monitor_once(Mock(), 'token', NOW+timedelta(minutes=minutes))
     assert send.call_count == 1
     assert send.call_args.kwargs['category'] == 'INTRADAY_SECTOR_ROTATION'
-    assert send.call_args.kwargs['photo'].startswith(b'\x89PNG\r\n\x1a\n')
+    album = send.call_args.kwargs['album']
+    assert len(album) == 3
+    assert all(page.startswith(b'\x89PNG\r\n\x1a\n') for page in album)
     assert 'Sector Rotation Alert' in send.call_args.kwargs['message']
     assert send.call_args.args[2].group_enabled
 

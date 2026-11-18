@@ -72,7 +72,7 @@ export function ResearchTradeSetupPanel({ report }: { report?: CanonicalResearch
         ))}
       </div>
       <p className="mt-4 border-l-2 pl-3 text-xs leading-5" style={{ borderColor: "var(--warning-text)", color: "var(--text-secondary)" }}>
-        {registry?.summary ?? setup?.reason ?? "Setup evidence is loading."} No legacy score is used, and JOVADO never places an order automatically.
+        {registry?.summary ?? setup?.reason ?? "Setup evidence is loading."} No legacy score is used, and TradON never places an order automatically.
       </p>
     </div>
   );

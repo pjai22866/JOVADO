@@ -109,7 +109,7 @@ export function IndexTileGrid() {
       >
         <p className="font-medium" style={{ color: "var(--text-primary)" }}>Index data is not available yet.</p>
         <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
-          JOVADO has not received an index snapshot for this session. You can try the refresh now; the page will stay clear instead of appearing blank.
+          TradON has not received an index snapshot for this session. You can try the refresh now; the page will stay clear instead of appearing blank.
         </p>
         <button
           type="button"

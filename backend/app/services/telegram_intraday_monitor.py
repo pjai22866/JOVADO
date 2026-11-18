@@ -191,7 +191,8 @@ def shared_live_snapshot(db, now: datetime):
         return {'status':'READY','checked_at':now.isoformat(),'quote_as_of':stamp.isoformat(),
             'daily_as_of':str(as_of),'nifty_change_pct':nifty['change_pct'],'rows':rows,'issues':[],
             'morning_plan':plan,'source':'Shared desktop collector','breadth':{k:value.get(k) for k in ('covered','advances','declines')},
-            'radar':opportunity_radar(value['stocks']) if value.get('covered') and value.get('stocks') else None}
+            'radar':opportunity_radar(value['stocks']) if value.get('covered') and value.get('stocks') else None,
+            '_radar_stocks':value.get('stocks') if value.get('covered') else None}
     except Exception:return None
 
 
@@ -280,9 +281,9 @@ def observe(state: dict, rows: list[dict], now: datetime) -> tuple[dict,list[str
 def render_live(snapshot: dict, *, changed: list[str] | None = None) -> str:
     if snapshot['status']!='READY':
         reason='NSE session is closed.' if snapshot['status']=='CLOSED' else 'Fresh, aligned Upstox quotes are unavailable. Check the Upstox login/data feed.'
-        return f"📡 JOVADO • Live Sector Watch\nChecked: {snapshot['checked_at']}\n\n{reason}\nNo old prices are presented as live."
+        return f"📡 TradON • Live Sector Watch\nChecked: {snapshot['checked_at']}\n\n{reason}\nNo old prices are presented as live."
     stamp=quote_timestamp(snapshot['quote_as_of']).astimezone(INDIA_TIME)
-    lines=[f"📡 JOVADO • Sector Rotation\n🕒 Quotes as of: {stamp:%d-%m-%y %H:%M:%S} IST",
+    lines=[f"📡 TradON • Sector Rotation\n🕒 Quotes as of: {stamp:%d-%m-%y %H:%M:%S} IST",
         f"Nifty 50: {snapshot['nifty_change_pct']:+.2f}%\nvs Nifty figures below are percentage points (pp)."]
     for label,title in [('LEADING','🟢 LEADING NIFTY'),('WEAK','🔴 WEAK VS NIFTY')]:
         rows=sorted([row for row in snapshot['rows'] if row['label']==label],key=lambda row:row['relative_pp'],reverse=label=='LEADING')[:3]
@@ -328,17 +329,26 @@ def deliver_pending(db, token, policy, state: dict, now: datetime) -> bool:
     if now.timestamp()-pending['created']>600:
         state.pop('pending');return False
     photo = None
+    album = ()
     if pending.get('rotation_image') is not None:
-        from app.services.sector_rotation_image import render_sector_rotation
+        from app.services.sector_rotation_image import render_rotation_album, render_sector_rotation
 
         try:
-            photo = render_sector_rotation(pending['rotation_image'])
+            image = pending['rotation_image']
+            if 'price_action' in image:
+                album = render_rotation_album(image)
+            else:
+                photo = render_sector_rotation(image)
         except (KeyError, TypeError, ValueError, OSError):
             log.exception('Sector rotation image failed to render; using the saved text alert')
-    message = pending.get('caption', pending['message']) if photo else pending['message']
+    message = pending.get('caption', pending['message']) if photo or album else pending['message']
+    heading, separator, body = message.partition('\n')
+    message = heading.replace('JOVADO', 'TradON') + separator + body
     result=_deliver_event(db,token,policy,event_key=pending['key'],category=pending['category'],message=message,
-                          **({'photo':photo} if photo else {}))
+                          **({'album':album} if album else {'photo':photo} if photo else {}))
     if not result['failed'] and result['sent']+result['skipped']>0:
+        if comparison := (pending.get('rotation_image') or {}).get('comparison'):
+            state['last_rotation'] = comparison
         state['last_sent']=now.timestamp();state['last_signature']=pending['signature'];state.pop('pending')
         return True
     return False
@@ -365,7 +375,7 @@ def live_watchlist_changes(db,token,policy,now):
     personal=SimpleNamespace(personal_enabled=policy.personal_enabled,group_enabled=False)
     sent=deliver_pending(db,token,personal,state,now)
     if events and not state.get('pending') and now.timestamp()-state.get('last_sent',0)>=COOLDOWN_SECONDS:
-        lines=['👁 JOVADO • Watchlist pressure changes',f'Checked: {now.astimezone(INDIA_TIME):%d-%m-%y %H:%M} IST']
+        lines=['👁 TradON • Watchlist pressure changes',f'Checked: {now.astimezone(INDIA_TIME):%d-%m-%y %H:%M} IST']
         for key,row in events[:10]:
             at=quote_timestamp(row['as_of']).astimezone(INDIA_TIME)
             lines.append(f"• {row['symbol']} · {row['from'].replace('_',' ').title()} → {row['to'].replace('_',' ').title()} · {at:%H:%M}\n  {row.get('reason','')}")
@@ -407,6 +417,86 @@ def _attach_stock_opening_range(db, sectors, snapshot, now):
                 stock['opening_range'] = direction
 
 
+def _rotation_comparison(state, snapshot, session):
+    """Save lightweight observed snapshots in elapsed session-hour buckets."""
+    stamp = quote_timestamp(snapshot["quote_as_of"]).astimezone(INDIA_TIME)
+    ranked = sorted(snapshot["rows"], key=lambda row: (-row["relative_pp"], row["name"]))
+    comparison = {"as_of": stamp.isoformat(), "sectors": {
+        row["name"]: {"pp": row["relative_pp"], "rank": position, "label": row["label"]}
+        for position, row in enumerate(ranked, 1)
+    }}
+    bucket = (stamp - session.opens_at) // timedelta(hours=1)
+    history = state.setdefault("rotation_checkpoints", {})
+    if bucket >= 0:
+        history.setdefault(str(bucket), comparison)
+    checkpoints = [item for item in history.values() if item["as_of"] < comparison["as_of"]]
+    return comparison, sorted(checkpoints, key=lambda item: item["as_of"])[-2:] + [comparison]
+
+
+def _attach_rotation_context(db, image, radar_stocks):
+    symbols = {row["symbol"] for sector in image["rows"] for row in sector.get("stocks", [])}
+    if symbols and (day := image.get("daily_as_of")) and day != "None":
+        evidence = {r["symbol"]: dict(r) for r in db.execute(text("""
+            SELECT symbol, deliv_state AS delivery, obv_trend AS obv
+            FROM india.scan_hub_symbol_context
+            WHERE date=CAST(:day AS date) AND symbol=ANY(:symbols)
+        """), {"day": day, "symbols": sorted(symbols)}).mappings()}
+        for sector in image["rows"]:
+            for stock in sector.get("stocks", []):
+                if stock["symbol"] in evidence:
+                    stock["completed_flow"] = evidence[stock["symbol"]]
+    if not radar_stocks:
+        return
+    members = set(db.execute(text("""
+        SELECT DISTINCT symbol FROM india.index_constituents WHERE index_name='Nifty 50'
+    """)).scalars())
+    quote_time = quote_timestamp(image["quote_as_of"])
+    current = [row for row in radar_stocks if row["symbol"] in members and
+               isinstance(row.get("change_pct"), (int, float)) and math.isfinite(row["change_pct"])
+               and (stamp := quote_timestamp(row.get("as_of"))) and
+               quote_time - timedelta(seconds=60) <= stamp <= quote_time + timedelta(seconds=60)]
+    gainers = sorted((r for r in current if r["change_pct"] > 0), key=lambda r: -r["change_pct"])
+    losers = sorted((r for r in current if r["change_pct"] < 0), key=lambda r: r["change_pct"])
+    image["member_movers"] = {
+        "gainers": [{k: r[k] for k in ("symbol", "change_pct")} for r in gainers[:3]],
+        "losers": [{k: r[k] for k in ("symbol", "change_pct")} for r in losers[:3]],
+        "covered": len(current),
+    }
+
+
+def _enrich_rotation_image(db, image, radar_stocks, session, now):
+    from app.services.sector_rotation_price_action import collect_price_action, fno_membership, rotation_radar
+
+    try:
+        with db.begin_nested():
+            _attach_rotation_context(db, image, radar_stocks)
+    except Exception:
+        log.warning("Completed flow or Nifty member context unavailable for sector alert", exc_info=True)
+
+    image["price_action"] = {}
+    try:
+        with db.begin_nested():
+            image["price_action"] = collect_price_action(db, image["rows"], image, session, now)
+    except Exception:
+        log.warning("Closed-candle checks unavailable for sector alert", exc_info=True)
+
+    image["radar_sma"] = {"checked": 0}
+    try:
+        with db.begin_nested():
+            radar, coverage = rotation_radar(db, radar_stocks or [], session.trading_date)
+        image.update(radar=radar, radar_sma=coverage)
+    except Exception:
+        image["radar"] = None
+        log.warning("20D Radar baseline unavailable for sector alert", exc_info=True)
+
+    symbols = {stock["symbol"] for row in image["rows"] for stock in row.get("stocks", [])}
+    symbols.update(stock["symbol"] for item in (image["radar"] or {}).values() for stock in item["rows"])
+    try:
+        image["fno_membership"] = fno_membership(symbols, session.trading_date)
+    except Exception:
+        log.warning("F&O badge membership unavailable for sector alert", exc_info=True)
+
+
 def monitor_once(db, token: str, now: datetime) -> dict:
     policy=get_or_create_market_pulse_policy(db)
     if not policy.enabled or not token: return {'status':'DISABLED'}
@@ -424,6 +514,7 @@ def monitor_once(db, token: str, now: datetime) -> dict:
     now=now+timedelta(seconds=time.monotonic()-preparation_started)
     local=now.astimezone(INDIA_TIME)
     snapshot=live_snapshot(db,now)
+    radar_stocks = snapshot.pop('_radar_stocks', None)
     if snapshot.get('morning_plan'):
         save_state(db,f'morning:{local.date()}',snapshot['morning_plan'])
     if snapshot['status'] != 'READY':
@@ -439,6 +530,7 @@ def monitor_once(db, token: str, now: datetime) -> dict:
     sent=deliver_pending(db,token,policy,state,now) if snapshot['status']=='READY' else False
     session=session_at(now)
     if snapshot['status']=='READY' and session and local>=session.opens_at+timedelta(minutes=15):
+        comparison, checkpoints = _rotation_comparison(state, snapshot, session)
         previous = state.get('confirmed',{})
         state,changed=observe(state,snapshot['rows'],now)
         transitions = state.setdefault('transition_from',{})
@@ -460,10 +552,13 @@ def monitor_once(db, token: str, now: datetime) -> dict:
                 queue_event(state,scope=scope,category='INTRADAY_SECTOR_ROTATION',signature=signature,message=message,now=now)
                 shown = deepcopy(rotation_sectors(fresh_rows))
                 _attach_stock_opening_range(db, shown, snapshot, now)
-                state['pending']['rotation_image'] = {**snapshot,'rows':shown,'changes':confirmed,
+                image = {**snapshot,'rows':shown,'changes':confirmed,
+                    'comparison':comparison,'checkpoints':checkpoints,'previous_rotation':state.get('last_rotation'),
                     'against_morning_plan':[r['name'] for r in fresh_rows if r.get('morning') and r['label'] in ('LEADING','WEAK') and r['label'] != r['morning']]}
+                _enrich_rotation_image(db, image, radar_stocks, session, now)
+                state['pending']['rotation_image'] = image
                 quote_time = quote_timestamp(snapshot['quote_as_of']).astimezone(INDIA_TIME)
-                state['pending']['caption'] = f"JOVADO · Sector Rotation Alert\nQuotes as of {quote_time:%d %b %Y · %H:%M:%S} IST"
+                state['pending']['caption'] = f"TradON · Sector Rotation Alert\nQuotes as of {quote_time:%d %b %Y · %H:%M:%S} IST"
                 reported = {r['name'] for r in confirmed}
                 state['changed'] = sorted(waiting - reported)
                 state['transition_from'] = {k:v for k,v in transitions.items() if k not in reported}
@@ -482,18 +577,23 @@ def monitor_once(db, token: str, now: datetime) -> dict:
         health.pop('pending', None)
     health_sent=deliver_pending(db,token,personal,health,now)
     if health['observed_count']>=2 and now.timestamp()-health.get('last_sent',0)>=COOLDOWN_SECONDS and health_signature!=health.get('last_signature') and (issues or health.get('last_signature')) and not health.get('pending'):
-        message=f"{'⚠️' if issues else '✅'} JOVADO • Data Health\nChecked: {local:%d-%m-%y %H:%M} IST\n"+('\n'.join(issues) if issues else 'Previously reported feed/data issues have recovered.')+'\nStale or unverified values are not fresh trading confirmation.'
+        message=f"{'⚠️' if issues else '✅'} TradON • Data Health\nChecked: {local:%d-%m-%y %H:%M} IST\n"+('\n'.join(issues) if issues else 'Previously reported feed/data issues have recovered.')+'\nStale or unverified values are not fresh trading confirmation.'
         queue_event(health,scope='data-health',category='DATA_HEALTH_CHANGE',signature=health_signature,message=message,now=now)
         save_state(db,'health',health)
         health_sent=deliver_pending(db,token,personal,health,now) or health_sent
     save_state(db,'health',health)
+    if snapshot["status"]=="READY" and radar_stocks and session:
+        try:
+            from app.services.stock_price_action_alert import run_stock_price_action
+
+            run_stock_price_action(db,token,policy,snapshot,radar_stocks,session,now)
+        except Exception:
+            db.rollback()
+            log.exception("Stock Price Action alert unavailable for this worker pass")
     # Deliver fresh sector evidence before slower stock research acquisition.
     if snapshot['status']=='READY':
-        live_watchlist_changes(db,token,personal,now)
         from app.services.watchlist_research_monitor import refresh_watchlist_batch
         refresh_watchlist_batch(db,now)
-        from app.services.telegram_daily_review import watchlist_setup_changes
-        watchlist_setup_changes(db,token,datetime.now(INDIA_TIME))
     # Reuse the existing once-per-completed-day private watchlist dispatcher.
     watchlist={'status':'WAITING_FOR_DAILY_REFRESH'}
     if local.hour>=20:
@@ -519,6 +619,7 @@ def run(*, send: bool = False) -> dict:
             with SessionLocal() as db:
                 if send: return monitor_once(db,token,now)
                 snapshot=live_snapshot(db,now)
+                snapshot.pop('_radar_stocks', None)
                 db.rollback()
                 return {'status':'DRY_RUN','snapshot':snapshot,'message':render_live(snapshot),'telegram_sent':False}
         finally:

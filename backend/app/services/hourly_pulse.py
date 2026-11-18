@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import json
+import logging
 from math import sqrt
 from statistics import mean
 from urllib.parse import quote
@@ -20,6 +21,8 @@ from app.services.market_data_freshness import latest_completed_market_date
 from app.services.opening_pulse import SECTORS, _futures_snapshot, _option_snapshot, move, number, opening_bar
 from app.services.telegram_alerts import _deliver_event, get_or_create_market_pulse_policy
 from app.services.telegram_intraday_monitor import RELATIVE_THRESHOLD_PP, load_state, morning_plan, save_state
+
+log = logging.getLogger(__name__)
 
 OPENING = timedelta(minutes=15)
 CAPTURE = timedelta(minutes=1)
@@ -71,20 +74,19 @@ def _safe_call(function, *args, **kwargs):
 
 
 def _contracts(db, day, now):
-    symbols = set(db.execute(text("""
-        SELECT DISTINCT symbol FROM india.fo_oi
-        WHERE date=:day AND instrument IN ('STF','FUTSTK')
-    """), {"day": day}).scalars()) | INDEX_FUTURES
     choices = {}
     for item in _master("NSE"):
         name = item.get("underlying_symbol")
         expiry_ms = number(item.get("expiry"))
-        if (name in symbols and item.get("segment") == "NSE_FO" and item.get("instrument_type") == "FUT"
-            and expiry_ms and expiry_ms > now.timestamp()*1000
+        if (name in INDEX_FUTURES and item.get("segment") == "NSE_FO" and item.get("instrument_type") == "FUT"
+            and expiry_ms and datetime.fromtimestamp(expiry_ms/1000,IST).date() >= now.astimezone(IST).date()
             and (name not in choices or expiry_ms < choices[name]["expiry"])):
             choices[name] = item
-    return {row["instrument_key"]: {"name": name, "expiry": datetime.fromtimestamp(
-        row["expiry"]/1000, IST).date().isoformat()} for name, row in choices.items()}
+    from app.services.hourly_pulse_futures import current_contracts
+    stocks = current_contracts(now)
+    indices = {row["instrument_key"]: {"name": name, "expiry": datetime.fromtimestamp(
+        row["expiry"]/1000, IST).date().isoformat()} for name, row in choices.items() if name in INDEX_FUTURES}
+    return {**stocks, **indices}
 
 
 def _gift_open(headers, boundary):
@@ -112,10 +114,10 @@ def capture_derivatives(db, opened, boundary, now, headers):
     contracts = _safe_call(_contracts, db, previous_day if not issue else None, now) or {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         gift_job = pool.submit(_safe_call, _gift_open, headers, boundary) if opened == boundary else None
-        futures_job = pool.submit(_safe_call, _futures_snapshot, headers, now,
-                                  keys={key: row["name"] for key, row in contracts.items()})
+        from app.services.hourly_pulse_futures import fetch_futures
+        futures_job = pool.submit(_safe_call, fetch_futures, headers, contracts)
         chain_jobs = {name: pool.submit(_safe_call, _option_snapshot, headers, now,
-                                      options.get(name, {}).get("expiry"), name=name)
+                                      options.get(name, {}).get("expiry") if options.get(name, {}).get("expiry","")>=now.date().isoformat() else None, name=name)
                       for name in OPTION_INDICES}
         chains = {name: result for name, job in chain_jobs.items() if (result := job.result())}
         futures = futures_job.result() or {}
@@ -151,7 +153,9 @@ def futures_changes(before, after):
         price, oi = move(b["price"], a["price"]), move(b["oi"], a["oi"])
         if price is None or oi is None:
             continue
-        output[key] = {"name": b["name"], "expiry": b["expiry"], "instrument_key": key, "price_pct": price,
+        hour_volume = b.get("volume")-a.get("volume") if b.get("volume") is not None and a.get("volume") is not None and b["volume"]>=a["volume"] else None
+        output[key] = {"price": b["price"], "current_oi":b["oi"], "hour_volume":hour_volume,
+                       "current_volume":b.get("volume"), "name": b["name"], "expiry": b["expiry"], "instrument_key": key, "price_pct": price,
                        "oi_pct": oi, "position": POSITION_LABELS[(price > 0, oi > 0)] if price and oi else "Mixed"}
     return output
 
@@ -398,12 +402,13 @@ def build_report(db, session_start, boundary, headers):
     moves, full, closes = _moves_for(db, symbols, windows, deadline)
     index_bars = _index_evidence(db,slot,previous_day if not issue else None,headers,windows=windows)
     earlier = load_state(db,state_key(slot,"report")) if slot > session_start else {}
+    earlier = earlier.get("report",earlier) or {}
     prior_options = load_state(db,state_key(slot,"derivatives"))
-    prior_indices = earlier.get("index",{}) or (_index_evidence(db,slot-HOUR,previous_day,headers)
-                                                if slot > session_start else {})
+    prior_indices = earlier.get("index",{})
     current = load_state(db,state_key(boundary,"derivatives"))
     anchor_time = session_start+HOUR
     anchor = load_state(db,state_key(anchor_time,"report")) if slot > session_start else {}
+    anchor = anchor.get("report",anchor) or {}
     anchor_indices = (anchor.get("index",{}) or (prior_indices if slot == anchor_time
                       else _index_evidence(db,session_start,previous_day,headers))) if slot > session_start else {}
     anchor_derivatives = load_state(db,state_key(anchor_time,"derivatives"))
@@ -492,7 +497,7 @@ def build_report(db, session_start, boundary, headers):
             if slot in series and session_start in series:
                 returns[name] = move(float(series[slot].close),float(series[session_start].close))
         anchor_breadth = _breadth(returns,scope,None)
-    return {
+    report = {
         "window_open":slot.isoformat(),"boundary":boundary.isoformat(),"data_cutoff":deadline.isoformat(),
         "first_hour":slot == session_start, "anchor_index":anchor_indices,"anchor_breadth_1015":anchor_breadth,
         "index":index_bars,"previous_index":prior_indices,"opening_range":opening_report.get("bars",{}),
@@ -520,6 +525,16 @@ def build_report(db, session_start, boundary, headers):
         "open_extremes":session_ranges,"open_extremes_checked":sorted(checked_extremes),
         "new_extremes":{"coverage":len(evaluated),"universe":len(nifty200),"highs":new_highs,"lows":new_lows},
     }
+    from app.services.hourly_pulse_evidence import enrich_hourly_report, previous_day_levels
+    try:
+        report["previous_day_levels"] = previous_day_levels(db,previous_day,headers)
+    except Exception:
+        log.warning("Prior-day index levels unavailable")
+    try:
+        enrich_hourly_report(db,report,session_start,boundary,full,memberships,current,prior_options)
+    except Exception:
+        log.exception("Additional Hourly Pulse evidence is unavailable; retained core report")
+    return report
 
 
 def deliver_report(db, token, boundary, report):
@@ -527,7 +542,7 @@ def deliver_report(db, token, boundary, report):
     if not policy.enabled or not token:
         return {"status":"DELIVERY_DISABLED"}
     key = state_key(boundary,"telegram")
-    title = f"JOVADO · Hourly Pulse · {boundary:%d %b %Y · %H:%M} IST"
+    title = f"TradON · Hourly Pulse · {boundary:%d %b %Y · %H:%M} IST"
     images = ()
     if report:
         from app.services.hourly_pulse_image import render_hourly_pulse

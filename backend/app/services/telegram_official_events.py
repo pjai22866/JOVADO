@@ -36,7 +36,7 @@ def official_watchlist_events(db, token, now=None):
         for event in series.events:
             filing=event.filing
             if not started<filing.announcement_at<=now: continue
-            message=f"📄 JOVADO • {symbol} OFFICIAL FILING\nAnnounced: {filing.announcement_at.astimezone(INDIA_TIME):%d-%m-%Y %H:%M} IST\nChecked: {now.astimezone(INDIA_TIME):%d-%m-%Y %H:%M} IST\n\n{filing.title[:700]}\n{filing.source_url}\n\nVerified NSE announcement, not a price forecast. Ex-date, event terms and sentiment are not inferred from the headline."
+            message=f"📄 TradON • {symbol} OFFICIAL FILING\nAnnounced: {filing.announcement_at.astimezone(INDIA_TIME):%d-%m-%Y %H:%M} IST\nChecked: {now.astimezone(INDIA_TIME):%d-%m-%Y %H:%M} IST\n\n{filing.title[:700]}\n{filing.source_url}\n\nVerified NSE announcement, not a price forecast. Ex-date, event terms and sentiment are not inferred from the headline."
             result=_deliver_event(db,token,policy,event_key='official-filing:'+filing.filing_id,category='WATCHLIST_OFFICIAL_FILING',message=message)
             successful=successful and not result['failed'] and bool(result['sent']+result['skipped'])
             results.append(result)

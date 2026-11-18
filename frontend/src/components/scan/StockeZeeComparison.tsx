@@ -19,10 +19,10 @@ type Stock = {
 
 const labels = {
   both: "Both matched",
-  local: "JOVADO only",
+  local: "TradON only",
   reference: "StockeZee only",
-  unavailable: "JOVADO not evaluated",
-  outside: "Outside JOVADO universe",
+  unavailable: "TradON not evaluated",
+  outside: "Outside TradON universe",
 };
 
 type Comparison = keyof typeof labels;
@@ -96,9 +96,9 @@ export function StockeZeeComparison({ condition, session, universe, stocks }: {
     {error && <p className={styles.coverage} role="alert">{error}</p>}
     {reference && <>
       <p className={styles.coverage}>
-        {session} · {universe || "All stocks"} · {reference.source === "audit_snapshot" ? "StockeZee audit snapshot" : "StockeZee public results"} · {counts.both} both · {counts.local} JOVADO only · {counts.reference} StockeZee only
+        {session} · {universe || "All stocks"} · {reference.source === "audit_snapshot" ? "StockeZee audit snapshot" : "StockeZee public results"} · {counts.both} both · {counts.local} TradON only · {counts.reference} StockeZee only
         {counts.unavailable > 0 && ` · ${counts.unavailable} not evaluated`}
-        {counts.outside > 0 && ` · ${counts.outside} outside JOVADO universe`}
+        {counts.outside > 0 && ` · ${counts.outside} outside TradON universe`}
         {denominator > 0 && ` · ${(200 * counts.both / denominator).toFixed(1)}% overlap (F1)`}
       </p>
       <div className={styles.toolbar}>
@@ -109,7 +109,7 @@ export function StockeZeeComparison({ condition, session, universe, stocks }: {
         </select></label>
       </div>
       <div className={styles.tableWrap}><table>
-        <thead><tr><th>Stock</th><th>JOVADO</th><th>StockeZee</th><th>{metric}</th><th>Result</th></tr></thead>
+        <thead><tr><th>Stock</th><th>TradON</th><th>StockeZee</th><th>{metric}</th><th>Result</th></tr></thead>
         <tbody>{filtered.slice(offset, offset + pageSize).map(({ symbol, row, matched, outcome }) =>
           <tr key={symbol}>
             <td>{row ? <Link href={`/research/stock-profile/${encodeURIComponent(symbol)}`}>{symbol}</Link> : symbol}</td>

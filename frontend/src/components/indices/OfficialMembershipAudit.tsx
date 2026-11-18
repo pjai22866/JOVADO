@@ -60,13 +60,13 @@ export function OfficialMembershipAudit({ indexName, onSynced }: { indexName: st
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-up-text)" }}>Official universe audit</p>
           <h3 className="mt-1 font-[family-name:var(--font-heading)] text-xl font-semibold" style={{ color: "var(--text-primary)" }}>Are all {indexName} constituents loaded?</h3>
           <p className="mt-1 max-w-3xl text-sm" style={{ color: "var(--text-secondary)" }}>
-            This checks JOVADO&apos;s local list against the official Nifty Indices constituent CSV. Nothing changes unless you press Sync.
+            This checks TradON&apos;s local list against the official Nifty Indices constituent CSV. Nothing changes unless you press Sync.
           </p>
         </div>
         {data && <Badge tone={data.source_status === "available" ? "up" : "warning"}>{data.source_status === "available" ? "Official source verified" : "Source unavailable"}</Badge>}
       </div>
 
-      {error ? <p className="mt-4 text-sm" style={{ color: "var(--down-text)" }}>{error}</p> : !data ? <div className="mt-4 h-28 animate-pulse rounded-xl" style={{ backgroundColor: "var(--surface)" }} aria-busy="true" /> : data.source_status === "unavailable" ? <p className="mt-4 text-sm" style={{ color: "var(--text-secondary)" }}>The official CSV is temporarily unavailable. JOVADO kept the local list unchanged.</p> : (
+      {error ? <p className="mt-4 text-sm" style={{ color: "var(--down-text)" }}>{error}</p> : !data ? <div className="mt-4 h-28 animate-pulse rounded-xl" style={{ backgroundColor: "var(--surface)" }} aria-busy="true" /> : data.source_status === "unavailable" ? <p className="mt-4 text-sm" style={{ color: "var(--text-secondary)" }}>The official CSV is temporarily unavailable. TradON kept the local list unchanged.</p> : (
         <>
           <div className="mt-4 grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl p-3" style={{ backgroundColor: "var(--accent-dim)" }}><p className="text-[11px]" style={{ color: "var(--text-secondary)" }}>Official constituents</p><p className="mt-1 text-xl font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>{data.official_count}</p></div>

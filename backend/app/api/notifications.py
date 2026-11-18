@@ -258,7 +258,7 @@ def save_bot_token(payload: BotTokenRequest):
     # in-memory backend process too, so the user does not have to restart just
     # to verify the bot or discover chats.
     settings.telegram_bot_token = SecretStr(payload.bot_token)
-    return {"configured": True, "message": "Bot token saved locally. It is never shown again in JOVADO."}
+    return {"configured": True, "message": "Bot token saved locally. It is never shown again in TradON."}
 
 
 @router.post("/telegram/verify-bot")
@@ -360,7 +360,7 @@ def send_test_message(payload: TestMessageRequest, db: Session = Depends(get_db)
     if not recipient.enabled:
         raise HTTPException(status_code=409, detail="Enable this recipient before sending a test.")
 
-    message = "JOVADO Telegram connection confirmed. This is a manual test message; automatic alerts are still off."
+    message = "TradON Telegram connection confirmed. This is a manual test message; automatic alerts are still off."
     delivery = TelegramDelivery(
         delivery_id=f"tgd_{uuid4().hex}",
         event_key=f"manual-test:{uuid4().hex}",

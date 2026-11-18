@@ -84,7 +84,7 @@ def render_market_map(data):
     page=Page()
     closing=data["slot"]=="close"
     seen=datetime.fromisoformat(data["observed_at"]).astimezone(IST)
-    page.text(LEFT,31,"J O V A D O   /   HOME SNAPSHOT",22,TEAL,True)
+    page.text(LEFT,31,"TradON   /   HOME SNAPSHOT",22,TEAL,True)
     page.text(LEFT,72,"Closing Market Map" if closing else "Home Market Map",53,TEXT,True)
     page.text(RIGHT,46,f"{seen:%d %b %Y}",24,MUTED,True,"rt")
     as_of="Completed session" if closing else f"Quotes {datetime.fromisoformat(data['as_of']).astimezone(IST):%H:%M:%S} IST"

@@ -17,10 +17,10 @@ const families = {
 type Family = keyof typeof families;
 const labels = {
   both: "Both matched",
-  local: "JOVADO only",
+  local: "TradON only",
   reference: "StockeZee only",
-  unavailable: "JOVADO not evaluated",
-  outside: "Outside JOVADO universe",
+  unavailable: "TradON not evaluated",
+  outside: "Outside TradON universe",
   neither: "Absent from both match lists",
 };
 type Outcome = keyof typeof labels;
@@ -46,7 +46,7 @@ const score = (value?: number | null) => value == null ? "—" : `${(100 * value
 const stockezeeMatched = (outcome: Outcome) => outcome !== "local" && outcome !== "neither";
 
 const findings: Partial<Record<Family, string>> = {
-  trend: "The 34 Trend Indicator formulas were also checked on stored Nifty 50 candles. That check measures JOVADO’s calculation. Compare the vendor’s indicator timestamp, lookback and candle inputs before tuning the rules.",
+  trend: "The 34 Trend Indicator formulas were also checked on stored Nifty 50 candles. That check measures TradON’s calculation. Compare the vendor’s indicator timestamp, lookback and candle inputs before tuning the rules.",
   oscillators: "The 9 November replay without the Muhurat candle improved the RSI midline cross comparison. Confirm the vendor’s effective session across more dates before changing RSI 14 or Fast RSI 7.",
   sma: "Some published averages differ even when the close agrees. Confirm the exact SMA input sessions, special-session policy and adjustment basis before changing crossover logic.",
   "price-action": "The previous-day high rule improved from 61.9% to 90.3% using today’s high. That version is available as a separate StockeZee Compatibility preset.",
@@ -85,7 +85,7 @@ export function StockeZeeAudit() {
     setPage(1);
   }
 
-  if (loadError) return <p className={styles.empty} role="alert">The saved audit could not load. Reload JOVADO to try again.</p>;
+  if (loadError) return <p className={styles.empty} role="alert">The saved audit could not load. Reload TradON to try again.</p>;
   if (!snapshot) return <p className={styles.empty} role="status">Loading the saved StockeZee audit…</p>;
 
   const scans = snapshot.scans.filter(item => !family || item.family === family);
@@ -142,9 +142,9 @@ export function StockeZeeAudit() {
     </div>
     {mode === "scanner" && selected && <>
       <p className={styles.secondary}>
-        {selected.stocks.both.length} both · {selected.stocks.local.length} JOVADO only · {selected.stocks.reference.length} StockeZee only
+        {selected.stocks.both.length} both · {selected.stocks.local.length} TradON only · {selected.stocks.reference.length} StockeZee only
         {" · "}{score(selected.f1)} F1{selected.caveat ? " (provisional)" : ""}
-        {" · "}{selected.eligible} of {snapshot.universe} JOVADO stocks evaluated · {selected.vendorCount} vendor matches returned
+        {" · "}{selected.eligible} of {snapshot.universe} TradON stocks evaluated · {selected.vendorCount} vendor matches returned
       </p>
       {selected.caveat === "undated" && <p className={styles.secondary}>StockeZee returned zero rows with no session date. Treat this comparison as provisional.</p>}
       {selected.caveat === "cap" && <p className={styles.secondary}>StockeZee returned 2,000 rows. Its public result may be capped.</p>}
@@ -162,7 +162,7 @@ export function StockeZeeAudit() {
             </tr>)}</tbody>
           </>
           : <>
-            <thead><tr><th scope="col">{mode === "scanner" ? "Stock" : "Screener"}</th><th scope="col">JOVADO</th><th scope="col">StockeZee</th><th scope="col">Result</th>{mode === "stock" && <th scope="col">Scanner F1</th>}</tr></thead>
+            <thead><tr><th scope="col">{mode === "scanner" ? "Stock" : "Screener"}</th><th scope="col">TradON</th><th scope="col">StockeZee</th><th scope="col">Result</th>{mode === "stock" && <th scope="col">Scanner F1</th>}</tr></thead>
             <tbody>{filtered.slice(start, start + pageSize).map(item => <tr key={item.key}>
               <td>{mode === "scanner" && item.outcome !== "outside" ? <Link href={`/research/stock-profile/${encodeURIComponent(item.title)}`}>{item.title}</Link> : item.title}</td>
               <td>{item.outcome === "both" || item.outcome === "local" ? "Matched" : item.outcome === "reference" ? "No match" : "—"}</td>
@@ -181,7 +181,7 @@ export function StockeZeeAudit() {
     </div>}
     <details className={styles.method}>
       <summary>How to read this audit</summary>
-      <p>F1 counts agreement on matched stocks. Vendor matches outside the JOVADO universe or with insufficient JOVADO data are excluded from that score. A missing ticker in both saved lists does not establish whether JOVADO could evaluate it.</p>
+      <p>F1 counts agreement on matched stocks. Vendor matches outside the TradON universe or with insufficient TradON data are excluded from that score. A missing ticker in both saved lists does not establish whether TradON could evaluate it.</p>
       <p>The scan uses a single saved session. Validate candidate changes on later sessions and compare the underlying values before relying on any overlap threshold.</p>
     </details>
   </section>;

@@ -152,7 +152,7 @@ def test_falling_wedge_uses_atr_relative_boundaries_and_confirms_only_on_close()
     assert pattern.expected_direction == ChartPatternDirection.BULLISH
     assert pattern.state == ChartPatternState.CONFIRMED
     assert pattern.breakout_direction == ChartPatternDirection.BULLISH
-    assert "confirmed JOVADO swing points" in pattern.evidence[1]
+    assert "confirmed TradON swing points" in pattern.evidence[1]
 
 
 def test_chart_pattern_report_requires_matching_structure_snapshot() -> None:

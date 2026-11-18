@@ -54,7 +54,7 @@ TELEGRAM_COMMANDS = [
     {"command": "research", "description": "Combined dated stock research"},
     {"command": "gcd", "description": "Start GCD mode or check a symbol"},
     {"command": "seasonality", "description": "Check monthly history for a stock"},
-    {"command": "menu", "description": "Show available JOVADO research modes"},
+    {"command": "menu", "description": "Show available TradON research modes"},
     {"command": "exit", "description": "Exit the active research mode"},
     {"command": "help", "description": "Show GCD command help"},
 ]
@@ -174,7 +174,7 @@ def suggest_symbols(query: str, symbols: list[str]) -> list[str]:
 
 def _help_message() -> str:
     return "\n".join([
-        "JOVADO • Research menu",
+        "TradON • Research menu",
         "",
         "Market: /market — verified indices and Flow Watch.",
         "Live: /live — fresh sector rotation vs Nifty during market hours.",
@@ -202,7 +202,7 @@ def _help_message() -> str:
 def _freshness_message(radar: dict) -> str:
     freshness = radar.get("freshness") or {}
     return "\n".join([
-        "JOVADO • GCD data refresh pending",
+        "TradON • GCD data refresh pending",
         "",
         str(radar.get("message") or "The completed GCD Radar batch is not current yet."),
         f"Expected completed market date: {_date(freshness.get('expected_market_date'))}",
@@ -423,7 +423,7 @@ def _seasonality_home_markup() -> dict:
 
 def _seasonality_home_message() -> str:
     return "\n".join([
-        "📈 JOVADO • Seasonality",
+        "📈 TradON • Seasonality",
         "",
         "Choose what you want to review:",
         "",
@@ -450,7 +450,7 @@ def _seasonality_planner_markup(filters: dict) -> dict:
 def _seasonality_planner_message(filters: dict) -> str:
     direction = "Bullish shortlist" if filters["direction"] == "positive" else "Bearish F&O shortlist"
     return "\n".join([
-        "📅 JOVADO • Monthly Seasonality Planner",
+        "📅 TradON • Monthly Seasonality Planner",
         "",
         f"Month: {MONTH_NAMES[int(filters['month']) - 1]}",
         f"View: {direction}",
@@ -481,7 +481,7 @@ def _seasonality_advanced_markup(filters: dict) -> dict:
 def _seasonality_advanced_message(filters: dict, *, notice: str | None = None) -> str:
     direction_note = "Bearish uses only F&O by default." if filters["direction"] == "negative" else "Bullish includes cash and F&O unless you narrow it."
     lines = [
-        "⚙️ JOVADO • Advanced Seasonality Filters",
+        "⚙️ TradON • Advanced Seasonality Filters",
         "",
         f"Month: {MONTH_NAMES[int(filters['month']) - 1]}",
         _seasonality_filter_label(filters),
@@ -536,7 +536,7 @@ def _seasonality_results_message(filters: dict) -> tuple[str, dict]:
     start = page * _SEASONALITY_PAGE_SIZE
     selected = matches[start:start + _SEASONALITY_PAGE_SIZE]
     lines = [
-        f"{'📈' if filters['direction'] == 'positive' else '📉'} JOVADO • {MONTH_NAMES[int(filters['month']) - 1]} Seasonality Results",
+        f"{'📈' if filters['direction'] == 'positive' else '📉'} TradON • {MONTH_NAMES[int(filters['month']) - 1]} Seasonality Results",
         "",
         _seasonality_filter_label(filters),
         f"Showing {start + 1 if total else 0}–{min(start + _SEASONALITY_PAGE_SIZE, total)} of {total} matches",
@@ -569,7 +569,7 @@ def _quick_reply(candidate: dict, data_as_of: str) -> str:
     regime = candidate.get("market_regime") or {}
     cycle_state = "Active now" if cycle.get("state") == "ACTIVE" else "Upcoming"
     return "\n".join([
-        "JOVADO • GCD",
+        "TradON • GCD",
         "",
         str(candidate.get("symbol") or "SYMBOL"),
         f"Last confirmed close: {_price(daily.get('close'))}",
@@ -609,7 +609,7 @@ def _full_reply(candidate: dict, data_as_of: str) -> str:
     regime = candidate.get("market_regime") or {}
     cycle_state = "Active now" if cycle.get("state") == "ACTIVE" else "Upcoming"
     return "\n".join([
-        "JOVADO • GCD Research",
+        "TradON • GCD Research",
         "",
         str(candidate.get("symbol") or "SYMBOL"),
         f"Last confirmed close: {_price(daily.get('close'))}",
@@ -646,7 +646,7 @@ def _full_reply(candidate: dict, data_as_of: str) -> str:
 def _cycle_history_reply(candidate: dict, data_as_of: str) -> str:
     cycle = candidate.get("cycle") or {}
     return "\n".join([
-        "JOVADO • GCD Cycle History",
+        "TradON • GCD Cycle History",
         "",
         str(candidate.get("symbol") or "SYMBOL"),
         f"Data through: {_date(data_as_of)}",
@@ -668,7 +668,7 @@ def _seasonality_reply(candidate: dict, data_as_of: str) -> str:
     month_label = " / ".join(str(item.get("month_name")) for item in months if isinstance(item, dict) and item.get("month_name")) or "Seasonality"
     context_label = str(candidate.get("sector") or f"GCD {str(cycle.get('direction') or 'cycle').title()}")
     return "\n".join([
-        "📈 JOVADO • SEASONALITY CHECK",
+        "📈 TradON • SEASONALITY CHECK",
         "",
         f"{candidate.get('symbol') or 'SYMBOL'} — {month_label}",
         f"{_price(daily.get('close'))} · {context_label} · As on {_date(data_as_of)}",
@@ -691,7 +691,7 @@ def _legacy_seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = 
     if not rows or not months:
         suggestions = suggest_symbols(symbol, list(db.scalars(select(Price.symbol).distinct().order_by(Price.symbol)).all()))
         hint = f" Try: {', '.join(suggestions)}." if suggestions else " Try /gcd RELIANCE."
-        return f"📈 JOVADO • Seasonality\n\nNo stored completed Seasonality history found for {symbol}.{hint}", None
+        return f"📈 TradON • Seasonality\n\nNo stored completed Seasonality history found for {symbol}.{hint}", None
 
     rows.reverse()
     history = pd.DataFrame([
@@ -767,7 +767,7 @@ def _legacy_seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = 
     }
     if not detail:
         return "\n".join([
-            "📅 JOVADO • SEASONALITY CHECK",
+            "📅 TradON • SEASONALITY CHECK",
             "",
             symbol,
             f"{_price(latest.close)} · Data: {_date(latest.date)}",
@@ -787,7 +787,7 @@ def _legacy_seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = 
         ]), markup
 
     return "\n".join([
-        "📈 JOVADO • SEASONALITY CHECK",
+        "📈 TradON • SEASONALITY CHECK",
         "",
         f"{symbol} — Current {current_name} / Next {next_name}",
         f"{_price(latest.close)} · As on {_date(latest.date)}",
@@ -858,7 +858,7 @@ def _seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = False) 
     if not rows or not months:
         suggestions = suggest_symbols(symbol, list(db.scalars(select(Price.symbol).distinct().order_by(Price.symbol)).all()))
         hint = f" Try: {', '.join(suggestions)}." if suggestions else " Try /seasonality RELIANCE."
-        return f"📈 JOVADO • Seasonality\n\nNo completed local Seasonality history was found for {symbol}.{hint}", None
+        return f"📈 TradON • Seasonality\n\nNo completed local Seasonality history was found for {symbol}.{hint}", None
 
     rows.reverse()
     history = pd.DataFrame([
@@ -902,7 +902,7 @@ def _seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = False) 
         gcd_line = "⚪ No fresh GCD timing context"
 
     lines = [
-        "📈 JOVADO • Seasonality",
+        "📈 TradON • Seasonality",
         "",
         f"{symbol} · {_price(latest.close)}",
         f"📆 Data as of: {_date(latest.date)}",
@@ -1031,7 +1031,7 @@ def _planner_messages(*, target_month: int | None = None, scope: str = "LIQUID")
         from app.services.market_data_freshness import market_source_freshness
         raw_date = market_source_freshness().get('latest_price_date')
         if not raw_date:
-            return ['JOVADO • Seasonality Planner\nData as of: unavailable\nVerified price data is pending.']
+            return ['TradON • Seasonality Planner\nData as of: unavailable\nVerified price data is pending.']
         today = datetime.now().date()
         next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
         target = next_month.replace(month=target_month) if target_month else next_month
@@ -1089,7 +1089,7 @@ def _planner_messages(*, target_month: int | None = None, scope: str = "LIQUID")
 
     history = _date(workspace.get("history_through"))
     overview = "\n".join([
-        f"📅 JOVADO • {workspace.get('month_name')} Seasonality Planner",
+        f"📅 TradON • {workspace.get('month_name')} Seasonality Planner",
         "",
         f"View: {_PLANNER_SCOPE_LABELS[scope]}",
         "",
@@ -1142,7 +1142,7 @@ def _planner_messages(*, target_month: int | None = None, scope: str = "LIQUID")
 def _seasonality_mode_message(*, group: bool = False) -> str:
     if group:
         return "\n".join([
-            "📈 JOVADO • Private Seasonality in this group",
+            "📈 TradON • Private Seasonality in this group",
             "",
             "Use /seasonality RELIANCE for each check. The command and result stay visible only to you.",
             "For the complete next-month plan, use /seasonality plan.",
@@ -1150,7 +1150,7 @@ def _seasonality_mode_message(*, group: bool = False) -> str:
             "No filter buttons. No personal-chat setup needed.",
         ])
     return "\n".join([
-        "📈 JOVADO • Seasonality mode ready",
+        "📈 TradON • Seasonality mode ready",
         "",
         "Now type a stock symbol directly — for example RELIANCE or DEEPINDS.",
         "You will receive Current, Next and Next +2 month history with Delivery, OBV, GCD and one factual verdict.",
@@ -1246,12 +1246,12 @@ def _authorised_group_recipient(db: Session, chat_id: str) -> TelegramRecipient 
 def _private_setup_message() -> str:
     """Explain the one-time private binding without leaking research data."""
     return "\n".join([
-        "JOVADO • Private GCD setup",
+        "TradON • Private GCD setup",
         "",
-        "I received your request. GCD research stays private, so its result is sent only to your personal JOVADO Alert chat.",
+        "I received your request. GCD research stays private, so its result is sent only to your personal TradON chat.",
         "",
         "One-time setup:",
-        "1. Open JOVADO Alert in a private chat.",
+        "1. Open TradON in a private chat.",
         "2. Send /gcd once.",
         "3. Return here and use /gcd@jovado_jaimin_bot, then type a symbol.",
         "",
@@ -1327,7 +1327,7 @@ def _update_group_seasonality_menu(
     if action == "noop":
         return
     if action == "quick":
-        message = "🔎 JOVADO • Seasonality mode ready\n\nNow type one stock symbol directly — for example RELIANCE or DEEPINDS.\n\nKeep checking symbols until /exit."
+        message = "🔎 TradON • Seasonality mode ready\n\nNow type one stock symbol directly — for example RELIANCE or DEEPINDS.\n\nKeep checking symbols until /exit."
         markup = {"inline_keyboard": [[{"text": "‹ Home", "callback_data": "sea:home"}]]}
         client.send_ephemeral_message(
             group.chat_id, command["sender_id"], message, reply_markup=markup, callback_query_id=command.get("callback_id"),
@@ -1393,17 +1393,17 @@ def _deliver_group_seasonality_stock(
 def _group_mode_started_message() -> str:
     """Confirm group input without putting GCD research in the group."""
     return "\n".join([
-        "JOVADO • GCD ready",
+        "TradON • GCD ready",
         "",
         "Type one stock symbol here — for example RELIANCE or DEEPINDS.",
-        "JOVADO will put a private-view button in this group. Only you can open your result.",
+        "TradON will put a private-view button in this group. Only you can open your result.",
         "If Telegram does not pass bare text through, use /gcd RELIANCE directly.",
     ])
 
 
 def _group_private_result_message(symbol: str) -> str:
     return "\n".join([
-        "JOVADO • Private GCD result ready",
+        "TradON • Private GCD result ready",
         "",
         symbol,
         "Tap a button below to view the result privately.",
@@ -1686,8 +1686,8 @@ def _reply_for_symbol(db: Session, symbol: str, view: str = "quick") -> tuple[st
     symbols = list(db.scalars(select(Price.symbol).distinct().order_by(Price.symbol)).all())
     suggestions = suggest_symbols(symbol, symbols)
     if suggestions:
-        return "GCD_QUERY_SUGGESTION", f"JOVADO • GCD research\n\nNo exact symbol found for “{symbol}”. Choose a confirmed symbol below; JOVADO will not guess a stock result.", _suggestion_markup(suggestions)
-    return "GCD_QUERY_NOT_FOUND", f"JOVADO • GCD research\n\nNo listed symbol found for “{symbol}”. Try /gcd SYMBOL, for example /gcd RELIANCE.", None
+        return "GCD_QUERY_SUGGESTION", f"TradON • GCD research\n\nNo exact symbol found for “{symbol}”. Choose a confirmed symbol below; TradON will not guess a stock result.", _suggestion_markup(suggestions)
+    return "GCD_QUERY_NOT_FOUND", f"TradON • GCD research\n\nNo listed symbol found for “{symbol}”. Try /gcd SYMBOL, for example /gcd RELIANCE.", None
 
 
 def _command_from_update(update: dict) -> tuple[str, str, bool, str | None] | None:
@@ -1795,7 +1795,7 @@ def _extended_research_messages(db: Session, kind: str, symbol: str) -> list[str
     if kind == 'market':
         raw_date = freshness.get('latest_price_date')
         if not raw_date:
-            return ['📊 JOVADO • Market overview\nData as of: unavailable\nVerified data is pending.']
+            return ['📊 TradON • Market overview\nData as of: unavailable\nVerified data is pending.']
         as_of = date.fromisoformat(raw_date)
         sections = [index_overview(db, as_of)]
         if freshness.get('fresh'):
@@ -1810,18 +1810,18 @@ def _extended_research_messages(db: Session, kind: str, symbol: str) -> list[str
             sections.extend(daily_flow_sections(as_of))
         else:
             sections.insert(0, '⚠️ Historical view — ' + str(freshness.get('reason')))
-        return split_messages('📊 JOVADO • Market overview', sections, as_of)
+        return split_messages('📊 TradON • Market overview', sections, as_of)
     if not symbol:
-        return [f'JOVADO • {kind.title()} mode ready\n\nType a stock symbol, for example RELIANCE. Keep sending symbols until /exit.\nEvery result shows its source date.']
+        return [f'TradON • {kind.title()} mode ready\n\nType a stock symbol, for example RELIANCE. Keep sending symbols until /exit.\nEvery result shows its source date.']
     snapshot = stock_snapshot(symbol)
     if not snapshot.get('as_of'):
-        return [f'JOVADO • {symbol}\nData as of: unavailable\nNo exact stored symbol found. Check the NSE symbol spelling.']
+        return [f'TradON • {symbol}\nData as of: unavailable\nNo exact stored symbol found. Check the NSE symbol spelling.']
     sections = [flow_card(snapshot)]
     if kind == 'research':
         seasonality, _ = _seasonality_stock_reply(db, symbol)
         _, gcd, _ = _reply_for_symbol(db, symbol, 'quick')
         sections.extend([seasonality, gcd])
-    return split_messages(f'🔎 JOVADO • {symbol} {kind.title()}', sections, snapshot['as_of'])
+    return split_messages(f'🔎 TradON • {symbol} {kind.title()}', sections, snapshot['as_of'])
 
 
 def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict[str, int]:
@@ -1923,14 +1923,14 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                         continue
                     if command["exit"]:
                         _clear_group_gcd_mode(db, command["sender_id"], command["chat_id"])
-                        message = "JOVADO • Research mode\n\nThe active research mode is closed. Send /gcd or /seasonality whenever you want another private check."
+                        message = "TradON • Research mode\n\nThe active research mode is closed. Send /gcd or /seasonality whenever you want another private check."
                         category = "GROUP_MODE_EXIT"
                     elif command["kind"] == "menu":
                         message = (
-                            "JOVADO • Research in this group\n\n"
+                            "TradON • Research in this group\n\n"
                             "GCD: send /gcd, then a stock symbol.\n"
                             "Seasonality: send /seasonality RELIANCE directly; it stays visible only to you.\n\n"
-                            "Use /menu in your personal JOVADO chat for the full guide."
+                            "Use /menu in your personal TradON chat for the full guide."
                         )
                         category = "GROUP_HELP"
                     elif command["kind"] == "gcd" and not command["symbol"]:
@@ -1956,7 +1956,7 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                         # requester-only privacy; GCD can still be started
                         # explicitly with /gcd.
                         message = (
-                            "JOVADO • Choose a private research command\n\n"
+                            "TradON • Choose a private research command\n\n"
                             "Seasonality: /seasonality RELIANCE\n"
                             "GCD: /gcd RELIANCE"
                         )
@@ -1991,7 +1991,7 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                         counts["ignored"] += 1
                 elif command["exit"]:
                     _clear_mode(db, command["sender_id"])
-                    if _record_reply(db, recipient, update_id, "GCD_MODE_EXIT", "JOVADO • Research menu\n\nGCD mode is closed. Type /menu when you want to start another research mode.", client):
+                    if _record_reply(db, recipient, update_id, "GCD_MODE_EXIT", "TradON • Research menu\n\nGCD mode is closed. Type /menu when you want to start another research mode.", client):
                         counts["replied"] += 1
                     else:
                         counts["failed"] += 1
@@ -2048,7 +2048,7 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                         counts["failed"] += 1
                 elif command["kind"] == "symbol" and not _is_gcd_mode(db, command["sender_id"]):
                     message = (
-                        "JOVADO • Choose a research mode\n\n"
+                        "TradON • Choose a research mode\n\n"
                         "Start with /gcd or /seasonality, then type one stock symbol, for example RELIANCE. "
                         "Use /exit when you are finished."
                     )
@@ -2067,7 +2067,7 @@ def poll_gcd_commands(db: Session, token: str, *, wait_seconds: int = 0) -> dict
                     except TelegramBotError:
                         pass
                     message = (
-                        "JOVADO • GCD mode ready\n\n"
+                        "TradON • GCD mode ready\n\n"
                         "Next: type any one stock symbol directly — for example RELIANCE or DEEPINDS.\n\n"
                         "I will show “typing…” while checking it and send the result here. "
                         "Keep checking symbols until /exit."

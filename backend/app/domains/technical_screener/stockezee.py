@@ -63,7 +63,7 @@ def stockezee_candlestick_symbols(condition: str, session: date) -> set[str]:
         raise StockeZeeError("StockeZee’s daily candlestick list could not be read.") from exc
     if dates != {session}:
         reported = ", ".join(str(day) for day in sorted(dates))
-        raise StockeZeeError(f"StockeZee shows {reported}. JOVADO shows {session}.", status_code=409)
+        raise StockeZeeError(f"StockeZee shows {reported}. TradON shows {session}.", status_code=409)
     return symbols
 
 
@@ -112,7 +112,7 @@ def stockezee_symbols(condition: str, session: date) -> set[str]:
     if dates != {session}:
         reported = ", ".join(str(day) for day in sorted(dates))
         raise StockeZeeError(
-            f"StockeZee shows {reported}. JOVADO shows {session}. Comparison requires matching session dates.",
+            f"StockeZee shows {reported}. TradON shows {session}. Comparison requires matching session dates.",
             status_code=409,
         )
     return symbols

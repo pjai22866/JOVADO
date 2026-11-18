@@ -71,7 +71,7 @@ def test_photo_uses_multipart_and_returns_provider_message_id(monkeypatch):
         assert request.headers["content-type"].startswith("multipart/form-data")
         body = request.read()
         assert b'name="chat_id"' in body and b'12345' in body
-        assert b'filename="jovado-morning-brief.png"' in body
+        assert b'filename="tradon-report.png"' in body
         assert b'image/png' in body and b'example PNG bytes' in body
         return httpx.Response(200, json={"ok": True, "result": {"message_id": 73}})
 

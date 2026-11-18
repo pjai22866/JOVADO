@@ -110,7 +110,7 @@ def get_index_gfs_candidates(index_name: str) -> dict:
         "index_name": index_name,
         "category": meta["category"],
         "template": "POSITIONAL_M_W_D",
-        "source": "JOVADO confirmed daily candles",
+        "source": "TradON confirmed daily candles",
         "as_of": as_of,
         "universe_count": total,
         "analysed_count": analysed,

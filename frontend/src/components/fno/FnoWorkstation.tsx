@@ -15,7 +15,7 @@ const format = (value?: number | null) => value == null ? "—" : value.toLocale
 const style = { backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text-primary)" };
 
 export function FnoWorkstation() {
-  const [mode, setMode] = useState<"current" | "closing">("closing");
+  const [mode, setMode] = useState<"current" | "closing" | null>(null);
   const [live, setLive] = useState<FnoLive | null>(null);
   const [closing, setClosing] = useState<Closing | null>(null);
   const [failed, setFailed] = useState(false);
@@ -31,18 +31,27 @@ export function FnoWorkstation() {
       if (busy || document.hidden) return;
       busy = true;
       try {
-        const value = await apiFetch<FnoLive | Closing>(mode === "current" ? "/api/home/fno-live" : "/api/home/overview", {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
-        });
-        if (controller.signal.aborted) return;
-        if (mode === "current") setLive(value as FnoLive);
-        else setClosing(value as Closing);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+        if (mode === "closing") {
+          const value = await apiFetch<Closing>("/api/home/overview", { signal });
+          if (controller.signal.aborted) return;
+          setClosing(value);
+        } else {
+          const value = await apiFetch<FnoLive>("/api/home/fno-live", { signal });
+          if (controller.signal.aborted) return;
+          setLive(value);
+          if (mode === null) {
+            if (typeof value.is_market_open === "boolean") {
+              setMode(selected => selected ?? (value.is_market_open ? "current" : "closing"));
+            }
+          }
+        }
         setFailed(false);
       } catch { if (!controller.signal.aborted) setFailed(true); }
       finally { busy = false; }
     };
     void refresh();
-    const timer = setInterval(() => { setNow(Date.now()); void refresh(); }, mode === "current" ? 15000 : 60000);
+    const timer = setInterval(() => { setNow(Date.now()); void refresh(); }, mode === "closing" ? 60000 : 15000);
     const visible = () => { if (!document.hidden) void refresh(); };
     document.addEventListener("visibilitychange", visible);
     return () => { controller.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
@@ -63,7 +72,8 @@ export function FnoWorkstation() {
         <div><h2 className="text-xl font-semibold" style={{ color: "var(--text-primary)" }}>Stock futures positioning</h2>
           <p className="mt-2 text-sm" style={{ color: "var(--text-secondary)" }}>Compare the same expiry with its previous session. Current quotes and imported closing records have different observation times.</p></div>
         <label className="text-sm" style={{ color: "var(--text-secondary)" }}>Observation
-          <select className="ml-3 min-h-11 max-w-full rounded-lg border px-3" style={style} value={mode} onChange={event => { setMode(event.target.value as "current" | "closing"); setFilters(defaultWorkspaceFilters); setFailed(false); setLive(null); setClosing(null); }}>
+          <select className="ml-3 min-h-11 max-w-full rounded-lg border px-3" style={style} value={mode ?? ""} onChange={event => { setMode(event.target.value as "current" | "closing"); setFilters(defaultWorkspaceFilters); setFailed(false); setLive(null); setClosing(null); }}>
+            {mode === null && <option value="" disabled>Checking NSE session…</option>}
             <option value="closing">Imported closing session</option><option value="current">Current session</option>
           </select>
         </label>

@@ -92,7 +92,7 @@ def catalog():
                            for key, (title, group, description) in RSI_CONDITIONS.items()],
         }],
         'timeframes': list(PERIODS_BY_TIMEFRAME),
-        'source': 'NSE daily and Upstox hourly candles stored in JOVADO',
+        'source': 'NSE daily and Upstox hourly candles stored in TradON',
     }
 
 
@@ -337,7 +337,7 @@ def _include_delivery_references(result, percentage_reference, quantity_referenc
             row['stockezee_percentage_match'] = symbol in percentage_reference
             row['stockezee_quantity_match'] = symbol in quantity_reference
             row['outside_jovado_universe'] = symbol not in local_rows
-            row['reason'] = local_rows.get(symbol, 'Outside the JOVADO scan universe.')
+            row['reason'] = local_rows.get(symbol, 'Outside the TradON scan universe.')
     return result
 
 @router.get('/ohlc')
@@ -368,7 +368,7 @@ def candlestick_results(condition: str, index_name: str | None = None, db: Sessi
     try:
         reference = stockezee_candlestick_symbols(condition, result['as_of_date'])
     except StockeZeeError as exc:
-        result['notice'] = f"{exc} Showing JOVADO matches."
+        result['notice'] = f"{exc} Showing TradON matches."
         return result
     return _include_stockezee_matches(result, reference, all_stocks=not index_name)
 

@@ -57,7 +57,7 @@ def test_telegram_album_uploads_all_pages_in_order(monkeypatch):
     assert bot.send_photo_album("123",(b"a",b"b",b"c"),"Hourly Pulse") == "1"
 
 
-def test_first_and_later_hours_share_the_three_page_layout():
+def test_first_and_later_hours_share_the_four_page_layout():
     from PIL import Image
     from io import BytesIO
 
@@ -74,7 +74,7 @@ def test_first_and_later_hours_share_the_three_page_layout():
     }
     for first in (True,False):
         pages=render_hourly_pulse({**data,"first_hour":first},boundary)
-        assert len(pages)==3
+        assert len(pages)==4
         for photo in pages:
             with Image.open(BytesIO(photo)) as image:
                 assert image.size == (WIDTH, HEIGHT) == (1500, 1620)
