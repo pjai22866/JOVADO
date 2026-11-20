@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
-import { ApiError, getSymbolResearchReport } from "@/lib/api";
+import { ApiError } from "@/lib/api";
+import { getServerSymbolResearchReport as getSymbolResearchReport } from "@/lib/server-api";
 import {
   buildCanonicalChartSeries,
   buildResearchPageOverview,

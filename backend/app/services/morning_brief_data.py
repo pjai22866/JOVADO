@@ -71,14 +71,58 @@ def _upstox_cues(bearer):
         return dict(pool.map(fetch, selected.items()))
 
 
+def select_brief_quote(primary, fallback, now):
+    """Choose a whole validated quote; failed/older responses cannot erase it."""
+    def stamp(row):
+        from app.services.home_market_sources import number
+        if not row or row.get('status') in ('STALE', 'UNAVAILABLE'):
+            return None
+        price=number(row.get('price'))
+        if price is None or price <= 0 or number(row.get('change_pct')) is None:
+            return None
+        try:
+            value=datetime.fromisoformat(row['as_of'])
+            age=(now-value).total_seconds()
+            return value if 0 <= age <= 4*86400 else None
+        except (KeyError, TypeError, ValueError):
+            return None
+    first,second=stamp(primary),stamp(fallback)
+    if first is not None and (second is None or first >= second):
+        return primary
+    if second is not None:
+        return fallback
+    return primary or fallback or {}
+
+
+def _yahoo_brief_index(item):
+    name,symbol,currency=item
+    from app.services.home_market_sources import validate_yahoo, unavailable
+    try:
+        import yfinance as yf
+        ticker=yf.Ticker(symbol)
+        history=ticker.history(period='1mo',interval='1d',auto_adjust=False,timeout=10)
+        return validate_yahoo(name,symbol,'Index points','INDEX',history,
+                              ticker.history_metadata,datetime.now(timezone.utc),expected_currency=currency)
+    except Exception as exc:
+        return unavailable(name,f'Yahoo unavailable ({type(exc).__name__})',provider='YAHOO_FINANCE')
+
+
 def brief_quotes(db):
+    from app.services.home_market_sources import GLOBAL_HISTORY
     token = get_active_token(db)
     selected_names = {name for name, _ in CUE_NAMES}
     specs = [spec for spec in YAHOO_SPECS if spec[0] in selected_names]
+    indices=[(name,*GLOBAL_HISTORY[name]) for name in selected_names if name in GLOBAL_HISTORY]
+    indices.append(('India VIX','^INDIAVIX','INR'))
     with ThreadPoolExecutor(max_workers=7) as pool:
         upstox = pool.submit(_upstox_cues, token.access_token) if token else None
-        values = {row["name"]: row for row in pool.map(_yahoo, specs)}
-        return {**values, **(upstox.result() if upstox else {})}
+        values = {row['name']: row for row in pool.map(_yahoo, specs)}
+        values.update({row['name']:row for row in pool.map(_yahoo_brief_index,indices)})
+        primary=upstox.result() if upstox else {}
+        now=datetime.now(timezone.utc)
+        return {name:select_brief_quote(primary.get(name),values.get(name),now) or
+                      {'name':name,'status':'UNAVAILABLE','price':None,'reason':'No verified matching quote available.'}
+                for name in values.keys() | primary.keys() | selected_names | {'India VIX','GIFT NIFTY'}}
 
 
 def _same_date(value, as_of):
@@ -240,7 +284,14 @@ def build_morning_brief(db, as_of, now, report):
     restrictions = restrictions_snapshot(now, refresh=False)
     if not _same_date(restrictions.get("effective_date"), now.date()):
         restrictions = {}
+    quotes = brief_quotes(db)
+    generated_at = datetime.now(INDIA_TIME)
     return {
+        "_liquid_symbols": [r["symbol"] for r in delivery],
+        "_delivery_rows": delivery,
+        "_reference_futures": [r for r in overview["fno"] if _same_date(r.get("as_of"), as_of)],
+        "_reference_options": overview["closing_options"],
+        "generated_at": generated_at,
         "report_date": now.date(), "as_of": as_of, "mood": mood.split(" ", 1)[-1], "guidance": guidance,
         "indices": indices, "flow": flow, "options": options, "index_means": index_means,
         "ahead": sum(value > 0 for value in offsets) if offsets else None,
@@ -250,5 +301,5 @@ def build_morning_brief(db, as_of, now, report):
         "futures": futures, "high_delivery": high_delivery, "double": double[:3], "obv": obv,
         "delivery_available": _same_date(delivery_map.get("as_of"), as_of) and bool(delivery_map.get("rows")),
         "delivery_unverified": delivery_unverified,
-        "deals": deals[:3], "restrictions": restrictions, "range_52w": range_52w, "quotes": brief_quotes(db),
+        "deals": deals[:3], "restrictions": restrictions, "range_52w": range_52w, "quotes": quotes,
     }

@@ -1005,7 +1005,7 @@ def create_portfolio_position(portfolio_id: str, payload: PositionRecordRequest,
 @router.post("/portfolios/{portfolio_id}/positions/{position_id}/partial-exits", status_code=status.HTTP_201_CREATED)
 def record_partial_exit(portfolio_id: str, position_id: str, payload: PositionExitRequest, request: Request, db: Session = Depends(get_db)):
     _portfolio_session(db, request, portfolio_id)
-    position = db.scalar(select(PositionRecord).where(PositionRecord.position_id == position_id, PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN"))
+    position = db.scalar(select(PositionRecord).where(PositionRecord.position_id == position_id, PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN").with_for_update())
     if position is None:
         raise HTTPException(status_code=404, detail="Open Portfolio position not found")
     if payload.quantity > position.quantity:
@@ -1024,11 +1024,14 @@ def record_partial_exit(portfolio_id: str, position_id: str, payload: PositionEx
 @router.post("/portfolios/{portfolio_id}/positions/{position_id}/additions", status_code=status.HTTP_201_CREATED)
 def record_position_addition(portfolio_id: str, position_id: str, payload: PositionAdditionRequest, request: Request, db: Session = Depends(get_db)):
     _portfolio_session(db, request, portfolio_id)
-    position = db.scalar(select(PositionRecord).where(PositionRecord.position_id == position_id, PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN"))
+    position = db.scalar(select(PositionRecord).where(PositionRecord.position_id == position_id, PositionRecord.portfolio_id == portfolio_id, PositionRecord.status == "OPEN").with_for_update())
     if position is None:
         raise HTTPException(status_code=404, detail="Open Portfolio position not found")
     prior_quantity = position.quantity
-    position.entry_price = ((float(position.entry_price) * prior_quantity) + (payload.entry_price * payload.quantity) + payload.charges) / (prior_quantity + payload.quantity)
+    signed_charges = payload.charges if position.direction == "LONG" else -payload.charges
+    prior_basis = float(position.entry_price) * prior_quantity
+    added_basis = payload.entry_price * payload.quantity + signed_charges
+    position.entry_price = (prior_basis + added_basis) / (prior_quantity + payload.quantity)
     position.quantity += payload.quantity
     addition = PositionAddition(addition_id=str(uuid4()), position_id=position.position_id, added_on=payload.added_on, quantity=payload.quantity, entry_price=payload.entry_price, charges=payload.charges, notes=payload.notes)
     db.add(addition)

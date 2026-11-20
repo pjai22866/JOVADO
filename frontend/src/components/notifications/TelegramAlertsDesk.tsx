@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { AlertControlCenter } from "./AlertControlCenter";
+import { MorningBriefRefresh } from "./MorningBriefRefresh";
 import {
   addTelegramRecipient,
   ApiError,
@@ -182,6 +183,8 @@ export function TelegramAlertsDesk() {
       </div>
       <div className="mt-5 rounded-xl border p-4 text-sm" style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-raised)" }}><strong>Safe routing:</strong> Market, GCD and Seasonality use their saved policies. Personal watchlist and health details never go to the family group. Check actual delivery evidence below.</div>
     </section>
+
+    <MorningBriefRefresh />
 
     <AlertControlCenter />
 

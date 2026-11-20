@@ -122,7 +122,7 @@ def test_exact_private_delivery_never_fans_out(monkeypatch):
     monkeypatch.setattr(alerts,'_eligible_recipients',lambda *args:receivers)
     client=Mock();client.send_message.return_value='test-message'
     monkeypatch.setattr(alerts,'TelegramBotClient',lambda token:client)
-    db=Mock();db.scalar.return_value=None
+    db=Mock();db.scalar.return_value="claimed-delivery"
     result=alerts._deliver_event(db,'test',None,event_key='private',category='PRIVATE_PORTFOLIO_WEEKLY',message='private',recipient_ids={'chosen'})
     assert result['sent']==1
     client.send_message.assert_called_once_with('chosen','private')

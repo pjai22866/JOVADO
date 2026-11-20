@@ -11,6 +11,11 @@ const RESPONSE_HEADERS = ["content-type", "content-disposition", "cache-control"
 
 async function forward(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
+  const host = request.headers.get("host")?.split(":")[0];
+  const localHost = host === "localhost" || host === "127.0.0.1";
+  if (!localHost || (request.headers.get("sec-fetch-site") === "cross-site" && request.method !== "GET")) {
+    return Response.json({ detail: "Cross-site writes are disabled." }, { status: 403 });
+  }
   // Client helpers already pass paths beginning with /api/ (for example
   // /api/research/indices), so preserve that path exactly rather than adding
   // a second /api segment here.
@@ -18,11 +23,17 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
   upstream.search = request.nextUrl.search;
 
   const headers = new Headers();
+  const bridgeToken = process.env.TRADON_API_BRIDGE_TOKEN;
+  if (bridgeToken) headers.set("x-tradon-api-bridge", bridgeToken);
   for (const header of FORWARDED_HEADERS) {
     const value = request.headers.get(header);
     if (value) headers.set(header, value);
   }
 
+  if (path.join("/") === "api/upstox/callback") {
+    const cookie = request.headers.get("cookie");
+    if (cookie) headers.set("cookie", cookie);
+  }
   const method = request.method;
   const response = await fetch(upstream, {
     method,
@@ -37,7 +48,9 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
     const value = response.headers.get(header);
     if (value) responseHeaders.set(header, value);
   }
-  return new Response(await response.arrayBuffer(), { status: response.status, headers: responseHeaders });
+  for (const cookie of response.headers.getSetCookie()) responseHeaders.append("set-cookie", cookie);
+  const body = [204, 205, 304].includes(response.status) ? null : response.body;
+  return new Response(body, { status: response.status, headers: responseHeaders });
 }
 
 export const GET = forward;

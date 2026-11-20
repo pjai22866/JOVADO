@@ -414,3 +414,26 @@ def send_research_alert(payload: ResearchAlertRequest, db: Session = Depends(get
     if not result["sent"] and result["failed"]:
         raise HTTPException(status_code=502, detail="Telegram could not deliver this research alert.")
     return result
+
+
+class MorningBriefSendRequest(BaseModel):
+    preview_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+
+
+@router.post('/telegram/morning-brief/preview')
+def preview_morning_brief(db: Session = Depends(get_db)):
+    from app.services.morning_brief_preview import create_preview, BriefPreviewError
+    try:
+        return create_preview(db)
+    except BriefPreviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post('/telegram/morning-brief/send')
+def send_updated_morning_brief(payload: MorningBriefSendRequest, db: Session = Depends(get_db)):
+    from app.services.morning_brief_preview import send_preview, BriefPreviewError
+    token = settings.telegram_bot_token.get_secret_value() if settings.telegram_bot_token else None
+    try:
+        return send_preview(db, payload.preview_id, token)
+    except BriefPreviewError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

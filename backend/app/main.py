@@ -1,8 +1,11 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from contextlib import asynccontextmanager
 from threading import Event, Thread
+from secrets import compare_digest
 import os
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api import chart_intelligence, notifications, research_v2, research_v2_live, scan_workspace, home, technical_screener
@@ -52,6 +55,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="TradON API", lifespan=lifespan)
+bridge_token = os.environ.get("TRADON_API_BRIDGE_TOKEN")
+if bridge_token:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "backend", "[::1]"])
 
 # Dev-only: the frontend (localhost:3010) and backend (localhost:8020) are
 # different origins, so every client-side fetch (chart, ticker, symbol
@@ -71,6 +77,17 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def reject_cross_site_writes(request: Request, call_next):
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if request.headers.get("sec-fetch-site") == "cross-site":
+            return JSONResponse({"detail": "Cross-site writes are disabled."}, status_code=403)
+        supplied = request.headers.get("x-tradon-api-bridge", "")
+        if bridge_token and not compare_digest(supplied.encode(), bridge_token.encode()):
+            return JSONResponse({"detail": "Open this action from the TradON dashboard."}, status_code=403)
+    return await call_next(request)
+
 
 app.include_router(stock_profile.router)
 app.include_router(all_index.router)
@@ -114,20 +131,18 @@ app.include_router(home.router)
 
 
 @app.get("/health")
-def health():
+def health(response: Response):
     db_ok = True
-    db_error = None
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-    except Exception as exc:
+    except Exception:
         db_ok = False
-        db_error = str(exc)
+        response.status_code = 503
 
     return {
         "status": "ok" if db_ok else "degraded",
         "db_ok": db_ok,
-        "db_error": db_error,
         # The launcher compares this non-secret source fingerprint before it
         # treats an existing listener as current.  A healthy old process is
         # not a successful update.

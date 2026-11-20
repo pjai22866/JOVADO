@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.db.base import SessionLocal
 from app.db.models.market_report import MarketReport
 from app.engines.research.sector_relative_strength import get_sector_relative_strength
+from app.services.market_data_freshness import latest_completed_market_date
 
 _INDIA_TIME = ZoneInfo("Asia/Kolkata")
 _WINDOWS_BY_KIND = {
@@ -30,8 +31,9 @@ def _json_value(value: object) -> dict:
     return json.loads(json.dumps(value, default=str))
 
 
-def _ranking_for_window(days: int) -> dict:
-    response = get_sector_relative_strength(days)
+def _ranking_for_window(days: int, market_date: date | None) -> dict:
+    response = (get_sector_relative_strength(days) if market_date is not None
+                else {"error": "Verified NSE close date is unavailable."})
     if "error" in response:
         return {
             "days": days,
@@ -43,7 +45,9 @@ def _ranking_for_window(days: int) -> dict:
             "issue": str(response["error"]),
         }
 
-    rows = list(response.get("sectors", []))
+    supplied_rows = response.get("sectors", [])
+    rows = [row for row in supplied_rows
+            if row.get("days") == days and row.get("as_of_date") == market_date.isoformat()]
     ranked = sorted(rows, key=lambda item: item["outperformance_pct"], reverse=True)
     leaders = [item for item in ranked if item["outperformance_pct"] > 0][:5]
     laggards = [item for item in reversed(ranked) if item["outperformance_pct"] < 0][:5]
@@ -53,7 +57,7 @@ def _ranking_for_window(days: int) -> dict:
         "source": response.get("source"),
         "leaders": leaders,
         "laggards": laggards,
-        "unavailable_count": 0,
+        "unavailable_count": response.get("unavailable_count", 0) + len(supplied_rows) - len(rows),
         "issue": None if rows else "No confirmed sector history is available for this window.",
     }
 
@@ -68,8 +72,12 @@ def build_market_report(
     if normalized_kind not in _WINDOWS_BY_KIND:
         raise ValueError("report_kind must be DAILY or WEEKLY")
     now = generated_at or datetime.now(_INDIA_TIME)
-    windows = [_ranking_for_window(days) for days in _WINDOWS_BY_KIND[normalized_kind]]
+    if market_date is None:
+        completed_date, calendar_issue = latest_completed_market_date(now)
+        market_date = None if calendar_issue else completed_date
+    windows = [_ranking_for_window(days, market_date) for days in _WINDOWS_BY_KIND[normalized_kind]]
     available = [window for window in windows if window["available"]]
+    complete = len(available) == len(windows) and all(not window["unavailable_count"] for window in windows)
     primary_days = 20 if normalized_kind == "DAILY" else 60
     primary = next((window for window in windows if window["days"] == primary_days), windows[0])
     return {
@@ -77,9 +85,9 @@ def build_market_report(
         # A weekend/catch-up run can be generated after the market session it
         # describes. Keep the report tied to the confirmed source date rather
         # than silently labelling Friday's closes as Sunday's market data.
-        "market_date": (market_date or now.date()).isoformat(),
+        "market_date": market_date.isoformat() if market_date is not None else None,
         "generated_at": now.isoformat(),
-        "status": "COMPLETED" if len(available) == len(windows) else "PARTIAL" if available else "UNAVAILABLE",
+        "status": "COMPLETED" if complete else "PARTIAL" if available else "UNAVAILABLE",
         "basis": {
             "primary_window_days": primary["days"],
             "description": "Outperformance is the index return minus Nifty 50 return, using completed closes only.",
@@ -97,6 +105,8 @@ def generate_market_report(
     market_date: date | None = None,
 ) -> dict:
     report = build_market_report(report_kind, market_date=market_date)
+    if report["market_date"] is None or report["status"] == "UNAVAILABLE":
+        return report
     report_id = str(uuid4())
     generated_at = datetime.now(_INDIA_TIME)
     with SessionLocal() as db:

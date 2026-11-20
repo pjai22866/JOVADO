@@ -16,6 +16,10 @@ class TelegramBotError(RuntimeError):
     pass
 
 
+class TelegramDeliveryUncertain(TelegramBotError):
+    """The provider may already have processed the request."""
+
+
 class TelegramBotClient:
     def __init__(self, token: str):
         if not token.strip():
@@ -28,12 +32,15 @@ class TelegramBotClient:
                 url = f"{self._base_url}/{endpoint}"
                 response = client.post(url, data=payload, files=files) if files else client.post(url, json=payload)
         except httpx.HTTPError as exc:
-            raise TelegramBotError("Telegram could not be reached. Check your internet connection and try again.") from exc
+            error = TelegramBotError if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)) else TelegramDeliveryUncertain
+            raise error("Telegram could not be reached. Check your internet connection and try again.") from exc
 
         try:
             body = response.json()
         except ValueError as exc:
-            raise TelegramBotError("Telegram returned an unreadable response.") from exc
+            raise TelegramDeliveryUncertain("Telegram returned an unreadable response.") from exc
+        if not isinstance(body, dict) or response.status_code >= 500:
+            raise TelegramDeliveryUncertain("Telegram did not confirm the request outcome.")
         if response.status_code == 429 and _rate_limit_retry:
             delay = (body.get('parameters') or {}).get('retry_after')
             if isinstance(delay, (int, float)) and 0 <= delay <= 60:
@@ -133,6 +140,18 @@ class TelegramBotClient:
             files={"photo": ("tradon-report.png", photo, "image/png")}, timeout_seconds=30,
         )
         return str(result["message_id"]) if isinstance(result, dict) and result.get("message_id") is not None else None
+
+    def send_document(self, chat_id: str, document: bytes, filename: str, caption: str) -> str:
+        """Upload the original PDF as a file, retaining all three pages."""
+        if not document.startswith(b"%PDF-") or not filename.lower().endswith(".pdf"):
+            raise ValueError("A PDF document is required")
+        result = self._request(
+            "sendDocument", {"chat_id": chat_id, "caption": caption},
+            files={"document": (filename, document, "application/pdf")}, timeout_seconds=60,
+        )
+        if not isinstance(result, dict) or result.get("message_id") is None:
+            raise TelegramDeliveryUncertain("Telegram did not acknowledge the PDF upload")
+        return str(result["message_id"])
 
     def send_photo_album(self, chat_id: str, photos: tuple[bytes, ...], caption: str) -> str | None:
         if not 2 <= len(photos) <= 10:

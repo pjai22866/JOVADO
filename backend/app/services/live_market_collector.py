@@ -173,7 +173,10 @@ def flush_bars():
     if not rows:return
     save_bars(rows)
     with _lock:
-        for r in rows:_bars.pop((r['symbol'],r['ts']),None)
+        for row in rows:
+            key = row['symbol'], row['ts']
+            if _bars.get(key) is row:
+                del _bars[key]
 
 
 def catch_up_one(plan):

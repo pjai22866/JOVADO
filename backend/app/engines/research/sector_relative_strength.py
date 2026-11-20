@@ -75,7 +75,8 @@ def get_index_relative_strength(days: int, categories: tuple[str, ...] | None = 
             try:
                 closes = _history(name, ticker or "", days)
                 joined = pd.concat({"sector": closes, "nifty": benchmark}, axis=1, join="inner").dropna().tail(days + 1)
-                if len(joined) < max(4, min(days + 1, 6)):
+                if (len(joined) != days + 1 or joined.index[-1] != benchmark.index[-1]
+                    or not joined.index.equals(benchmark.index)):
                     return {
                         "index_name": name, "category": category, "days": 0,
                         "index_return_pct": None, "nifty_return_pct": None,
@@ -89,6 +90,7 @@ def get_index_relative_strength(days: int, categories: tuple[str, ...] | None = 
                     "index_name": name,
                     "category": category,
                     "days": len(joined) - 1,
+                    "as_of_date": str(joined.index[-1].date()),
                     "index_return_pct": round(float(sector_return), 2),
                     "nifty_return_pct": round(float(nifty_return), 2),
                     "outperformance_pct": round(float(sector_return - nifty_return), 2),
@@ -106,7 +108,7 @@ def get_index_relative_strength(days: int, categories: tuple[str, ...] | None = 
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             rows = list(pool.map(row, indices))
-        rows.sort(key=lambda item: (item["history_status"] == "available", item["outperformance_pct"] or float("-inf")), reverse=True)
+        rows.sort(key=lambda item: (item["history_status"] == "available", item["outperformance_pct"] if item["outperformance_pct"] is not None else float("-inf")), reverse=True)
         data = {"window_days": days, "source": "official Nifty index close history", "indices": rows}
         _CACHE[cache_key] = {"data": data, "time": time.time()}
         return data
@@ -120,6 +122,7 @@ def get_sector_relative_strength(days: int) -> dict:
     return {
         "window_days": result["window_days"],
         "source": result["source"],
+        "unavailable_count": sum(row["history_status"] != "available" for row in result["indices"]),
         "sectors": [
             {
                 **row,

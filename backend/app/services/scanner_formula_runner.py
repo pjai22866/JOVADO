@@ -18,6 +18,8 @@ from app.db.models.intraday_candle import IntradayCandle
 from app.db.models.prices import Price
 from app.engines.data.universe import get_etf_excluded_symbols
 from app.db.models.scanner_workspace import ScannerMembership, ScannerRun
+from app.domains.market_data.equity_sessions import EquitySessionPolicy
+from app.services.market_data_freshness import latest_completed_market_date
 from app.domains.research_v2.external_scanners import evaluate_external_scanners
 from app.domains.research_v2.scanner_catalog import CUSTOM_SCANNERS
 
@@ -29,7 +31,7 @@ def _frame(rows: list[object], time_key: str) -> pd.DataFrame:
     ])
 
 
-def _resample_intraday(rows: list[IntradayCandle], frequency: str) -> pd.DataFrame | None:
+def _resample_intraday(rows: list[IntradayCandle], frequency: str, opens_at: datetime, closes_at: datetime) -> pd.DataFrame | None:
     """Build completed 15m/5m candles from the immutable one-minute source."""
     if not rows:
         return None
@@ -37,15 +39,23 @@ def _resample_intraday(rows: list[IntradayCandle], frequency: str) -> pd.DataFra
     if frame.empty:
         return None
     frame["date"] = pd.to_datetime(frame["date"], utc=True, errors="coerce")
-    frame = frame.dropna(subset=["date"]).sort_values("date").set_index("date")
-    grouped = frame.resample(frequency).agg(
+    frame = frame.dropna(subset=["date"]).set_index("date")
+    expected = pd.date_range(opens_at, closes_at, freq="1min", inclusive="left").tz_convert("UTC")
+    frame = frame[~frame.index.duplicated(keep=False)].reindex(expected)
+    minutes = int(pd.Timedelta(frequency) / pd.Timedelta(minutes=1))
+    groups = frame.resample(frequency, origin=expected[0])
+    grouped = groups.agg(
         open=("open", "first"),
         high=("high", "max"),
         low=("low", "min"),
         close=("close", "last"),
         volume=("volume", "sum"),
-    ).dropna(subset=["open", "high", "low", "close"])
-    return grouped.reset_index()
+    )
+    # Retain the positional meaning of each bar by using only the complete
+    # prefix up to the first missing or incomplete interval.
+    complete = groups["close"].count().eq(minutes).cummin()
+    grouped = grouped.loc[complete]
+    return grouped.rename_axis("date").reset_index() if not grouped.empty else None
 
 
 def _daily_groups(db, *, earliest: date, target_date: date, excluded_symbols: set[str]):
@@ -102,11 +112,22 @@ def run_user_formula_scanners(
         if target_date is None:
             return {"status": "NO_PRICE_DATA", "runs": []}
 
+        expected_date, calendar_issue = latest_completed_market_date()
+        if calendar_issue or expected_date is None or target_date > expected_date or (as_of_date is None and target_date != expected_date):
+            return {"status": "DATA_REQUIRED", "as_of_date": str(target_date), "runs": []}
+        try:
+            session = EquitySessionPolicy().resolve("", target_date)
+        except ValueError:
+            return {"status": "DATA_REQUIRED", "as_of_date": str(target_date), "runs": []}
+
         excluded_symbols = get_etf_excluded_symbols()
+        hour = timedelta(hours=1)
+        last_hour_open = session.opens_at + ((session.continuous_close - session.opens_at) // hour - 1) * hour
 
         hourly_rows = db.scalars(
             select(IntradayCandle).where(
                 IntradayCandle.timeframe == "60minute",
+                IntradayCandle.ts <= last_hour_open,
                 IntradayCandle.ts >= datetime.combine(target_date - timedelta(days=45), datetime.min.time(), tzinfo=timezone.utc),
             ).order_by(IntradayCandle.symbol, IntradayCandle.ts)
         ).all()
@@ -124,8 +145,8 @@ def run_user_formula_scanners(
         )
         minute_by_symbol: dict[str, list[IntradayCandle]] = defaultdict(list)
         if requires_minute_candles:
-            session_start = datetime.combine(target_date, datetime.min.time(), tzinfo=timezone.utc)
-            session_end = session_start + timedelta(days=1)
+            session_start = session.opens_at
+            session_end = session.continuous_close
             minute_rows = db.scalars(
                 select(IntradayCandle).where(
                     IntradayCandle.timeframe == "1minute",
@@ -149,10 +170,16 @@ def run_user_formula_scanners(
             earliest = target_date - timedelta(days=history_days)
             scanner_ids_for_history = tuple(item.scanner_id for item in scanners)
             for symbol, rows in _daily_groups(db, earliest=earliest, target_date=target_date, excluded_symbols=excluded_symbols):
+                if rows[-1].date != target_date:
+                    for scanner_id in scanner_ids_for_history:
+                        status_counts[scanner_id]["DATA_REQUIRED"] += 1
+                        missing_requirements[scanner_id].add("target session daily candle")
+                    continue
                 daily = _frame(rows, "date")
-                hourly = _frame(hourly_by_symbol[symbol], "ts") if hourly_by_symbol.get(symbol) else None
-                minute_15 = _resample_intraday(minute_by_symbol[symbol], "15min") if minute_by_symbol.get(symbol) else None
-                minute_5 = _resample_intraday(minute_by_symbol[symbol], "5min") if minute_by_symbol.get(symbol) else None
+                symbol_hours = hourly_by_symbol[symbol]
+                hourly = _frame(symbol_hours, "ts") if symbol_hours and symbol_hours[-1].ts == last_hour_open else None
+                minute_15 = _resample_intraday(minute_by_symbol[symbol], "15min", session.opens_at, session.continuous_close) if minute_by_symbol.get(symbol) else None
+                minute_5 = _resample_intraday(minute_by_symbol[symbol], "5min", session.opens_at, session.continuous_close) if minute_by_symbol.get(symbol) else None
                 for result in evaluate_external_scanners(
                     daily,
                     hourly=hourly,
@@ -189,7 +216,7 @@ def run_user_formula_scanners(
             matches = results_by_scanner[catalog_item.scanner_id]
             counts = status_counts[catalog_item.scanner_id]
             decisive_count = counts["MATCH"] + counts["NO_MATCH"]
-            coverage = "READY" if counts["DATA_REQUIRED"] == 0 else "PARTIAL" if decisive_count else "MISSING_SOURCE_DATA"
+            coverage = "MISSING_SOURCE_DATA" if not decisive_count else "PARTIAL" if counts["DATA_REQUIRED"] else "READY"
             run.status = "DATA_REQUIRED" if coverage == "MISSING_SOURCE_DATA" else "COMPLETE"
             run.source_count = len(matches)
             run.source_url = None
@@ -212,4 +239,10 @@ def run_user_formula_scanners(
                 ))
             summary_runs.append({"scanner_id": catalog_item.scanner_id, "matches": len(matches), "result_counts": dict(counts), "coverage": coverage})
         db.commit()
-        return {"status": "COMPLETE", "as_of_date": str(target_date), "runs": summary_runs}
+        if all(run["coverage"] == "READY" for run in summary_runs):
+            status = "COMPLETE"
+        elif any(run["coverage"] in {"READY", "PARTIAL"} for run in summary_runs):
+            status = "PARTIAL"
+        else:
+            status = "DATA_REQUIRED"
+        return {"status": status, "as_of_date": str(target_date), "runs": summary_runs}

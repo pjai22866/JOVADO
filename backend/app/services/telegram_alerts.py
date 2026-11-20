@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.models.gcd_cycle_radar import GcdCycleRadarCandidate
 from app.db.models.telegram import TelegramAlertPolicy, TelegramDelivery, TelegramRecipient
@@ -21,7 +22,7 @@ from app.domains.research_v2.nse_calendar import build_nse_capital_market_calend
 from app.engines.research.sector_stock_action_desk import get_sector_stock_action_desk
 from app.services.market_data_freshness import INDIA_TIME, market_source_freshness
 from app.services.market_reports import latest_market_report
-from app.services.telegram_bot import TelegramBotClient, TelegramBotError
+from app.services.telegram_bot import TelegramBotClient, TelegramBotError, TelegramDeliveryUncertain
 
 
 @dataclass(frozen=True)
@@ -426,7 +427,10 @@ def _eligible_recipients(db: Session, policy: TelegramAlertPolicy) -> list[Teleg
 def _deliver_event(
     db: Session, token: str, policy: TelegramAlertPolicy, *, event_key: str, category: str, message: str,
     recipient_ids: set[str] | None = None, photo: bytes | None = None, album: tuple[bytes, ...] = (),
+    document: tuple[str, bytes] | None = None,
 ) -> dict[str, int]:
+    if sum((photo is not None, bool(album), document is not None)) > 1:
+        raise ValueError("Only one Telegram media format can be delivered per event")
     recipients = _eligible_recipients(db, policy)
     if recipient_ids is not None:
         recipients = [r for r in recipients if r.recipient_id in recipient_ids]
@@ -435,33 +439,40 @@ def _deliver_event(
     client = TelegramBotClient(token)
     sent = skipped = failed = 0
     for recipient in recipients:
-        existing = db.scalar(
-            select(TelegramDelivery).where(
-                TelegramDelivery.event_key == event_key,
-                TelegramDelivery.recipient_id == recipient.recipient_id,
-            )
+        attempt = pg_insert(TelegramDelivery).values(
+            delivery_id=f"tgd_{uuid4().hex}", event_key=event_key,
+            recipient_id=recipient.recipient_id, category=category,
+            message_preview=message, status="SENDING",
+            attempted_at=datetime.now(timezone.utc),
         )
-        if existing and existing.status == "SENT":
+        claim = attempt.on_conflict_do_update(
+            constraint="uq_telegram_delivery_event_recipient",
+            set_={
+                "category": attempt.excluded.category,
+                "message_preview": attempt.excluded.message_preview,
+                "status": "SENDING",
+                "error_message": None,
+                "attempted_at": attempt.excluded.attempted_at,
+            },
+            where=TelegramDelivery.status.in_(("QUEUED", "FAILED")),
+        ).returning(TelegramDelivery.delivery_id)
+        delivery_id = db.scalar(claim)
+        chat_id = recipient.chat_id
+        db.commit()
+        if delivery_id is None:
             skipped += 1
             continue
-        delivery = existing or TelegramDelivery(
-            delivery_id=f"tgd_{uuid4().hex}",
-            event_key=event_key,
-            recipient_id=recipient.recipient_id,
-            category=category,
-            message_preview=message,
-            status="QUEUED",
-        )
-        if not existing:
-            db.add(delivery)
-        delivery.category = category
-        delivery.message_preview = message
-        delivery.status = "QUEUED"
-        delivery.error_message = None
-        delivery.attempted_at = datetime.now(timezone.utc)
-        db.flush()
+        # A crash after claiming leaves SENDING visible for review. Resending
+        # automatically would risk a duplicate when the provider accepted it.
+        delivery = db.get(TelegramDelivery, delivery_id)
+        if delivery is None:
+            skipped += 1
+            continue
         try:
-            if album:
+            if document is not None:
+                filename, contents = document
+                delivery.provider_message_id = client.send_document(recipient.chat_id, contents, filename, message)
+            elif album:
                 delivery.provider_message_id = client.send_photo_album(recipient.chat_id, album, message)
             elif photo is not None:
                 delivery.provider_message_id = client.send_photo(recipient.chat_id, photo, message)
@@ -471,10 +482,10 @@ def _deliver_event(
             delivery.delivered_at = datetime.now(timezone.utc)
             sent += 1
         except TelegramBotError as exc:
-            delivery.status = "FAILED"
+            delivery.status = "UNKNOWN" if isinstance(exc, TelegramDeliveryUncertain) else "FAILED"
             delivery.error_message = str(exc)
             failed += 1
-    db.commit()
+        db.commit()
     return {"sent": sent, "skipped": skipped, "failed": failed}
 
 
@@ -774,10 +785,13 @@ def dispatch_morning_market_pulse(
         return {"status": "STALE_STATUS_SENT", "freshness": pending, "events": [outcome]}
 
     from app.services.morning_brief_data import build_morning_brief
-    from app.services.morning_brief_image import render_morning_brief
+    from app.services.morning_brief_intraday_preview import project_preview_data
+    from app.services.planning_report_images import render_planning_morning
 
-    photo = render_morning_brief(build_morning_brief(db, as_of, local_now, report), local_now)
-    caption = f"TradON · Morning market brief · {sent_on:%d-%m-%Y}\nNSE data: {as_of:%d-%m-%Y} close"
+    data = project_preview_data(db, build_morning_brief(db, as_of, local_now, report), local_now)
+    photo = render_planning_morning(data, data.get("generated_at") or local_now)
+    caption = (f"TradON · Morning market brief · {sent_on:%d-%m-%Y}\nNSE data: {as_of:%d-%m-%Y} close\n"
+               "1D / 5D / 10D / 15D / 20D vs Nifty · planning summary · not a live-sector verdict")
     outcome = _deliver_event(
         db, token, policy, event_key=f"market-pulse-morning:{sent_on.isoformat()}:brief",
         category="MARKET_PULSE_MAP", message=caption, photo=photo,

@@ -83,7 +83,7 @@ def market_source_freshness(now: datetime | None = None) -> dict:
             "fresh": False,
             "reason": f"Could not verify the latest local price date: {exc}",
         }
-    fresh = latest_price_date == expected_date
+    fresh = calendar_note is None and latest_price_date == expected_date
     refresh_pending = _scheduled_refresh_pending(local_now, expected_date)
     return {
         "expected_market_date": expected_date.isoformat(),
@@ -92,7 +92,7 @@ def market_source_freshness(now: datetime | None = None) -> dict:
         "scheduled_refresh_pending": refresh_pending,
         "reason": (
             calendar_note
-            if fresh and calendar_note
+            if calendar_note
             else None
             if fresh
             else "Today’s official NSE end-of-day file is still pending. TradON will retry automatically at 18:45 IST."

@@ -78,12 +78,12 @@ def get_futures_oi_series(
         raw = pd.read_sql(
             text(f"SELECT date, expiry, oi, close FROM india.fo_oi "
                  f"WHERE symbol=:symbol AND instrument IN {instruments_sql} "
-                 f"ORDER BY date DESC, expiry ASC"),
+                 f"AND expiry >= date ORDER BY date DESC, expiry ASC, instrument ASC"),
             con, params={"symbol": symbol})
 
     if len(raw) == 0:
         return raw
-    nearest = raw.groupby("date", as_index=False).first()
+    nearest = raw.drop_duplicates(subset="date", keep="first")
     nearest = nearest.sort_values("date", ascending=False)
     if limit_dates is not None:
         nearest = nearest.head(limit_dates)
@@ -185,10 +185,14 @@ def get_rollover(symbol: str) -> dict:
         return {"available": False}
 
     cur_exp, next_exp = cur.iloc[0], cur.iloc[1]
-    cur_oi = float(cur_exp["oi"]) if pd.notna(cur_exp["oi"]) else 0.0
-    next_oi = float(next_exp["oi"]) if pd.notna(next_exp["oi"]) else 0.0
+    if pd.isna(cur_exp["oi"]) or pd.isna(next_exp["oi"]):
+        return {"available": False}
+    cur_oi = float(cur_exp["oi"])
+    next_oi = float(next_exp["oi"])
     total = cur_oi + next_oi
-    rollover_pct = round(next_oi / total * 100, 2) if total > 0 else 0.0
+    if min(cur_oi, next_oi) < 0 or total <= 0:
+        return {"available": False}
+    rollover_pct = round(next_oi / total * 100, 2)
 
     if rollover_pct >= 80:
         signal = "STRONG"

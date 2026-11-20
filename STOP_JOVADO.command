@@ -14,6 +14,7 @@ refresh_stop_file="/tmp/jovado-market-refresh.lock/stop-requested"
 telegram_command_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.telegram-commands.plist"
 intraday_monitor_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.intraday-monitor.plist"
 home_market_map_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.home-market-map.plist"
+hourly_pulse_launch_agent="/Users/jaimin/Library/LaunchAgents/com.jaimin.jovado.hourly-pulse.plist"
 runtime_root="${JOVADO_RUNTIME_ROOT:-/Users/jaimin/Library/Application Support/JOVADO/runtime}"
 project_dir="${0:A:h}"
 
@@ -65,6 +66,7 @@ rm -f "$runtime_root/jovado-api.pid" "$runtime_root/jovado-oauth.pid" "$runtime_
 launchctl bootout "gui/$(id -u)" "$telegram_command_launch_agent" >/dev/null 2>&1 || true
 launchctl bootout "gui/$(id -u)" "$intraday_monitor_launch_agent" >/dev/null 2>&1 || true
 launchctl bootout "gui/$(id -u)" "$home_market_map_launch_agent" >/dev/null 2>&1 || true
+launchctl bootout "gui/$(id -u)" "$hourly_pulse_launch_agent" >/dev/null 2>&1 || true
 
 # A scheduled/catch-up refresh has no listening port.  Its PID is written by
 # JOVADO's own refresh runner, which lets this shortcut stop only that exact
@@ -72,7 +74,7 @@ launchctl bootout "gui/$(id -u)" "$home_market_map_launch_agent" >/dev/null 2>&1
 if [[ -f "$refresh_pid_file" ]]; then
   refresh_pid=$(<"$refresh_pid_file")
   if [[ "$refresh_pid" == <-> ]] && kill -0 "$refresh_pid" 2>/dev/null; then
-    echo "Stopping active JOVADO data refresh..."
+    echo "Stopping active TradON data refresh..."
     : > "$refresh_stop_file"
     kill "$refresh_pid" 2>/dev/null || true
   else
@@ -89,4 +91,4 @@ else
   echo "JOVADO PostgreSQL is not running."
 fi
 
-echo "JOVADO stopped."
+echo "TradON stopped."

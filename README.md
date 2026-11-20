@@ -1,13 +1,13 @@
-# JOVADO
+# TradON
 
-JOVADO is the standalone, India-first successor to the private trading dashboard. This directory is a one-way working copy of the latest supplied Quantora source; the Quantora source and the legacy Streamlit project remain independent and untouched.
+TradON, formerly JOVADO, is the standalone, India-first successor to the private trading dashboard. This directory is a one-way working copy of the latest supplied Quantora source; the Quantora source and the legacy Streamlit project remain independent and untouched.
 
 ## Current state
 
 This is a **safe standalone copy with a live, read-only Chart Intelligence vertical slice implemented**, not a production-ready release.
 
 - Quantora's working Research, Scan, Indices, charting, scanner and Trend Analyzer code is preserved as the functional starting point.
-- Browser branding, package/storage identity, API title, development database identity and local ports are scoped to JOVADO.
+- The browser and API display TradON. Existing JOVADO package, storage, launcher and database identifiers remain in use.
 - No live environment file, credential, token, database, log, dependency directory, build cache or Git metadata was copied.
 - A provider-neutral, immutable M/W/D/1H/15m input/report contract and deterministic trend/structure foundation now exist behind `/api/v1/chart-intelligence`.
 - The Chart Intelligence screen searches NSE equities, fetches Upstox closed candles, calculates M/W/D/1H/15m criteria, charts the result, and exposes a conservative trade-map gate.

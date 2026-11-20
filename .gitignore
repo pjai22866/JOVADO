@@ -24,3 +24,6 @@ data/equity-sessions/
 *.db-shm
 *.sqlite
 *.sqlite3
+
+# Generated F&O audit snapshots and preview exports (source renderers are tracked).
+/outputs/fno-tracker/

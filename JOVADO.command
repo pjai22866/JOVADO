@@ -12,13 +12,13 @@ launch_lock="/tmp/jovado-single-launch.lock"
 if ! mkdir "$launch_lock" 2>/dev/null; then
   lock_pid=$(cat "$launch_lock/pid" 2>/dev/null || true)
   if [[ -n "$lock_pid" ]] && kill -0 "$lock_pid" 2>/dev/null; then
-    echo "JOVADO is already starting. Please wait for that launch to finish before opening it again."
+    echo "TradON is already starting. Please wait for that launch to finish before opening it again."
     exit 0
   fi
   rm -f "$launch_lock/pid"
   rmdir "$launch_lock" 2>/dev/null || true
   if ! mkdir "$launch_lock" 2>/dev/null; then
-    echo "JOVADO startup is locked. Please wait a moment, then open JOVADO once."
+    echo "TradON startup is locked. Please wait a moment, then open TradON once."
     exit 0
   fi
 fi
@@ -95,7 +95,7 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/
 # error behind.
 exec > >(tee -a "$launcher_log") 2>&1
 echo ""
-echo "=== JOVADO launch $(date '+%Y-%m-%d %H:%M:%S') ==="
+echo "=== TradON launch $(date '+%Y-%m-%d %H:%M:%S') ==="
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker was not found. Open Docker Desktop or install Docker Desktop first."
@@ -151,7 +151,7 @@ else
     -e POSTGRES_USER=jovado \
     -e POSTGRES_PASSWORD=jovado_dev \
     -e POSTGRES_DB=jovado \
-    -p 5440:5432 \
+    -p 127.0.0.1:5440:5432 \
     -v jovado_pgdata:/var/lib/postgresql/data \
     --health-cmd='pg_isready -U jovado -d jovado' \
     --health-interval=5s \
@@ -250,6 +250,15 @@ prepare_port() {
 # never happened and a later launch could still serve routes from an old build.
 echo "Preparing JOVADO runtime..."
 mkdir -p "$runtime_backend"
+bridge_token_file="$runtime_root/api-bridge.token"
+# Rotate once after removing the scanner response-header credential leak.
+bridge_token_revision_file="$runtime_root/api-bridge-private-v2"
+if [[ ! -s "$bridge_token_file" || ! -f "$bridge_token_revision_file" ]]; then
+  (umask 077; "$python_bin" -c 'import secrets; print(secrets.token_urlsafe(32))' > "$bridge_token_file")
+  (umask 077; touch "$bridge_token_revision_file")
+fi
+chmod 600 "$bridge_token_file"
+bridge_token=$(<"$bridge_token_file")
 # A healthy API can still be serving code from the previous launch.  Compare
 # the source before copying it into the isolated runtime, then perform one
 # controlled replacement only when its backend code actually changed.  This
@@ -336,7 +345,7 @@ elif (( backend_source_changed )); then
 fi
 if (( start_api )); then
   echo "Starting JOVADO API..."
-  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" JOVADO_LIVE_COLLECTOR_ENABLED=1 nohup "$python_bin" -m uvicorn app.main:app --host 0.0.0.0 --port "$backend_port" > "$backend_log" 2>&1 & print -r -- "$!" > "$backend_pid_file")
+  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" TRADON_API_BRIDGE_TOKEN="$bridge_token" JOVADO_LIVE_COLLECTOR_ENABLED=1 nohup "$python_bin" -m uvicorn app.main:app --host 127.0.0.1 --port "$backend_port" > "$backend_log" 2>&1 & print -r -- "$!" > "$backend_pid_file")
 fi
 
 # Do not run app.main on 8020: it would start a second setup-monitor worker.
@@ -345,15 +354,17 @@ fi
 # The broker callback is independent from the main API.  Keeping a healthy
 # listener avoids turning an otherwise successful app update into a failed
 # launch merely because an existing OAuth callback is still serving 8020.
-if curl -sf -o /dev/null --max-time 2 "http://localhost:$upstox_callback_port/health"; then
-  echo "JOVADO Upstox callback already running and healthy on port $upstox_callback_port."
+callback_health="http://localhost:$upstox_callback_port/health"
+served_callback_stamp=$(curl -fsS --max-time 2 "$callback_health" 2>/dev/null | "$python_bin" -c 'import json, sys; data = json.load(sys.stdin); print((data.get("runtime_stamp") or "") if data.get("service") == "upstox-callback" else "")' 2>/dev/null || true)
+if [[ "$served_callback_stamp" == "$backend_source_stamp" ]]; then
+  echo "TradON Upstox callback already running and healthy on port $upstox_callback_port."
 else
-  if ! prepare_port "$upstox_callback_port" "http://localhost:$upstox_callback_port/health" "JOVADO Upstox callback" 0 "$upstox_callback_pid_file"; then
-    echo "JOVADO could not start the Upstox callback listener on port $upstox_callback_port."
+  if ! prepare_port "$upstox_callback_port" "$callback_health" "TradON Upstox callback" 1 "$upstox_callback_pid_file"; then
+    echo "TradON could not safely replace the Upstox callback listener."
     exit 1
   fi
-  echo "Starting JOVADO Upstox callback listener..."
-  (cd /tmp && PYTHONPATH="$runtime_backend" nohup "$python_bin" -m uvicorn app.upstox_callback_server:app --host 127.0.0.1 --port "$upstox_callback_port" > "$upstox_callback_log" 2>&1 & print -r -- "$!" > "$upstox_callback_pid_file")
+  echo "Starting TradON Upstox callback listener..."
+  (cd /tmp && PYTHONPATH="$runtime_backend" JOVADO_CONFIG_ENV_FILE="$project_dir/backend/.env" JOVADO_RUNTIME_STAMP="$backend_source_stamp" nohup "$python_bin" -m uvicorn app.upstox_callback_server:app --host 127.0.0.1 --port "$upstox_callback_port" > "$upstox_callback_log" 2>&1 & print -r -- "$!" > "$upstox_callback_pid_file")
 fi
 
 echo -n "Waiting for API"
@@ -519,28 +530,7 @@ PLIST
 <plist version="1.0"><dict>
   <key>Label</key><string>com.jaimin.jovado.hourly-pulse</string>
   <key>ProgramArguments</key><array><string>$hourly_pulse_runner</string></array>
-  <key>StartCalendarInterval</key><array>
-    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>30</integer></dict>
-    <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>18</integer></dict>
-    <dict><key>Hour</key><integer>10</integer><key>Minute</key><integer>19</integer></dict>
-    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>18</integer></dict>
-    <dict><key>Hour</key><integer>11</integer><key>Minute</key><integer>19</integer></dict>
-    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>18</integer></dict>
-    <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>19</integer></dict>
-    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>18</integer></dict>
-    <dict><key>Hour</key><integer>13</integer><key>Minute</key><integer>19</integer></dict>
-    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>18</integer></dict>
-    <dict><key>Hour</key><integer>14</integer><key>Minute</key><integer>19</integer></dict>
-    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>15</integer></dict>
-    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>18</integer></dict>
-    <dict><key>Hour</key><integer>15</integer><key>Minute</key><integer>19</integer></dict>
-  </array>
+  <key>StartInterval</key><integer>30</integer>
   <key>StandardOutPath</key><string>/tmp/jovado-hourly-pulse.log</string>
   <key>StandardErrorPath</key><string>/tmp/jovado-hourly-pulse.log</string>
 </dict></plist>
@@ -746,8 +736,9 @@ if (( start_web )); then
   (cd "$web_release" && env \
     NEXT_PUBLIC_API_BASE_URL="http://localhost:$backend_port" \
     API_INTERNAL_BASE_URL="http://localhost:$backend_port" \
+    TRADON_API_BRIDGE_TOKEN="$bridge_token" \
     JOVADO_FRONTEND_STAMP="$frontend_source_stamp" \
-    nohup node node_modules/next/dist/bin/next start --hostname 0.0.0.0 --port "$frontend_port" > "$frontend_log" 2>&1 & print -r -- "$!" > "$frontend_pid_file")
+    nohup node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port "$frontend_port" > "$frontend_log" 2>&1 & print -r -- "$!" > "$frontend_pid_file")
 fi
 
 echo -n "Waiting for web"
@@ -774,7 +765,7 @@ if [[ "$previous_frontend_source_stamp" != "$frontend_source_stamp" && "$previou
 fi
 
 echo ""
-echo "JOVADO is ready: http://localhost:$frontend_port"
+echo "TradON is ready: http://localhost:$frontend_port"
 echo "Open: $dashboard_url"
 echo "API log: $backend_log"
 echo "Web log: $frontend_log"

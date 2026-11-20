@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 OPENING = timedelta(minutes=15)
 CAPTURE = timedelta(minutes=1)
 REPORT_DELAY = timedelta(minutes=3)
-REPORT_WINDOW = timedelta(minutes=2)
+REPORT_WINDOW = timedelta(minutes=12)
 BASELINE_COUNT = 20
 INDEX_FUTURES = {"NIFTY", "BANKNIFTY"}
 OPTION_INDICES = ("Nifty 50", "Nifty Bank")
@@ -557,6 +557,12 @@ def deliver_report(db, token, boundary, report):
 def run(db, now, *, send=False, token=None):
     due = due_stage(now)
     if due is None:
+        from app.domains.research_v2.nse_calendar import nse_capital_market_manifest
+
+        try:
+            nse_capital_market_manifest(now.astimezone(IST).year)
+        except ValueError:
+            return {"status": "CALENDAR_UNAVAILABLE", "reason": "Verified NSE session calendar is unavailable."}
         return {"status":"OUTSIDE_WINDOW"}
     stage, session_start, boundary = due
     key = state_key(boundary,stage)
@@ -581,7 +587,7 @@ def run(db, now, *, send=False, token=None):
     report = build_report(db,session_start,boundary,headers) if headers else None
     ready = bool(report and report["index"].get("Nifty 50"))
     if not ready:
-        if not send or now < boundary+REPORT_DELAY+timedelta(minutes=1):
+        if not send or now < boundary+REPORT_DELAY+REPORT_WINDOW-timedelta(minutes=1):
             return {"status":"NIFTY_HOUR_UNAVAILABLE","key":key}
         report = None
     save_state(db,key,report if ready else {"report":None})

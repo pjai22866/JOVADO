@@ -24,10 +24,13 @@ def test_morning_uses_previous_completed_close_and_morning_event_date(monkeypatc
         "status": "COMPLETED", "market_date": "2026-10-21",
         "primary_leaders": [], "primary_laggards": [],
     })
-    from app.services import morning_brief_data, morning_brief_image
+    from app.services import morning_brief_data, morning_brief_intraday_preview, planning_report_images
     builder = Mock(return_value={"as_of": "2026-10-21"})
     monkeypatch.setattr(morning_brief_data, "build_morning_brief", builder)
-    monkeypatch.setattr(morning_brief_image, "render_morning_brief", lambda data, now: b"photo")
+    projector = Mock(side_effect=lambda db, data, now: {**data, "view_mode": "PLANNING", "_approved_planning": True})
+    renderer = Mock(return_value=b"photo")
+    monkeypatch.setattr(morning_brief_intraday_preview, "project_preview_data", projector)
+    monkeypatch.setattr(planning_report_images, "render_planning_morning", renderer)
     result = alerts.dispatch_morning_market_pulse(None, "test", now=datetime(2026, 10, 22, 8, 45, tzinfo=ZoneInfo("Asia/Kolkata")))
     assert result["status"] == "READY"
     assert result["format"] == "photo"
@@ -36,6 +39,10 @@ def test_morning_uses_previous_completed_close_and_morning_event_date(monkeypatc
     assert "NSE data: 21-10-2026 close" in delivery.call_args.kwargs["message"]
     assert delivery.call_args.kwargs["photo"] == b"photo"
     assert str(builder.call_args.args[1]) == "2026-10-21"
+    assert projector.call_count == 1
+    assert renderer.call_args.args[0]["view_mode"] == "PLANNING"
+    assert renderer.call_args.args[0]["_approved_planning"] is True
+    assert "1D / 5D / 10D / 15D / 20D" in delivery.call_args.kwargs["message"]
 
 
 def test_stale_data_sends_status_without_building_stock_queue(monkeypatch):

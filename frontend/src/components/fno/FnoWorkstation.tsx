@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { FnoActivityTracker } from "./FnoActivityTracker";
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { usableHomeLive, type CurrentFuture, type FnoLive } from "@/lib/home-live";
@@ -15,6 +16,7 @@ const format = (value?: number | null) => value == null ? "—" : value.toLocale
 const style = { backgroundColor: "var(--surface)", borderColor: "var(--border)", color: "var(--text-primary)" };
 
 export function FnoWorkstation() {
+  const [section, setSection] = useState("activity");
   const [mode, setMode] = useState<"current" | "closing" | null>(null);
   const [live, setLive] = useState<FnoLive | null>(null);
   const [closing, setClosing] = useState<Closing | null>(null);
@@ -67,7 +69,9 @@ export function FnoWorkstation() {
       <h1 className="mt-2 text-3xl font-bold">F&O workstation</h1>
       <p className="mt-2 max-w-3xl text-sm leading-6" style={{ color: "var(--text-secondary)" }}>Review positioning, expiry and option OI. Home summaries and Research detail use the same data sources and calculation rules for the selected session.</p>
     </header>
-    <GlassCard>
+    <nav aria-label="F&O sections" className="flex flex-wrap gap-2 border-b pb-4" style={{ borderColor: "var(--border)" }}>{[["activity", "Activity tracker"], ["positioning", "Live / closing positioning"], ["restrictions", "Ban & MWPL"], ["research", "Options & research"]].map(([key, label]) => <button key={key} aria-pressed={section === key} className="min-h-11 rounded-lg border px-4 py-2 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2" style={{ ...style, color: section === key ? "var(--accent-up-text)" : "var(--text-secondary)", borderColor: section === key ? "var(--accent-up-text)" : "var(--border)" }} onClick={() => setSection(key)}>{label}</button>)}</nav>
+    <div hidden={section !== "activity"}><FnoActivityTracker /></div>
+    <div hidden={section !== "positioning"}><GlassCard>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div><h2 className="text-xl font-semibold" style={{ color: "var(--text-primary)" }}>Stock futures positioning</h2>
           <p className="mt-2 text-sm" style={{ color: "var(--text-secondary)" }}>Compare the same expiry with its previous session. Current quotes and imported closing records have different observation times.</p></div>
@@ -100,7 +104,7 @@ export function FnoWorkstation() {
         <table className="w-full min-w-[760px] text-left text-sm" style={{ color: "var(--text-primary)" }}>
           <thead className="sticky top-0" style={style}><tr>{["Stock / Research", "Expiry", "Session", "Quote time (IST)", "Previous session", "Price Δ %", "OI Δ %", "Positioning", "Review priority"].map(label => <th key={label} className="border-b px-3 py-3" style={{ borderColor: "var(--border)" }}>{label}</th>)}</tr></thead>
           <tbody>{filtered.map(row => <tr key={`${row.symbol}-${row.expiry}`}>
-            <td className="px-3 py-3"><Link prefetch={false} className="inline-flex min-h-11 items-center underline" href={researchFnoHref(row.symbol)} aria-label={`Open ${row.symbol} F&O in Research`}>{row.symbol}</Link><button type="button" className="block min-h-11 text-xs underline" style={{ color: "var(--text-secondary)" }} onClick={() => { setSymbol(row.symbol); setDraft(row.symbol); document.getElementById("research-fno-title")?.scrollIntoView({ block: "start" }); }}>Preview below</button></td>
+            <td className="px-3 py-3"><Link prefetch={false} className="inline-flex min-h-11 items-center underline" href={researchFnoHref(row.symbol)} aria-label={`Open ${row.symbol} F&O in Research`}>{row.symbol}</Link><button type="button" className="block min-h-11 text-xs underline" style={{ color: "var(--text-secondary)" }} onClick={() => { setSymbol(row.symbol); setDraft(row.symbol); setSection("research"); setTimeout(() => document.getElementById("research-fno-title")?.scrollIntoView({ block: "start" }), 0); }}>Preview below</button></td>
             <td className="px-3 py-3">{row.expiry || "—"}</td><td className="px-3 py-3">{row.as_of || "—"}</td><td className="px-3 py-3">{mode === "current" && row.quote_as_of && Number.isFinite(Date.parse(row.quote_as_of)) ? new Date(row.quote_as_of).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</td><td className="px-3 py-3">{row.previous_session || "—"}</td>
             <td className="px-3 py-3 tabular-nums">{format(row.price_change_pct)}</td><td className="px-3 py-3 tabular-nums">{format(row.oi_change_pct)}</td>
             <td className="px-3 py-3">{positionLabel(row.group)}{row.rollover_window && <small className="block">Rollover window</small>}</td>
@@ -109,8 +113,9 @@ export function FnoWorkstation() {
         </table>
       </div>
       {!filtered.length && <p role="status" className="mt-4 text-sm" style={{ color: "var(--text-secondary)" }}>{failed ? "Refresh failed. Check Data Health; retained values are not shown as current." : ready ? "No verified records match this view." : "Waiting for a usable snapshot. Current data is unavailable outside the market session."}</p>}
-    </GlassCard>
-    <FnoRestrictionsPanel />
+    </GlassCard></div>
+    <div hidden={section !== "restrictions"}><FnoRestrictionsPanel /></div>
+    <div hidden={section !== "research"} className="space-y-5">
     {mode === "current" || ready ? <HomeOptions key={mode} closing={mode === "closing" ? closing?.closing_options || [] : null} /> : null}
     <section className="space-y-5" aria-labelledby="research-fno-title">
       <GlassCard>
@@ -123,6 +128,6 @@ export function FnoWorkstation() {
         </form>
       </GlassCard>
       <FoDataTab key={symbol} symbol={symbol} />
-    </section>
+    </section></div>
   </main>;
 }

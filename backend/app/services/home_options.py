@@ -90,9 +90,21 @@ def options_snapshot():
             _busy=True;_attempted=monotonic()
             Thread(target=_refresh,daemon=True,name='home-options').start()
         value=deepcopy(_value or {})
-        stamp=datetime.fromisoformat(value['checked_at']) if value.get('checked_at') else None
-        usable=bool(opened and stamp and 0<=(now-stamp).total_seconds()<=90 and value.get('session_date')==day)
-        if not usable: value['rows']=[]
-        value.update(usable=usable,refreshing=_busy,status='READY' if usable else 'CLOSED' if not opened else 'WAITING')
-        value.setdefault('reason',note or ('Market closed; no previous option chain shown as current.' if not opened else 'Waiting for a current option-chain snapshot.'))
+        try:
+            stamp=datetime.fromisoformat(value['checked_at']) if value.get('checked_at') else None
+            fresh=bool(stamp and 0<=(now-stamp).total_seconds()<=90 and value.get('session_date')==day)
+        except (ValueError, TypeError):
+            fresh=False
+        if not opened or not fresh:
+            value['rows']=[]
+        available=sum(row.get('status')=='SNAPSHOT' for row in value.get('rows', []))
+        usable=bool(opened and fresh and available)
+        status=('CLOSED' if not opened else 'READY' if available==len(INDEX_KEYS)
+                else 'PARTIAL' if usable else 'UNAVAILABLE' if fresh else 'WAITING')
+        reason=(note or 'Market closed; no previous option chain shown as current.' if not opened
+                else None if status=='READY'
+                else f'{available} of {len(INDEX_KEYS)} current option chains available.' if usable
+                else value.get('reason') or 'Current option-chain source unavailable or incomplete.' if fresh
+                else 'Waiting for a current option-chain snapshot.')
+        value.update(usable=usable,refreshing=_busy,status=status,reason=reason)
         return value

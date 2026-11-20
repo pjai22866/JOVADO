@@ -1,8 +1,8 @@
-# JOVADO desktop launcher
+# TradON desktop launcher
 
 The existing Desktop `JOVADO.app` symlink points to `JOVADO-Ready.app` here. Both application bundles use the native `JOVADOLauncher.c` entry point. The historical `applet` executable filename in the Ready bundle now contains that native entry point; it no longer runs an invisible JavaScript background launch.
 
-Opening either app opens the maintained `JOVADO.command` in Terminal. Startup progress and errors remain visible. The shell launcher checks the application services, prints `JOVADO is ready`, then asks macOS to open an installed browser. It uses the registered browser application rather than directly starting the Chrome executable and assuming success.
+Opening either app opens the maintained `JOVADO.command` in Terminal. Startup progress and errors remain visible. The shell launcher checks the application services, prints `TradON is ready`, then asks macOS to open an installed browser. It uses the registered browser application rather than directly starting the Chrome executable and assuming success.
 
 Logs: `/tmp/jovado-launch.log`, `/tmp/jovado-backend.log`, `/tmp/jovado-frontend.log`. During startup leave Terminal open until the ready message appears. No additional Desktop shortcut needs to be created.
 

@@ -56,3 +56,25 @@ def members(index_name: str):
 def options():
     from app.services.home_options import options_snapshot
     return options_snapshot()
+
+
+@router.get('/fno-tracker')
+def tracker_workspace(db: Session = Depends(get_db)):
+    from app.services.fno_tracker_workspace import workspace
+    return workspace(db)
+
+
+@router.get('/fno-tracker/options')
+def tracker_stock_options(symbol: str, session: str, db: Session = Depends(get_db)):
+    from datetime import date
+    import re
+    from app.services.fno_tracker_workspace import stock_options, common_session
+    if not re.fullmatch(r'[A-Z0-9&._-]{1,32}',symbol):
+        raise HTTPException(422,'Invalid stock symbol')
+    try: day=date.fromisoformat(session)
+    except ValueError: raise HTTPException(422,'Invalid session date')
+    latest,_,_=common_session(db)
+    if latest is None or day>latest:raise HTTPException(422,'Completed session required')
+    value=stock_options(db,symbol,day)
+    if value is None:raise HTTPException(404,'No futures eligibility for this stock and session')
+    return value
