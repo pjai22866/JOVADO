@@ -72,9 +72,9 @@ def _bulk_load_price_rows(symbols: list[str]) -> dict[str, list[tuple]]:
         rows = con.execute(
             text(
                 """
-                SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty
+                SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty, series
                 FROM (
-                    SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty,
+                    SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty, series,
                            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS rn
                     FROM india.prices
                     WHERE symbol = ANY(:symbols)

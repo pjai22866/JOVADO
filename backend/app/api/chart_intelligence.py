@@ -24,7 +24,7 @@ from app.domains.chart_intelligence.providers import (
 )
 from app.domains.chart_intelligence.snapshot import assemble_frozen_snapshot
 from app.engines.data.upstox.auth import get_active_token
-from app.engines.data.upstox.instruments import fetch_nse_equity_instruments
+from app.engines.data.upstox.instruments import fetch_nse_cash_instruments
 from app.integrations.market_data.upstox import (
     HttpUpstoxCandleClient,
     MappingInstrumentKeyResolver,
@@ -64,7 +64,8 @@ class _ResolvedAccessTokenSource:
 
 @lru_cache(maxsize=1)
 def _nse_equity_instruments() -> dict[str, str]:
-    return fetch_nse_equity_instruments()
+    """Verified cash identities, including dated T2T/SME securities."""
+    return fetch_nse_cash_instruments()
 
 
 def _has_manual_access_token() -> bool:

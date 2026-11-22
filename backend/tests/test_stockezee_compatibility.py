@@ -19,7 +19,7 @@ def test_delivery_presets_keep_the_existing_rules():
         ("low_delivery", "stockezee_low_delivery"),
         ("quantity_spike", "stockezee_quantity_spike"),
     ]:
-        assert evaluate_delivery(DELIVERY_CONDITIONS[standard], rows)["status"] == "NO_MATCH"
+        assert evaluate_delivery(DELIVERY_CONDITIONS[standard], rows, regular_history=rows[:-1])["status"] == "NO_MATCH"
         assert evaluate_delivery(DELIVERY_CONDITIONS[preset], rows, regular_history=rows[:-1])["status"] == "MATCH"
     assert evaluate_delivery(
         DELIVERY_CONDITIONS["stockezee_quantity_spike"], rows[1:], regular_history=rows[1:-1],
@@ -47,7 +47,7 @@ def test_weighted_delivery_compatibility_uses_twenty_valid_prior_observations():
     previous = [low_volume] * 19 + [high_volume]
     rows = [*previous, latest]
     reference = [None, *previous]
-    assert evaluate_delivery(DELIVERY_CONDITIONS["above_20d"], rows)["status"] == "NO_MATCH"
+    assert evaluate_delivery(DELIVERY_CONDITIONS["above_20d"], rows, regular_history=previous)["status"] == "NO_MATCH"
     result = evaluate_delivery(rule, rows, regular_history=reference)
     assert (result["status"], result["weighted_delivery_20"]) == ("NO_MATCH", 40)
     latest.deliv_pct = 45

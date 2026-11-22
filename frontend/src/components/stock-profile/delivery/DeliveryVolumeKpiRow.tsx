@@ -30,11 +30,14 @@ function KpiCell({ label, value, sublabel }: { label: string; value: string; sub
 export function DeliveryVolumeKpiRow({ data, participation }: { data: KpiRowData; participation: MarketParticipation | null }) {
   const volume = participation?.delivery.regular_volume_ratio;
   return (
+    <>
+    {participation?.settlement?.regime === "T2T" && <p className="mb-3 text-sm" style={{ color: "var(--warning-text)" }}>T2T · {participation.settlement.series}: delivery is mandatory. Percentage-based strength signals do not apply; use quantity and volume.</p>}
+    {participation?.settlement?.baseline_comparable === false && <p className="mb-3 text-sm" style={{ color: "var(--text-secondary)" }}>Comparable delivery baseline pending after a settlement-series change or incomplete dated coverage.</p>}
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
       <KpiCell label="Latest Delivery" value={data.today_deliv !== null ? `${data.today_deliv}%` : "—"} />
       <KpiCell label="21d Avg Delivery" value={data.avg_21d_deliv !== null ? `${data.avg_21d_deliv}%` : "—"} />
       <KpiCell
-        label="Delivery Shock vs simple 20D"
+        label="Delivery Shock vs weighted 20D"
         value={data.delivery_shock.ratio !== null ? `${data.delivery_shock.ratio}x` : "—"}
         sublabel={{ text: data.delivery_shock.label, tone: toneFor(data.delivery_shock.label) }}
       />
@@ -67,5 +70,6 @@ export function DeliveryVolumeKpiRow({ data, participation }: { data: KpiRowData
         value={volume == null ? "—" : `${volume.toFixed(2)}×`}
       />
     </div>
+    </>
   );
 }

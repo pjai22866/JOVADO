@@ -51,9 +51,11 @@ export function DeliveryCardDetails({data, delivery}: {data:MarketParticipation|
     : delivery.verdict?.summary ?? delivery.reason;
   const headlineColor = belowAverage ? 'var(--warning-text)' : 'var(--text-primary)';
   const weighted = finite(data?.delivery.weighted_delivery_20);
-  const obv = ready ? `${human(data.obv.trend)} / ${human(data.obv.divergence)}` : unavailable;
+  const obv = data?.obv.status === "READY" ? `${human(data.obv.trend)} / ${human(data.obv.divergence)}` : unavailable;
 
   return <>
+    {data?.settlement?.regime === 'T2T' && <div className="space-y-1"><Badge caution>T2T · {data.settlement.series}</Badge><Note>Mandatory delivery is not buying strength. Review quantity, volume, price and liquidity.</Note></div>}
+    {data?.settlement?.baseline_comparable === false && <Note>Settlement series changed or dated coverage is incomplete. A comparable delivery baseline is pending.</Note>}
     <h3 className="rounded-lg px-3 py-2.5 text-base font-semibold leading-snug" style={{
       color: headlineColor,
       backgroundColor: belowAverage
@@ -65,12 +67,12 @@ export function DeliveryCardDetails({data, delivery}: {data:MarketParticipation|
       <span className="text-xs" style={{color:'var(--text-secondary)'}}>Delivery Quantity vs 20D</span>
     </div>
     {summary && <p className="text-sm leading-5" style={{color:'var(--text-secondary)'}}>{summary}</p>}
-    {data?.data_as_of && <Note>Delivery session {displayResearchDate(data.data_as_of)}{data.status === 'STALE' ? ' · awaiting newer delivery data' : ''}</Note>}
+    {data?.data_as_of && <Note>Delivery session {displayResearchDate(data.data_as_of)}{data.status === 'STALE' ? (data.settlement?.regime === 'T2T' ? ' · current NSE delivery fields not published' : ' · awaiting newer delivery data') : ''}</Note>}
     <EvidenceLine label="Delivery % vs weighted 20D" value={`${percent(latest)} vs ${percent(weighted)}`}/>
     <EvidenceLine label="Traded Volume vs 20D" value={ratio(volume)}/>
     <EvidenceLine label="Prior weighted Delivery % · 5D / 15D" value={`${percent(data?.delivery.weighted_delivery_5)} / ${percent(data?.delivery.weighted_delivery_15)}`}/>
     <EvidenceLine label="OBV / divergence" value={<span className="capitalize">{obv}</span>}/>
-    <EvidenceLine label="Price change · 20D" value={ready ? signedPct(data.price.change_20d_pct) : unavailable}/>
+    <EvidenceLine label="Price change · 20D" value={signedPct(data?.price.change_20d_pct)}/>
     <EvidenceLine label="Delivery staircase" value={ready ? (data.staircase.active ? `${data.staircase.days} days · ${data.staircase.read ?? 'active'}` : 'Not active') : unavailable}/>
     <EvidenceLine label="Low-volume dry-up" value={ready ? (data.dry_up.is_active ? `${data.dry_up.consecutive_days} days` : 'Not active') : unavailable}/>
     <button type="button" aria-haspopup="dialog" onClick={() => details.current?.showModal()}
@@ -94,11 +96,11 @@ export function DeliveryCardDetails({data, delivery}: {data:MarketParticipation|
         </div>
         <Sparkline points={ready ? data.sparkline : delivery.sparkline ?? []}/>
         <EvidenceLine label="Delivery % as a multiple of weighted 20D" value={ratio(deliveryShare)}/>
-        <Note>Source: stored NSE cash-market daily data. Weighted averages use the prior 5, 15 or 20 valid regular sessions. Each window excludes the displayed delivery session.</Note>
+        <Note>Source: stored NSE cash-market daily data. These comparison averages use fixed prior 5, 15 or 20 regular-session windows, excluding the displayed price session. Missing sessions stay Pending; older rows do not replace them.</Note>
         {data?.delivery.regular_delivery_observations != null && <Note>NSE quantity available for {data.delivery.official_prior_delivery_observations ?? 0} of {data.delivery.regular_delivery_observations} valid prior sessions. {data.delivery.session_delivery_quantity_source === "ESTIMATED" ? "Session quantity is estimated." : ""}</Note>}
         <EvidenceLine label="20D average turnover" value={ready ? money(data.liquidity.avg_turnover_20d) : unavailable}/>
         <Note>{ready ? data.signal.note : data?.reason}</Note>
-        <EvidenceLine label="5D delivery vs simple 20D average" value={ready ? ratio(data.delivery.five_vs_20d) : unavailable}/>
+        <EvidenceLine label="5D delivery vs weighted 20D average" value={ready ? ratio(data.delivery.five_vs_20d) : unavailable}/>
         <Note>Delivery, price and OBV describe participation; they do not identify institutional buyers or sellers.</Note>
         <Note>Completed flow through {displayResearchDate(ready ? data.data_as_of : delivery.data_through)}{ready && data.price_data_as_of !== data.data_as_of ? ` · Price through ${displayResearchDate(data.price_data_as_of)}` : ''}</Note>
       </div>

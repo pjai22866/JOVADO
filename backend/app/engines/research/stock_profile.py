@@ -90,12 +90,12 @@ def delivery_metrics(df: pd.DataFrame) -> dict:
     """Stock Profile adapter for the shared dated Delivery Snapshot."""
     snapshot = build_delivery_snapshot(df)
     today = snapshot["today_pct"]
-    baseline = snapshot["avg_20d_pct"]
+    baseline = snapshot.get("prior_20d_pct")
     return {
         "today_pct": today,
         "avg_5d": snapshot["avg_5d_pct"],
         "avg_20d": baseline,
-        "shock": bool(today is not None and baseline and today >= baseline * 1.3),
+        "shock": bool(snapshot["vs_own_20d"] is not None and snapshot["vs_own_20d"] >= 1.3),
         "sparkline": snapshot["sparkline"],
         "status": snapshot["status"],
         "data_as_of": snapshot["data_as_of"],
@@ -131,10 +131,10 @@ def get_market_participation(symbol: str) -> dict:
     signal = snapshot["delivery_signal"]
     participation = snapshot["participation"]
     delivery_metrics = {}
-    if snapshot["data_as_of"]:
-        target = pd.Timestamp(snapshot["data_as_of"]).date()
+    if snapshot["price_data_as_of"]:
+        target = pd.Timestamp(snapshot["price_data_as_of"]).date()
         prior = regular_delivery_dates(target)
-        query = select(Price.date, Price.volume, Price.deliv_pct, Price.deliv_qty).where(
+        query = select(Price.date, Price.volume, Price.deliv_pct, Price.deliv_qty, Price.series).where(
             Price.symbol == symbol, Price.date.in_((*prior, target)),
         )
         with engine.connect() as connection:
@@ -154,6 +154,7 @@ def get_market_participation(symbol: str) -> dict:
             "change_20d_pct": price_change,
             "trend": _price_participation_trend(price_change),
         },
+        "settlement": snapshot.get("settlement"),
         "delivery": {
             "today_pct": snapshot["today_pct"],
             "avg_5d_pct": snapshot["avg_5d_pct"],
@@ -361,7 +362,7 @@ def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     # Database drivers return NUMERIC delivery fields as Decimal values.  Cast
     # all OHLCV inputs together before deriving delivery volume, otherwise a
     # Decimal × float calculation fails while an index batch is being built.
-    for column in ("open", "high", "low", "close", "volume", "deliv_pct"):
+    for column in ("open", "high", "low", "close", "volume", "deliv_pct", "deliv_qty"):
         if column in d.columns:
             d[column] = pd.to_numeric(d[column], errors="coerce")
     d["DATE"] = pd.to_datetime(d["DATE"])
@@ -369,12 +370,23 @@ def resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
     has_deliv = "deliv_pct" in d.columns
     if has_deliv:
-        d["deliv_vol"] = d["volume"] * d["deliv_pct"].fillna(0) / 100
+        d["deliv_vol"] = d["volume"] * d["deliv_pct"].where(d["deliv_pct"].between(0, 100)) / 100
+        if "deliv_qty" in d:
+            exact = d["deliv_qty"].where((d["deliv_qty"] >= 0) & (d["deliv_qty"] <= d["volume"]))
+            d["deliv_vol"] = exact.combine_first(d["deliv_vol"])
+        d.loc[d["volume"].isna() | (d["volume"] <= 0), "deliv_vol"] = float("nan")
     out = d.resample(rule).agg(agg).dropna(subset=["close"])
     if has_deliv:
-        deliv_vol_sum = d["deliv_vol"].resample(rule).sum()
+        grouped_delivery = d["deliv_vol"].resample(rule)
+        deliv_vol_sum = grouped_delivery.sum(min_count=1).where(grouped_delivery.count() == grouped_delivery.size())
         vol_sum = d["volume"].resample(rule).sum()
         out["deliv_pct"] = (deliv_vol_sum / vol_sum.replace(0, pd.NA) * 100).reindex(out.index)
+        out["deliv_qty"] = deliv_vol_sum.reindex(out.index)
+        if "series" in d:
+            def period_series(values):
+                unique = set(values.dropna().astype(str))
+                return next(iter(unique)) if len(unique) == 1 and values.notna().all() else "MIXED" if len(unique) > 1 else None
+            out["series"] = d["series"].resample(rule).apply(period_series).reindex(out.index)
     return out.reset_index()
 
 

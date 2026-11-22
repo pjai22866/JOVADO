@@ -1,5 +1,6 @@
 "use client";
 
+import { DeliveryShortlistSection } from "@/components/scan/DeliveryShortlistSection";
 import { ScreenerLibrarySection } from "@/components/scan/ScreenerLibrarySection";
 import { useState } from "react";
 import { ScanSubTabs, type ScanTabLabel } from "@/components/scan/ScanSubTabs";
@@ -21,6 +22,7 @@ export default function ScanPage() {
       <ScanSubTabs activeTab={activeTab} onTabChange={setActiveTab} />
 
       {activeTab === "Screener" && <ScreenerLibrarySection />}
+      {activeTab === "Delivery Shortlist" && <DeliveryShortlistSection />}
       {activeTab === "Scan Hub" && <ScanHubSection />}
       {activeTab === "GCD Cycles" && <GcdCycleSection />}
       {activeTab === "Scanner Workspace" && <ScannerWorkspaceSection />}

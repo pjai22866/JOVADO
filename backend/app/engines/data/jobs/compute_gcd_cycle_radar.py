@@ -48,9 +48,9 @@ def _histories(
         rows = connection.execute(
             text(
                 """
-                SELECT symbol, date, open, high, low, close, volume, deliv_pct
+                SELECT symbol, date, open, high, low, close, volume, deliv_pct, deliv_qty, series
                 FROM (
-                    SELECT p.symbol, p.date, p.open, p.high, p.low, p.close, p.volume, p.deliv_pct,
+                    SELECT p.symbol, p.date, p.open, p.high, p.low, p.close, p.volume, p.deliv_pct, p.deliv_qty, p.series,
                            ROW_NUMBER() OVER (PARTITION BY p.symbol ORDER BY p.date DESC) AS rank_desc
                     FROM india.prices p
                     WHERE p.symbol = ANY(:symbols)

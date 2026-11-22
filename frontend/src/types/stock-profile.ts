@@ -130,6 +130,7 @@ export type MarketParticipationObservation =
   | "UNAVAILABLE";
 
 export interface MarketParticipation {
+  settlement?: { series: string | null; regime: string; data_as_of: string | null; baseline_comparable: boolean; percentage_signal_applicable: boolean; note: string } | null;
   symbol: string;
   status: string;
   reason: string | null;
@@ -583,7 +584,7 @@ export interface AccumulationDistributionDay {
   price_change: number;
   deliv_pct: number;
   vol_ratio: number;
-  deliv_vol_lakhs: number;
+  deliv_vol_lakhs: number | null;
   signal: "Accumulation" | "Distribution" | "Weak Up" | "Weak Down" | "Neutral";
 }
 
@@ -605,7 +606,7 @@ export interface VolumeProfileBin {
   price_high: number;
   price_mid: number;
   total_volume: number;
-  delivery_volume: number;
+  delivery_volume: number | null;
   is_poc: boolean;
   is_current_zone: boolean;
 }
@@ -682,7 +683,7 @@ export interface BreakoutPhaseStats {
   avg_dv: number | null;
   up_days: number;
   total: number;
-  label: "Accumulation" | "Distribution/Weak" | "Neutral" | "—";
+  label: "Accumulation" | "Distribution/Weak" | "Neutral" | "—" | "Not applicable / Pending";
 }
 
 export interface BreakoutRetracementResponse {
@@ -694,7 +695,7 @@ export interface BreakoutRetracementResponse {
     peak_price: number;
   };
   retracement_pct: number;
-  avg_deliv_base: number;
+  avg_deliv_base: number | null;
   phases: {
     pre_10d: BreakoutPhaseStats;
     pre_15d: BreakoutPhaseStats;

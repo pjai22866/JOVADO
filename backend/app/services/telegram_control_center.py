@@ -12,6 +12,9 @@ from app.domains.research_v2.nse_calendar import build_nse_capital_market_calend
 from app.services.market_data_freshness import INDIA_TIME
 
 WORKFLOWS = (
+    ('daily-closing', 'Daily Closing PDF', 'daily-closing', 'MARKET_PULSE_DAILY', ('DAILY_CLOSING_PDF',), 'Market days 20:45 IST; pending-data retries 20:55 / 21:10', 'GENERAL'),
+    ('gcd-monthly', 'GCD Monthly Performance', 'gcd-monthly', 'LOCAL_REPORT', (), 'Month end 21:15 IST; downloadable report, no Telegram send', 'LOCAL_REPORT'),
+    ('delivery', 'Delivery Rotation & Radar', 'delivery-radar', 'MARKET_PULSE_DAILY', ('DELIVERY_RADAR',), 'Market days 21:00 IST; pending-data retries 21:15 / 21:30 / 22:00', 'GENERAL'),
     ('morning', 'Morning Market Pulse', 'morning-market-pulse', 'MARKET_PULSE_DAILY', ('MARKET_PULSE_MAP','MARKET_PULSE_QUEUE','MARKET_PULSE_STALE_STATUS'), 'Market days 08:45 IST', 'GENERAL'),
     ('intraday', 'Live sector rotation', 'intraday-monitor', 'MARKET_PULSE_DAILY', ('INTRADAY_SECTOR_ROTATION',), 'Every 5 minutes in session; changes only', 'GENERAL'),
     ('weekend', 'Weekly GCD planner', 'morning-market-pulse', 'GCD_RESEARCH_AUTOMATION', ('GCD_WEEKEND_PLANNER',), 'Saturday 09:00 IST', 'GENERAL'),
@@ -65,7 +68,12 @@ def next_check(kind: str, now: datetime) -> str | None:
             session=build_nse_capital_market_calendar(day.year).session_for(day)
         except ValueError:
             return None
-        if kind=='weekend':
+        if kind=='gcd-monthly':
+            from calendar import monthrange
+            candidate=datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=21,minute=15) if day.day==monthrange(day.year,day.month)[1] or day.day<=3 else None
+        elif kind=='daily-closing':
+            candidate=next((datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m) for h,m in ((20,45),(20,55),(21,10)) if datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m)>now),None) if session else None
+        elif kind=='weekend':
             candidate=datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=9) if day.weekday()==5 else None
         elif kind=='intraday':
             candidate=max(now+timedelta(minutes=5),session.opens_at+timedelta(minutes=15)) if session else None
@@ -73,6 +81,8 @@ def next_check(kind: str, now: datetime) -> str | None:
         elif kind=='health':
             candidate=max(now+timedelta(minutes=5),datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=8,minute=30))
             if candidate.hour>=21: candidate=None
+        elif kind=='delivery':
+            candidate=next((datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m) for h,m in ((21,0),(21,15),(21,30),(22,0)) if datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m)>now),None) if session else None
         else:
             candidate=datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=8 if kind=='morning' else 18,minute=45) if session else None
             if kind=='seasonality' and day.day<25: candidate=None
@@ -100,6 +110,7 @@ def control_center(db, now: datetime | None = None) -> dict:
         policy=policies.get(policy_key,{})
         events=[d for d in latest_by_category if d['category'] in categories]
         enabled=bool(policy.get('enabled'))
+        if key=='gcd-monthly': enabled=True
         if key=='seasonality': enabled=enabled and bool(policy.get('monthly_plan_enabled'))
         if key=='portfolio': enabled=enabled and bool(portfolio_opt_in)
         destinations=[]
@@ -115,6 +126,7 @@ def control_center(db, now: datetime | None = None) -> dict:
             'Last attempt failed; inspect delivery history.' if last and last['status']=='FAILED' else
             'Delivery recorded; future checks remain conditional on data and qualifying changes.' if last else
             'No delivery proof yet. A loaded schedule alone does not prove a message was sent.')
+        if key=='gcd-monthly': reason='Local downloadable report; no Telegram send. Incomplete recovery is labelled.'
         if key=='portfolio' and not portfolio_opt_in: reason='Unlock a portfolio and explicitly choose one personal receiver to enable weekly sharing.'
         worker=states.get('watchlist-monitor' if key=='setup' else 'worker:'+key)
         if worker and worker.get('checked_at'):

@@ -422,7 +422,7 @@ def _pre_cycle_delivery_context(cycle: dict | None, snapshot: dict) -> dict:
             "avg_5d_pct": None, "avg_15d_pct": None, "avg_20d_pct": None,
             "five_vs_20d": None, "fifteen_vs_20d": None, "above_baseline_days_15": None,
         }
-    if snapshot["observations"] < 20:
+    if snapshot["observations"] < 20 or snapshot["five_vs_20d"] is None or snapshot["fifteen_vs_20d"] is None:
         return {
             "status": "UNAVAILABLE", "signal": "UNAVAILABLE", "reason": "At least 20 delivery observations are needed for a pre-cycle baseline.",
             "avg_5d_pct": None, "avg_15d_pct": None, "avg_20d_pct": None,
@@ -491,6 +491,11 @@ def _participation_context(history: pd.DataFrame, cycle: dict | None = None, *, 
             "trend": snapshot["baseline_trend"],
             "reason": snapshot["reason"],
         }
+
+    delivery["settlement"] = snapshot.get("settlement")
+    if (snapshot.get("settlement") or {}).get("regime") == "T2T":
+        delivery["trend"] = "NOT_APPLICABLE"
+        delivery["reason"] = snapshot["settlement"]["note"]
 
     return {
         "delivery": delivery,

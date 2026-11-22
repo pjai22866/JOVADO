@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from app.engines.indicators.obv import obv as compute_obv
+from app.domains.delivery_windows import dated_delivery_frame, weighted_frame_average, percentage_signal_allowed
 
 _CACHE: dict[str, dict] = {}
 _TTL_SECONDS = 1800
@@ -121,10 +122,10 @@ def build_verdict(df: pd.DataFrame, label: str = "Daily") -> dict | None:
             factors["OBV"] = "neutral"
 
         # Delivery % trend (+/-2)
-        ddf = df.dropna(subset=["deliv_pct"]) if "deliv_pct" in df.columns else pd.DataFrame()
-        if len(ddf) >= 15:
-            d_rec = float(ddf["deliv_pct"].tail(5).mean())
-            d_prior = float(ddf["deliv_pct"].iloc[-20:-5].mean() if len(ddf) >= 20 else ddf["deliv_pct"].iloc[:-5].mean())
+        ddf = (df.copy() if label == "Weekly" else dated_delivery_frame(df)) if "deliv_pct" in df.columns else pd.DataFrame()
+        d_rec = weighted_frame_average(ddf.tail(5), 5, regular=False) if len(ddf) >= 20 else None
+        d_prior = weighted_frame_average(ddf.iloc[-20:-5], 15, regular=False) if len(ddf) >= 20 else None
+        if d_rec is not None and d_prior is not None and percentage_signal_allowed(ddf, regular=label != "Weekly"):
             if d_rec > d_prior * 1.05:
                 score += 2
                 factors["Delivery"] = "pass"
@@ -239,19 +240,8 @@ def _resample_weekly(daily_df: pd.DataFrame) -> pd.DataFrame:
     """Friday-anchored weekly OHLCV with deliv_pct as a volume-weighted
     average (not a naive mean) — matches the live UI's version, not the
     simpler Telegram-bot extraction which used .agg({"deliv_pct": "mean"})."""
-    d = daily_df.copy()
-    d["DATE"] = pd.to_datetime(d["DATE"])
-    d = d.set_index("DATE")
-    has_deliv = "deliv_pct" in d.columns
-    if has_deliv:
-        d["deliv_vol"] = d["volume"] * d["deliv_pct"].fillna(0) / 100
-    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
-    if has_deliv:
-        agg["deliv_vol"] = "sum"
-    out = d.resample("W-FRI").agg(agg).dropna(subset=["close"])
-    if has_deliv:
-        out["deliv_pct"] = (out["deliv_vol"] / out["volume"] * 100).clip(0, 100)
-    return out.reset_index()
+    from app.engines.research.stock_profile import resample_ohlcv
+    return resample_ohlcv(daily_df, "W-FRI")
 
 
 def get_legacy_verdict(symbol: str, df: pd.DataFrame) -> dict:

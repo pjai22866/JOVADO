@@ -294,7 +294,7 @@ def _daily_delivery_results(db, condition, index_name, as_of=None):
     names = dict(db.execute(select(NseSymbol.symbol, NseSymbol.name)).all())
     prices = defaultdict(dict)
     regular_dates = regular_delivery_dates(target)
-    query = select(Price.symbol, Price.date, Price.close, Price.volume, Price.deliv_pct, Price.deliv_qty).where(
+    query = select(Price.symbol, Price.date, Price.close, Price.volume, Price.deliv_pct, Price.deliv_qty, Price.series).where(
         Price.symbol.in_(symbols), Price.date.in_(set(dates) | set(regular_dates)),
     )
     for row in db.execute(query).yield_per(5000):
@@ -1004,3 +1004,12 @@ def custom_daily_results(settings: CustomDaily, db: Session = Depends(get_db)):
     return {'as_of_date': expected, 'expected_date': expected, 'latest_stored_date': stored, 'reason': None,
             'rows': rows, 'coverage': {'total': len(rows), 'evaluated': len(rows) - missing,
                                        'needs_data': missing, 'matches': sum(row['status'] == 'MATCH' for row in rows)}}
+
+
+@router.get('/delivery-shortlist')
+def delivery_shortlist(index_name: str | None = None, refresh: bool = False, db: Session = Depends(get_db)):
+    from app.services.delivery_shortlist import get_delivery_shortlist
+    try:
+        return get_delivery_shortlist(db,index_name,refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=422,detail=str(exc)) from exc

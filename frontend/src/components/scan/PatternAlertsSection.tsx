@@ -146,12 +146,14 @@ export function PatternAlertsSection() {
         </div>
       )}
 
+      {data.calculation_note && <p className="text-xs" style={{ color: "var(--text-secondary)" }}>{data.calculation_note}</p>}
       <GlassCard>
         <h3 className="mb-4 font-[family-name:var(--font-heading)] text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
           All qualifying alerts
         </h3>
         <PatternAlertsTable rows={data.tier1} />
       </GlassCard>
+      {!!data.legacy_reference?.length && <details className="rounded-xl border p-4" style={{ borderColor: "var(--border)" }}><summary className="cursor-pointer text-sm" style={{ color: "var(--text-secondary)" }}>Earlier calculation reference · {data.legacy_reference.length} records</summary><p className="my-3 text-xs" style={{ color: "var(--text-secondary)" }}>These historical records used the previous calculation. They are retained for review and are not current weighted-delivery confirmations.</p><PatternAlertsTable rows={data.legacy_reference} /></details>}
     </div>
   );
 }

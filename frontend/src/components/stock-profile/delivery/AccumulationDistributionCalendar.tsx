@@ -129,7 +129,7 @@ export function AccumulationDistributionCalendar({ days }: { days: AccumulationD
           <div>
             <div style={{ color: "var(--text-secondary)" }}>Deliv Vol</div>
             <div className="font-medium tabular-nums" style={{ color: "var(--text-primary)" }}>
-              {active.deliv_vol_lakhs.toFixed(1)}L
+              {active.deliv_vol_lakhs == null ? "Unavailable" : `${active.deliv_vol_lakhs.toFixed(1)}L`}
             </div>
           </div>
         </div>

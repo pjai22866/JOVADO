@@ -53,9 +53,9 @@ def _load_histories(symbols: list[str], source_through: date) -> dict[str, pd.Da
         rows = connection.execute(
             text(
                 """
-                SELECT symbol, date, open, high, low, close, volume, deliv_pct
+                SELECT symbol, date, open, high, low, close, volume, deliv_pct, deliv_qty, series
                 FROM (
-                    SELECT symbol, date, open, high, low, close, volume, deliv_pct,
+                    SELECT symbol, date, open, high, low, close, volume, deliv_pct, deliv_qty, series,
                            ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS row_number
                     FROM india.prices
                     WHERE symbol = ANY(:symbols) AND date <= :source_through

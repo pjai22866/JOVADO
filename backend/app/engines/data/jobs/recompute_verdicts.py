@@ -65,7 +65,7 @@ def recompute_all_verdicts() -> dict:
             if "error" in result:
                 skipped += 1
                 continue
-            upsert_verdict(symbol, result)
+            upsert_verdict(symbol, result, as_of_date=pd.Timestamp(df["DATE"].iloc[-1]).date())
             ok += 1
         except Exception:
             logger.exception("verdict recompute failed for %s", symbol)

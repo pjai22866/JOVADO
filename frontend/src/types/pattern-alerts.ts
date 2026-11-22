@@ -28,6 +28,9 @@ export interface PatternAlertRow {
 }
 
 export interface PatternAlertsResponse {
+  legacy_reference?: PatternAlertRow[];
+  calculation_note?: string;
+  engine_version?: string;
   as_of_date: string | null;
   available_dates: string[];
   tier1: PatternAlertRow[];

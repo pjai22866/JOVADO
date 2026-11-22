@@ -1,5 +1,6 @@
 """Delivery rules over the canonical NSE end-of-day cash series."""
 from dataclasses import dataclass
+from app.domains.delivery_settlement import delivery_regime, comparable_delivery_regime, T2T_SERIES
 from decimal import Decimal
 from functools import lru_cache
 from typing import Callable
@@ -48,7 +49,7 @@ DELIVERY_CONDITIONS = {
                           f"Delivery is at most {LOW_DELIVERY}% of traded shares.",
                           ("delivery_pct",), lambda m: m["delivery_pct"] <= LOW_DELIVERY),
         DeliveryCondition("quantity_spike", "Delivery Quantity Spike", "Delivery Activity",
-                          f"Estimated delivery quantity is at least {QUANTITY_SPIKE}× its previous 20-session average.",
+                          f"Delivery quantity is at least {QUANTITY_SPIKE}× its previous 20-session average.",
                           ("quantity_ratio",), lambda m: m["quantity_ratio"] >= QUANTITY_SPIKE),
         DeliveryCondition("high_volume_high_delivery", "High Vol + High Delivery", "Volume & Delivery",
                           f"Volume is at least {HIGH_VOLUME}× its previous 20-session average and delivery is at least {HIGH_DELIVERY}%.",
@@ -114,7 +115,8 @@ def _close(row):
 
 
 def _volume(row):
-    return row.volume if row is not None and row.volume is not None and row.volume > 0 else None
+    value = _decimal(row.volume) if row is not None else None
+    return value if value is not None and value > 0 else None
 
 
 def _delivery(row):
@@ -126,11 +128,12 @@ def _deliverable_quantity(row):
     volume = _volume(row)
     if volume is None:
         return None, False
-    quantity = getattr(row, "deliv_qty", None)
+    quantity = _decimal(getattr(row, "deliv_qty", None))
     if quantity is not None and 0 <= quantity <= volume:
         return Decimal(quantity), True
     pct = _delivery(row)
     return (volume * pct / 100 if pct is not None else None), False
+
 
 
 def _average(values, length):
@@ -156,37 +159,52 @@ def regular_delivery_dates(target):
         return ()
 
 
+def weighted_delivery_average(rows, window):
+    """Fixed session window; prefer exact shares and never skip a hole."""
+    recent = list(rows)[-window:]
+    if len(recent) != window or not comparable_delivery_regime(recent):
+        return None
+    quantities = [_deliverable_quantity(row)[0] for row in recent]
+    volumes = [_volume(row) for row in recent]
+    if any(q is None or v is None for q, v in zip(quantities, volumes)):
+        return None
+    return sum(quantities, Decimal(0)) * 100 / sum(volumes, Decimal(0))
+
+
 def regular_delivery_metrics(latest, prior_rows):
     """Use the same prior regular sessions for each weighted delivery window."""
+    # Preserve calendar slots: an unpublished session is not an older observation.
+    rows = list(prior_rows)[-20:]
     observations = []
-    for row in prior_rows:
+    for row in rows:
         quantity, exact = _deliverable_quantity(row)
-        if quantity is not None:
-            observations.append((row.volume, quantity, exact))
-    observations = observations[-20:]
+        observations.append((_volume(row), quantity, exact))
     weighted = {}
-    for window in (5, 15, 20):
-        weighted[f"weighted_delivery_{window}"] = None
-        if len(observations) >= window:
-            recent = observations[-window:]
-            weighted[f"weighted_delivery_{window}"] = sum(q for _, q, _ in recent) * 100 / sum(v for v, _, _ in recent)
+    for window in (5, 10, 15, 20):
+        weighted[f"weighted_delivery_{window}"] = weighted_delivery_average(rows, window)
     pct = _delivery(latest)
     volume = _volume(latest)
     quantity, exact = _deliverable_quantity(latest)
     baseline = weighted["weighted_delivery_20"]
+    regime_comparable = comparable_delivery_regime([*rows, latest]) and not (latest is not None and hasattr(latest,"series") and delivery_regime(latest)=="UNKNOWN")
     avg_quantity = avg_volume = None
-    if len(observations) == 20:
-        total_volume = sum(v for v, _, _ in observations)
-        avg_volume = Decimal(total_volume) / 20
-        avg_quantity = sum(q for _, q, _ in observations) / 20
+    if len(observations) == 20 and regime_comparable:
+        if all(v is not None for v, _, _ in observations):
+            avg_volume = sum(v for v, _, _ in observations) / 20
+        if all(q is not None for _, q, _ in observations):
+            avg_quantity = sum(q for _, q, _ in observations) / 20
     return {
         **weighted,
-        "regular_delivery_observations": len(observations),
+        "regular_delivery_observations": sum(q is not None for _, q, _ in observations),
         "official_prior_delivery_observations": sum(exact for _, _, exact in observations),
         "session_delivery_quantity": quantity,
         "session_delivery_quantity_source": ("NSE" if exact else "ESTIMATED") if quantity is not None else None,
         "regular_average_volume": avg_volume,
-        "delivery_pct_ratio": _ratio(pct, baseline),
+        "regular_average_quantity": avg_quantity,
+        "delivery_regime": delivery_regime(latest),
+        "series": getattr(latest, "series", None) if latest is not None else None,
+        "regime_comparable": regime_comparable,
+        "delivery_pct_ratio": _ratio(pct, baseline) if delivery_regime(latest) != "T2T" and regime_comparable else None,
         "regular_quantity_ratio": _ratio(quantity, avg_quantity),
         "regular_volume_ratio": _ratio(volume, avg_volume),
     }
@@ -219,16 +237,26 @@ def evaluate_delivery(condition, rows, *, regular_history=(), regular_signal_ses
         "delivery_pct": delivery[-1],
         "volume": volumes[-1],
         "delivery_quantity": _deliverable_quantity(latest)[0],
-        "avg_delivery_5": _average(delivery[-6:-1], 5),
-        "avg_delivery_20": _average(delivery[-21:-1], 20),
+        "avg_delivery_5": None,
+        "avg_delivery_20": None,
         "volume_ratio": _ratio(volumes[-1], _average(volumes[-21:-1], 20)),
-        "quantity_ratio": _ratio(quantities[-1], _average(quantities[-21:-1], 20)),
+        "quantity_ratio": None,
         "rising_3": rising,
     }
     metrics.update(regular_delivery_metrics(latest, regular_history))
+    metrics["avg_delivery_5"] = metrics["weighted_delivery_5"]
+    metrics["avg_delivery_20"] = metrics["weighted_delivery_20"]
+    metrics["quantity_ratio"] = metrics["regular_quantity_ratio"]
+    percentage_rule = condition.id not in {"quantity_spike", "stockezee_quantity_spike"}
     missing = [INPUT_LABELS[key] for key in condition.required if metrics[key] is None]
     status = "DATA_REQUIRED" if missing else "MATCH" if condition.matches(metrics) else "NO_MATCH"
     reason = f"Missing {', '.join(missing)}." if missing else None
+    if percentage_rule and latest is not None and hasattr(latest,"series") and delivery_regime(latest) == "UNKNOWN":
+        status, reason = "DATA_REQUIRED", "Dated NSE settlement series is unavailable; percentage-strength confirmation is pending."
+    elif percentage_rule and delivery_regime(latest) == "T2T":
+        status, reason = "DATA_REQUIRED", "T2T mandatory delivery: percentage-based accumulation filters are not applicable; inspect quantity and volume."
+    elif percentage_rule and not metrics["regime_comparable"]:
+        status, reason = "DATA_REQUIRED", "Delivery settlement series changed or T2T history is incomplete; comparable baseline pending."
     return {
         **{key: float(value) if isinstance(value, Decimal) else value for key, value in metrics.items() if key != "rising_3"},
         "recent_delivery": [float(value) if value is not None else None for value in recent],

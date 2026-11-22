@@ -5,11 +5,12 @@ from datetime import date, timedelta
 import pandas as pd
 
 from app.engines.research.delivery_snapshot import build_delivery_snapshot
+from app.domains.technical_screener.delivery import regular_delivery_dates
 
 
 def _history(delivery: list[float], *, last_delivery_date: date | None = None) -> pd.DataFrame:
     start = date(2026, 9, 1)
-    dates = [start + timedelta(days=index) for index in range(len(delivery))]
+    dates = list(regular_delivery_dates(date(2026, 11, 20)))[-len(delivery):]
     if last_delivery_date is not None:
         dates[-1] = last_delivery_date
     return pd.DataFrame({
@@ -88,3 +89,38 @@ def test_snapshot_normalises_mixed_numeric_values_before_calculating_obv() -> No
 
     assert snapshot["status"] == "READY"
     assert snapshot["obv"]["trend"] == "RISING"
+
+
+def test_snapshot_weights_exact_quantity_and_preserves_missing_calendar_slots():
+    history = _history([50.0] * 21)
+    history["deliv_qty"] = history["volume"] * .25
+    snapshot = build_delivery_snapshot(history)
+    assert snapshot["avg_5d_pct"] == 25
+    assert snapshot["today_pct"] == 50
+    assert snapshot["quantity_source"] == "NSE"
+    assert snapshot["vs_own_20d"] == 2
+    history = history.drop(index=18)
+    missing = build_delivery_snapshot(history)
+    assert missing["avg_5d_pct"] is None
+    assert missing["short_trend"] == "INSUFFICIENT_HISTORY"
+
+
+def test_weighted_percentage_is_ratio_of_totals_not_mean_of_percentages():
+    history = _history([50.0] * 21)
+    history.loc[16:20, "volume"] = [1000, 9000, 1000, 1000, 1000]
+    history.loc[16:20, "deliv_pct"] = [80, 20, 50, 50, 50]
+    snapshot = build_delivery_snapshot(history)
+    assert snapshot["avg_5d_pct"] == round(100 * (800 + 1800 + 500 * 3) / 13000, 2)
+    assert snapshot["quantity_source"] == "ESTIMATED"
+
+
+def test_weekly_resampling_prefers_exact_quantity_and_does_not_zero_missing_delivery():
+    from app.engines.research.stock_profile import resample_ohlcv
+    history = _history([50.0] * 21)
+    history["deliv_qty"] = history["volume"] * .25
+    weekly = resample_ohlcv(history, "W-FRI")
+    assert weekly["deliv_pct"].dropna().eq(25).all()
+    last_date = history.iloc[-1]["DATE"]
+    history.loc[len(history)-1, ["deliv_qty", "deliv_pct"]] = float("nan")
+    weekly = resample_ohlcv(history, "W-FRI")
+    assert pd.isna(weekly.iloc[-1]["deliv_pct"])

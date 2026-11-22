@@ -32,7 +32,7 @@ def test_volume_and_delivery_filter_uses_the_weighted_regular_session_baseline()
     rule = DELIVERY_CONDITIONS["high_volume_below_20d"]
     latest = price(45, 400)
     result = evaluate_delivery(rule, [*prior, latest], regular_history=prior)
-    assert result["avg_delivery_20"] == 58
+    assert result["avg_delivery_20"] == 40
     assert result["weighted_delivery_20"] == 40
     assert result["status"] == "NO_MATCH"
     assert evaluate_delivery(rule, [*prior, latest], regular_history=prior[1:])["status"] == "DATA_REQUIRED"
@@ -49,7 +49,7 @@ def test_missing_session_is_not_skipped_or_made_zero():
 
 def test_averages_exclude_latest_and_equality_is_not_rising():
     rows = [price(40)] * 20 + [price(41)]
-    result = evaluate_delivery(DELIVERY_CONDITIONS["above_20d"], rows)
+    result = evaluate_delivery(DELIVERY_CONDITIONS["above_20d"], rows, regular_history=rows[:-1])
     assert result["avg_delivery_20"] == 40
     assert result["status"] == "MATCH"
     rows = [price(30), price(40), price(40), price(50)]
@@ -85,12 +85,12 @@ def test_short_weighted_windows_exclude_signal_session_and_require_their_own_his
     prior = [price(20)] * 10 + [price(80)] * 4 + [None, price(20, 600)]
     latest = price(45, 3000)
     metrics = regular_delivery_metrics(latest, prior)
-    assert metrics["weighted_delivery_5"] == 44
-    assert metrics["weighted_delivery_15"] == 32
+    assert metrics["weighted_delivery_5"] is None
+    assert metrics["weighted_delivery_15"] is None
     assert metrics["weighted_delivery_20"] is None
     assert metrics["regular_delivery_observations"] == 15
     rule = DELIVERY_CONDITIONS["above_5d"]
-    assert evaluate_delivery(rule, [*prior, latest], regular_history=prior)["status"] == "MATCH"
+    assert evaluate_delivery(rule, [*prior, latest], regular_history=prior)["status"] == "DATA_REQUIRED"
     assert evaluate_delivery(rule, [latest], regular_history=prior[-4:])["status"] == "DATA_REQUIRED"
 
 

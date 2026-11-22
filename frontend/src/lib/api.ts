@@ -1108,3 +1108,10 @@ export function getFinancialHealth(symbol:string,sourceId?:string):Promise<Finan
   const query=sourceId?`?source_id=${encodeURIComponent(sourceId)}`:"";
   return apiFetch(`/api/research/stock-profile/${encodeURIComponent(symbol)}/financial-health${query}`);
 }
+
+export function getDeliveryShortlist(indexName = "", refresh = false, signal?: AbortSignal): Promise<import("@/types/delivery-shortlist").DeliveryShortlistResponse> {
+  const query = new URLSearchParams();
+  if (indexName) query.set("index_name", indexName);
+  if (refresh) query.set("refresh", "true");
+  return apiFetch(`/api/technical-screener/delivery-shortlist${query.size ? `?${query}` : ""}`, { signal });
+}

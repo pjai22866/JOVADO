@@ -12,24 +12,25 @@ from typing import Literal
 
 import pandas as pd
 
-from app.engines.research.stock_profile import fmt_date
+from app.engines.research.stock_profile import fmt_date, resample_ohlcv
+from app.domains.delivery_windows import weighted_frame_average, quantity_series, dated_delivery_frame, percentage_signal_allowed
 
 
 def _phase_stats(df_slice: pd.DataFrame) -> dict:
     if len(df_slice) == 0:
         return {"avg_deliv": None, "avg_dv": None, "up_days": 0, "total": 0}
-    dv = df_slice["volume"] * df_slice["deliv_pct"] / 100
+    dv = quantity_series(df_slice)
     up = (df_slice["close"] >= df_slice["open"]).sum()
     return {
-        "avg_deliv": round(float(df_slice["deliv_pct"].mean()), 1),
-        "avg_dv": round(float(dv.mean()) / 1e5, 1),
+        "avg_deliv": weighted_frame_average(df_slice, regular=False),
+        "avg_dv": round(float(dv.mean()) / 1e5, 1) if dv.notna().all() else None,
         "up_days": int(up),
         "total": len(df_slice),
     }
 
 
 def _phase_label(stats: dict, base_avg: float) -> str:
-    if stats["avg_deliv"] is None:
+    if stats["avg_deliv"] is None or base_avg is None:
         return "—"
     if stats["avg_deliv"] >= base_avg * 1.10:
         return "Accumulation"
@@ -41,26 +42,17 @@ def _phase_label(stats: dict, base_avg: float) -> str:
 def detect_breakout_retracement(df: pd.DataFrame, timeframe: Literal["daily", "weekly"] = "daily") -> dict:
     is_weekly = timeframe == "weekly"
 
+    columns = [name for name in ("DATE", "open", "close", "high", "low", "volume", "deliv_pct", "deliv_qty", "series") if name in df]
     if is_weekly:
-        base = df[["DATE", "open", "close", "high", "low", "volume", "deliv_pct"]].tail(252).copy()
-        base = base.dropna(subset=["deliv_pct"])
+        deliv = resample_ohlcv(df[columns].tail(252), "W-FRI")
         min_bars = 8
-        if len(base) > 0:
-            base["deliv_vol"] = base["volume"] * base["deliv_pct"] / 100
-            base["DATE"] = pd.to_datetime(base["DATE"])
-            base = base.set_index("DATE").sort_index()
-            wk = base.resample("W-FRI").agg({
-                "open": "first", "high": "max", "low": "min", "close": "last",
-                "volume": "sum", "deliv_vol": "sum",
-            }).dropna(subset=["close"])
-            wk["deliv_pct"] = (wk["deliv_vol"] / wk["volume"] * 100).round(1)
-            deliv = wk.reset_index()
-        else:
-            deliv = pd.DataFrame()
     else:
-        rd_df = df[["DATE", "open", "close", "high", "low", "volume", "deliv_pct"]].tail(60).copy()
-        deliv = rd_df.dropna(subset=["deliv_pct"]).copy()
+        deliv = dated_delivery_frame(df[columns]).tail(60)
         min_bars = 20
+    # Keep holes in the dated window rather than treating missing sessions as
+    # older consecutive observations. Price-only chart rows remain available.
+    if deliv.empty or deliv["close"].isna().any():
+        return {"status": "PENDING", "error": "Incomplete dated price window for breakout comparison.", "timeframe": timeframe}
 
     if len(deliv) < min_bars:
         return {"error": f"Need at least {min_bars} {'weeks' if is_weekly else 'days'} of delivery data.", "timeframe": timeframe}
@@ -85,7 +77,8 @@ def detect_breakout_retracement(df: pd.DataFrame, timeframe: Literal["daily", "w
     retr_pct = ((peak_price - cur_price) / (peak_price - bo_price) * 100) if peak_price != bo_price else 0
 
     # 2. Phase windows.
-    avg_deliv_base = float(deliv["deliv_pct"].mean())
+    avg_deliv_base = weighted_frame_average(deliv, regular=False)
+    percentage_applicable = percentage_signal_allowed(deliv, regular=False)
     pre10 = deliv.iloc[max(0, bo_start_i - 10):bo_start_i]
     pre15 = deliv.iloc[max(0, bo_start_i - 15):bo_start_i]
     pre20 = deliv.iloc[max(0, bo_start_i - 20):bo_start_i]
@@ -104,11 +97,16 @@ def detect_breakout_retracement(df: pd.DataFrame, timeframe: Literal["daily", "w
     }
 
     # 3. Combined verdict — exact 5-way if/elif chain from the original.
-    pre_accum = bool(s10["avg_deliv"] and s10["avg_deliv"] >= avg_deliv_base * 1.08)
-    retr_accum = bool(sr["avg_deliv"] and sr["avg_deliv"] >= avg_deliv_base * 1.05)
-    retr_dist = bool(sr["avg_deliv"] and sr["avg_deliv"] <= avg_deliv_base * 0.92)
+    pre_accum = bool(percentage_applicable and avg_deliv_base is not None and s10["avg_deliv"] is not None and s10["avg_deliv"] >= avg_deliv_base * 1.08)
+    retr_accum = bool(percentage_applicable and avg_deliv_base is not None and sr["avg_deliv"] is not None and sr["avg_deliv"] >= avg_deliv_base * 1.05)
+    retr_dist = bool(percentage_applicable and avg_deliv_base is not None and sr["avg_deliv"] is not None and sr["avg_deliv"] <= avg_deliv_base * 0.92)
 
-    if pre_accum and retr_accum:
+    if not percentage_applicable or avg_deliv_base is None:
+        verdict_label = "DELIVERY CONFIRMATION NOT APPLICABLE / PENDING"
+        verdict_detail = "T2T, settlement-series changes or incomplete delivery history: review quantity, volume and price without a delivery-percentage accumulation signal."
+        for phase in phases.values():
+            phase["label"] = "Not applicable / Pending"
+    elif pre_accum and retr_accum:
         verdict_label = "HIGH-CONVICTION SETUP"
         verdict_detail = "Elevated delivery participation before the breakout and during the retracement. Confirm with price structure and volume."
     elif pre_accum and not retr_dist:
@@ -142,7 +140,7 @@ def detect_breakout_retracement(df: pd.DataFrame, timeframe: Literal["daily", "w
             "high": round(float(row["high"]), 2),
             "low": round(float(row["low"]), 2),
             "close": round(float(row["close"]), 2),
-            "deliv_pct": round(float(row["deliv_pct"]), 2),
+            "deliv_pct": round(float(row["deliv_pct"]), 2) if pd.notna(row["deliv_pct"]) else None,
             "phase": phase,
         })
 
@@ -155,7 +153,7 @@ def detect_breakout_retracement(df: pd.DataFrame, timeframe: Literal["daily", "w
             "peak_price": round(peak_price, 2),
         },
         "retracement_pct": round(float(retr_pct), 2),
-        "avg_deliv_base": round(avg_deliv_base, 2),
+        "avg_deliv_base": round(avg_deliv_base, 2) if avg_deliv_base is not None else None,
         "phases": phases,
         "verdict": {"label": verdict_label, "detail": verdict_detail},
         "chart_series": chart_series,

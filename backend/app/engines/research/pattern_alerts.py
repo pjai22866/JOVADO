@@ -43,10 +43,11 @@ from app.engines.research.candle_similarity import (
 )
 from app.engines.research.stock_profile import load_price_history
 from app.engines.smart_engine.cache import _json_safe
+from app.domains.delivery_windows import dated_delivery_frame, rolling_delivery_baseline, percentage_signal_allowed
 
 logger = logging.getLogger(__name__)
 
-PATTERN_ALERT_ENGINE_VERSION = "1.0.0-quantora-1"
+PATTERN_ALERT_ENGINE_VERSION = "2.0.0-weighted-delivery-t2t"
 
 MIN_HISTORY_DAYS = 21
 # Same 20-day trailing window already used throughout this codebase for
@@ -69,7 +70,7 @@ def _load_universe_snapshot() -> pd.DataFrame:
     cross-sectional ranking step (this alone is ~2s for ~3,300 rows x
     3,195 symbols, vs. minutes if done per-symbol)."""
     with engine.connect() as con:
-        return pd.read_sql(text("SELECT symbol, date, deliv_pct, volume FROM india.prices ORDER BY symbol, date"), con)
+        return pd.read_sql(text("SELECT symbol, date, deliv_pct, deliv_qty, volume, series FROM india.prices WHERE date >= (SELECT MAX(date) FROM india.prices) - 100 ORDER BY symbol, date"), con)
 
 
 def compute_qualifying_symbols(percentile: float = QUALIFY_PERCENTILE) -> pd.DataFrame:
@@ -93,25 +94,29 @@ def compute_qualifying_symbols(percentile: float = QUALIFY_PERCENTILE) -> pd.Dat
 
     rows = []
     for sym, g in raw.groupby("symbol", sort=False):
-        g = g.dropna(subset=["deliv_pct"])
+        g = dated_delivery_frame(g)
         if len(g) < MIN_HISTORY_DAYS:
             continue
         # A symbol whose latest row isn't from the universe's most recent
         # trading day is stale (delisted, suspended, feed gap) — its
         # "latest" delivery% is old news, not something that newly
         # qualified today.
-        if g.iloc[-1]["date"] != latest_trading_date:
+        if pd.Timestamp(g.iloc[-1]["DATE"]).date() != pd.Timestamp(latest_trading_date).date():
             continue
         avg20_vol = g["volume"].tail(20).mean()
         if avg20_vol < MIN_AVG_VOLUME_20D:
             continue
         today = g.iloc[-1]
-        avg20_deliv = g["deliv_pct"].tail(21).iloc[:-1].mean()
-        shock_ratio = float(today["deliv_pct"]) / avg20_deliv if avg20_deliv > 0 else 0.0
+        if not percentage_signal_allowed(g):
+            continue
+        avg20_deliv = rolling_delivery_baseline(g).iloc[-1]
+        if pd.isna(avg20_deliv) or avg20_deliv <= 0 or pd.isna(today["deliv_pct"]):
+            continue
+        shock_ratio = float(today["deliv_pct"]) / avg20_deliv
         rows.append(
             {
                 "symbol": sym,
-                "date": today["date"],
+                "date": pd.Timestamp(today["DATE"]).date(),
                 "deliv_pct": float(today["deliv_pct"]),
                 "shock_ratio": shock_ratio,
             }
@@ -380,7 +385,7 @@ def get_pattern_alerts_page(
                 f"""
                 SELECT symbol, trigger_type, shock_ratio, delivery_pct, match_date,
                        distance, return_5d, return_10d, return_20d, max_drawdown_10d,
-                       breakout_10d, close, sma_50, sma_200, tier
+                       breakout_10d, close, sma_50, sma_200, tier, engine_version
                 FROM india.pattern_alerts
                 WHERE as_of_date = :d {where_extra}
                 ORDER BY return_20d DESC NULLS LAST
@@ -414,12 +419,17 @@ def get_pattern_alerts_page(
             },
         }
 
-    tier1 = [_row_to_alert(r) for r in rows if r["tier"] == 1]
-    tier2 = [_row_to_alert(r) for r in rows if r["tier"] == 2]
+    current = [r for r in rows if r["engine_version"] == PATTERN_ALERT_ENGINE_VERSION]
+    legacy = [r for r in rows if r["engine_version"] != PATTERN_ALERT_ENGINE_VERSION]
+    tier1 = [_row_to_alert(r) for r in current if r["tier"] == 1]
+    tier2 = [_row_to_alert(r) for r in current if r["tier"] == 2]
 
     return {
         "as_of_date": selected.isoformat(),
         "available_dates": [d.isoformat() for d in dates],
         "tier1": tier1,
         "tier2": tier2,
+        "engine_version": PATTERN_ALERT_ENGINE_VERSION,
+        "legacy_reference": [_row_to_alert(r) for r in legacy],
+        "calculation_note": "Earlier-calculation records are retained separately for reference; current alerts use weighted delivery with T2T safeguards.",
     }

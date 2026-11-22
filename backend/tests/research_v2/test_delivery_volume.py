@@ -233,7 +233,7 @@ def test_api_is_deterministic_and_never_returns_confidence_or_trade_authorizatio
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["engine_version"] == "jovado-delivery-volume-1.1.0"
+    assert payload["engine_version"] == "tradon-delivery-volume-1.2.0-weighted-t2t"
     serialized = str(payload).lower()
     assert "score" not in serialized and "confidence" not in serialized
     assert payload["trade_authorization"] is False
@@ -246,3 +246,36 @@ def test_clean_room_delivery_volume_module_has_no_legacy_import() -> None:
     ).read_text(encoding="utf-8")
     assert "app.engines" not in source
     assert "app.domains.chart_intelligence" not in source
+
+
+def test_canonical_delivery_preserves_a_missing_session_instead_of_older_substitution():
+    canonical = snapshot({timeframe: [100.0] * 30 for timeframe in TIMEFRAME_ORDER})
+    delivery = _delivery(canonical, [40.0] * 30)
+    observations = delivery.observations
+    delivery = delivery.model_copy(update={"observations": (*observations[:-4], *observations[-3:])})
+    report = analyze_delivery_volume(canonical, delivery)
+    assert report.delivery.status == DataStatus.INSUFFICIENT_DATA
+    assert report.delivery.relative_delivery is None
+    assert "delivery_calendar_gap" in report.delivery.quality_flags
+
+
+def test_canonical_t2t_never_turns_forced_delivery_into_accumulation():
+    canonical = snapshot({timeframe: [100.0] * 25 for timeframe in TIMEFRAME_ORDER})
+    delivery = _delivery(canonical, [50.0] * 24 + [100.0])
+    delivery = delivery.model_copy(update={"settlement_series": "BE", "settlement_as_of": delivery.observations[-1].trading_date})
+    report = analyze_delivery_volume(canonical, delivery)
+    assert report.delivery.status == DataStatus.UNAVAILABLE
+    assert report.delivery.percentage_signal_applicable is False
+    assert report.delivery.relative_delivery is None
+    assert report.delivery.participation is None
+    assert "T2T" in report.delivery.reason
+    assert all(item.status == DataStatus.READY for item in report.volume_timeframes)
+
+
+def test_canonical_settlement_switch_marks_baseline_pending():
+    canonical = snapshot({timeframe: [100.0] * 25 for timeframe in TIMEFRAME_ORDER})
+    delivery = _delivery(canonical, [50.0] * 25)
+    observations = [item.model_copy(update={"settlement_series": "BE" if index == 20 else "EQ"}) for index,item in enumerate(delivery.observations)]
+    report = analyze_delivery_volume(canonical, delivery.model_copy(update={"observations": tuple(observations)}))
+    assert report.delivery.status == DataStatus.INSUFFICIENT_DATA
+    assert report.delivery.relative_delivery is None

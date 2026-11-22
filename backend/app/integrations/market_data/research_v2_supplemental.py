@@ -226,11 +226,11 @@ def _build_delivery(snapshot: CanonicalMarketSnapshot, db: Session, now: datetim
         return _empty_delivery(snapshot, now, DataStatus.UNAVAILABLE, "canonical Daily candles are unavailable for alignment")
     first_date = daily.confirmed_candles[max(0, len(daily.confirmed_candles) - 260)].trading_date
     rows = db.execute(
-        select(Price.date, Price.volume, Price.deliv_pct)
+        select(Price.date, Price.volume, Price.deliv_pct, Price.deliv_qty, Price.series)
         .where(
             Price.symbol == snapshot.instrument.trading_symbol,
             Price.date >= first_date,
-            Price.deliv_pct.is_not(None),
+            Price.date <= daily.confirmed_candles[-1].trading_date,
             Price.volume.is_not(None),
         )
         .order_by(Price.date)
@@ -238,6 +238,7 @@ def _build_delivery(snapshot: CanonicalMarketSnapshot, db: Session, now: datetim
     if not rows:
         return _empty_delivery(snapshot, now, DataStatus.UNAVAILABLE, "no NSE delivery rows are present in PostgreSQL")
 
+    settlement = {"settlement_series": getattr(rows[-1], "series", None), "settlement_as_of": rows[-1].date}
     by_date = {candle.trading_date: candle for candle in daily.confirmed_candles}
     observations = tuple(
         DeliveryObservation(
@@ -246,13 +247,15 @@ def _build_delivery(snapshot: CanonicalMarketSnapshot, db: Session, now: datetim
             confirmed_at=by_date[row.date].end_at,
             traded_quantity=int(row.volume),
             delivery_pct=Decimal(str(row.deliv_pct)),
+            deliverable_quantity=getattr(row,"deliv_qty",None),
+            settlement_series=getattr(row,"series",None),
             provider=ProviderKind.NSE,
         )
         for row in rows
-        if row.date in by_date and row.volume is not None and int(row.volume) > 0
+        if row.date in by_date and row.volume is not None and int(row.volume) > 0 and row.deliv_pct is not None
     )
     if not observations:
-        return _empty_delivery(snapshot, now, DataStatus.UNAVAILABLE, "NSE delivery rows do not align with canonical Daily candles")
+        return DeliverySeries(instrument_id=snapshot.instrument.instrument_id, status=DataStatus.UNAVAILABLE, retrieved_at=now, reason="NSE delivery quantity/percentage is not published for aligned Daily candles.", quality_flags=("postgres_nse_delivery_bridge",), **settlement)
     expected = daily.confirmed_candles[-1].trading_date
     latest = observations[-1].trading_date
     if latest != expected:
@@ -261,6 +264,7 @@ def _build_delivery(snapshot: CanonicalMarketSnapshot, db: Session, now: datetim
             status=DataStatus.STALE,
             retrieved_at=now,
             observations=observations,
+            **settlement,
             reason=f"NSE delivery data through {latest.isoformat()}; latest confirmed Daily candle is {expected.isoformat()}",
             quality_flags=("postgres_nse_delivery_bridge", "source_rows_lack_original_retrieval_timestamp"),
         )
@@ -269,6 +273,7 @@ def _build_delivery(snapshot: CanonicalMarketSnapshot, db: Session, now: datetim
         status=DataStatus.READY,
         retrieved_at=now,
         observations=observations,
+        **settlement,
         quality_flags=("postgres_nse_delivery_bridge", "source_rows_lack_original_retrieval_timestamp"),
     )
 

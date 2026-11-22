@@ -81,6 +81,7 @@ class NseEodRow:
     volume: int
     deliv_pct: Decimal | None
     deliv_qty: int | None = None
+    series: str | None = None
 
 
 def _value(row: dict[str, str], *names: str) -> str | None:
@@ -117,7 +118,7 @@ def parse_nse_eod_csv(content: str) -> list[NseEodRow]:
     rejected = 0
     for original in reader:
         row = {str(key).strip().upper(): (value or "").strip() for key, value in original.items() if key}
-        series = (_value(row, "SERIES") or "EQ").upper()
+        series = (_value(row, "SERIES") or "").upper()
         if series not in _CASH_SERIES:
             continue
         symbol = (_value(row, "SYMBOL", "TCKR_SYMB") or "").upper()
@@ -146,7 +147,7 @@ def parse_nse_eod_csv(content: str) -> list[NseEodRow]:
         if symbol in seen_symbols:
             raise NseEodValidationError(f"duplicate cash symbol in NSE file: {symbol}")
         seen_symbols.add(symbol)
-        normalized_rows.append(NseEodRow(symbol, opened, high, low, close, volume, delivery, quantity))
+        normalized_rows.append(NseEodRow(symbol, opened, high, low, close, volume, delivery, quantity, series))
     if len(normalized_rows) < MINIMUM_ACCEPTED_ROWS:
         raise NseEodValidationError(
             f"only {len(normalized_rows)} usable cash rows ({rejected} rejected); refusing partial file"
@@ -226,14 +227,14 @@ def refresh_nse_eod_prices(market_date: date | None = None) -> dict:
 
         payload = [
             {"symbol": row.symbol, "date": market_date, "open": row.open, "high": row.high,
-             "low": row.low, "close": row.close, "volume": row.volume, "deliv_pct": row.deliv_pct, "deliv_qty": row.deliv_qty}
+             "low": row.low, "close": row.close, "volume": row.volume, "deliv_pct": row.deliv_pct, "deliv_qty": row.deliv_qty, "series": row.series}
             for row in rows
         ]
         with engine.begin() as connection:
             statement = pg_insert(Price).values(payload)
             statement = statement.on_conflict_do_update(
                 index_elements=["symbol", "date"],
-                set_={name: getattr(statement.excluded, name) for name in ("open", "high", "low", "close", "volume", "deliv_pct", "deliv_qty")},
+                set_={name: getattr(statement.excluded, name) for name in ("open", "high", "low", "close", "volume", "deliv_pct", "deliv_qty", "series")},
             )
             connection.execute(statement)
         details = {

@@ -80,3 +80,14 @@ def test_non_fno_symbol_is_explicit_and_does_not_query_derivatives_table() -> No
     assert result.status == DataStatus.UNAVAILABLE
     assert data_through is None
     assert "not in the current Upstox NSE F&O" in (result.reason or "")
+
+
+def test_delivery_bridge_carries_exact_nse_quantity_and_dated_series():
+    value = _long_snapshot()
+    daily = next(frame for frame in value.timeframes if frame.timeframe == MarketTimeframe.DAILY)
+    rows = [SimpleNamespace(date=candle.trading_date, volume=candle.volume, deliv_pct=42.5, deliv_qty=int(candle.volume*.25),series="EQ") for candle in daily.confirmed_candles[-30:]]
+    result = _build_delivery(value, _DeliveryDb(rows), datetime.now(tz=UTC))
+    assert result.observations[-1].deliverable_quantity == rows[-1].deliv_qty
+    assert result.observations[-1].settlement_series == "EQ"
+    assert result.settlement_series == "EQ"
+    assert result.settlement_as_of == rows[-1].date

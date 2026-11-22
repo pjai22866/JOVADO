@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from app.engines.research.stock_profile import fmt_date, resample_ohlcv
+from app.domains.delivery_windows import rolling_delivery_baseline, weighted_frame_average
 
 # Reuses the Delivery Shock "Above avg" tier (1.3x) for both the single-
 # day qualification and the elevated-run detection — not a new threshold.
@@ -110,10 +111,9 @@ def _single_day_features(
 
 
 def _delivery_shock_series(df: pd.DataFrame) -> pd.Series:
-    """Vectorized delivery_shock() ratio for every day (same trailing-20-
-    including-today convention as delivery_volume.py::delivery_shock)."""
-    avg20 = df["deliv_pct"].rolling(20).mean()
-    return df["deliv_pct"] / avg20.replace(0, np.nan)
+    """Same weighted prior-20D baseline as the current Delivery tab."""
+    baseline = rolling_delivery_baseline(df, 20, exclude_latest=True)
+    return pd.to_numeric(df["deliv_pct"], errors="coerce") / baseline.replace(0,np.nan)
 
 
 def _delivery_percentile_series(df: pd.DataFrame) -> pd.Series:
@@ -124,7 +124,8 @@ def _delivery_percentile_series(df: pd.DataFrame) -> pd.Series:
             return np.nan
         return float(np.sum(valid <= valid[-1]) / len(valid))
 
-    return df["deliv_pct"].rolling(60, min_periods=20).apply(percentile, raw=True)
+    values = df["deliv_pct"].where(rolling_delivery_baseline(df, 20).notna())
+    return values.rolling(60, min_periods=20).apply(percentile, raw=True).where(values.notna())
 
 
 def _volume_ratio_series(df: pd.DataFrame) -> pd.Series:
@@ -541,7 +542,7 @@ def get_candle_snapshots(symbol: str, df: pd.DataFrame) -> dict:
         match_bars = [_ohlc_bar(df, i) for i in range(match_start, match_end + 1)]
         ddf = df["deliv_pct"].iloc[start_idx:end_idx + 1]
         window_results.append({
-            "target": {"bars": target_bars, "avg_deliv_pct": round(float(ddf.mean()), 2) if ddf.notna().any() else None},
+            "target": {"bars": target_bars, "avg_deliv_pct": weighted_frame_average(df.iloc[start_idx:end_idx + 1])},
             "match": {"bars": match_bars, "end_date": fmt_date(df.iloc[match_end]["DATE"])},
             "outcome": _forward_outcome(df, match_end, float(df["high"].iloc[match_start:match_end + 1].max())),
             "distance": round(distance, 3),

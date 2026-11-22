@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 
 from app.db.base import engine
 from app.db.models.prices import Price
-from app.domains.technical_screener.delivery import regular_delivery_dates, regular_delivery_metrics
+from app.domains.technical_screener.delivery import regular_delivery_dates, regular_delivery_metrics, weighted_delivery_average
 
 MapMode = Literal["market", "fno", "delivery"]
 
@@ -105,20 +105,17 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
             WITH universe AS (
                 SELECT DISTINCT symbol FROM india.index_constituents
             ), ranked AS (
-                SELECT p.symbol, p.date, p.close, p.volume, p.deliv_pct, p.deliv_qty,
+                SELECT p.symbol, p.date, p.close, p.volume, p.deliv_pct, p.deliv_qty, p.series,
                        ROW_NUMBER() OVER (PARTITION BY p.symbol ORDER BY p.date DESC) AS rn
                 FROM india.prices AS p
                 JOIN universe AS u ON u.symbol = p.symbol
             ), current_rows AS (
-                SELECT symbol, date, close, volume, deliv_pct, deliv_qty FROM ranked WHERE rn = 1
+                SELECT symbol, date, close, volume, deliv_pct, deliv_qty, series FROM ranked WHERE rn = 1
             ), prior_rows AS (
                 SELECT symbol, close AS prior_close FROM ranked WHERE rn = :prior_rn
             ), delivery AS (
                 SELECT
                     symbol,
-                    AVG(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 5) AS average_5d,
-                    AVG(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 10) AS average_10d,
-                    AVG(deliv_pct) FILTER (WHERE rn BETWEEN 2 AND 21) AS average_20d,
                     AVG(close * volume) FILTER (WHERE rn BETWEEN 2 AND 21) AS average_turnover_20d,
                     COUNT(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 5) AS observations_5d,
                     COUNT(deliv_pct) FILTER (WHERE rn BETWEEN 1 AND 10) AS observations_10d,
@@ -127,8 +124,8 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
                 WHERE rn <= 21
                 GROUP BY symbol
             )
-            SELECT c.symbol, c.date, c.close, c.volume, c.deliv_pct, c.deliv_qty,
-                   p.prior_close, d.average_5d, d.average_10d, d.average_20d,
+            SELECT c.symbol, c.date, c.close, c.volume, c.deliv_pct, c.deliv_qty, c.series,
+                   p.prior_close,
                    d.average_turnover_20d,
                    d.observations_5d, d.observations_10d, d.observations_20d
             FROM current_rows AS c
@@ -144,7 +141,7 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
     reference_dates = {day for dates in dates_by_target.values() for day in dates}
     history = defaultdict(dict)
     if reference_dates:
-        query = select(Price.symbol, Price.date, Price.volume, Price.deliv_pct, Price.deliv_qty).where(
+        query = select(Price.symbol, Price.date, Price.volume, Price.deliv_pct, Price.deliv_qty, Price.series).where(
             Price.symbol.in_(memberships), Price.date.in_(reference_dates),
         )
         for observation in connection.execute(query):
@@ -160,11 +157,13 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
         prior = float(row["prior_close"]) if row["prior_close"] is not None else None
         return_pct = round((close - prior) / prior * 100, 2) if prior else None
         delivery_pct = _number(row["deliv_pct"])
-        delivery_average_5d = _number(row["average_5d"])
-        delivery_average_10d = _number(row["average_10d"])
-        delivery_average = _number(row["average_20d"])
         observations = history.get(row["symbol"], {})
-        metrics = regular_delivery_metrics(row, (observations.get(day) for day in dates_by_target[row["date"]]))
+        prior_delivery = [observations.get(day) for day in dates_by_target[row["date"]]]
+        metrics = regular_delivery_metrics(row, prior_delivery)
+        inclusive_delivery = [*prior_delivery, row]
+        delivery_average_5d = _number(weighted_delivery_average(inclusive_delivery, 5))
+        delivery_average_10d = _number(weighted_delivery_average(inclusive_delivery, 10))
+        delivery_average = _number(weighted_delivery_average(inclusive_delivery, 20))
         average_turnover = _number(row["average_turnover_20d"])
         delivery_consistency = "INSUFFICIENT_HISTORY"
         if int(row["observations_5d"] or 0) >= 4 and int(row["observations_10d"] or 0) >= 8 and int(row["observations_20d"] or 0) >= 16:
@@ -178,6 +177,10 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
                     delivery_consistency = "FALLING"
                 else:
                     delivery_consistency = "MIXED"
+        if metrics["delivery_regime"] == "T2T":
+            delivery_consistency = "NOT_APPLICABLE"
+        elif not metrics["regime_comparable"]:
+            delivery_consistency = "INSUFFICIENT_HISTORY"
         deliverable = _number(metrics["session_delivery_quantity"])
         latest = max(latest or "", str(row["date"]))
         result.append(
@@ -197,6 +200,8 @@ def _price_rows(connection, days: int, memberships: dict[str, dict]) -> tuple[st
                 "delivery_shock": _number(metrics["delivery_pct_ratio"]),
                 "delivery_quantity_ratio": _number(metrics["regular_quantity_ratio"]),
                 "delivery_consistency": delivery_consistency,
+                "delivery_regime": metrics["delivery_regime"],
+                "series": metrics["series"],
                 "delivery_observation_days": int(row["observations_20d"] or 0),
                 "volume_average_20d": _number(metrics["regular_average_volume"]),
                 "volume_shock": _number(metrics["regular_volume_ratio"]),

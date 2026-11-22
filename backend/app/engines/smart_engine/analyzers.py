@@ -27,6 +27,7 @@ from datetime import datetime
 from sqlalchemy import text
 
 from app.db.base import engine
+from app.domains.delivery_windows import weighted_frame_average, percentage_signal_allowed, dated_delivery_frame, quantity_series, delivery_rows, comparable_delivery_regime
 from app.engines.indicators.obv import obv as _obv
 from app.engines.research.fo_data import get_futures_oi_series
 from app.engines.indicators.rsi import rsi as _wilder_rsi
@@ -646,14 +647,14 @@ class PullbackAnalyzer:
 
         # Delivery
         if "deliv_pct" in pullback.columns:
-            dd = pullback.dropna(subset=["deliv_pct"])
-            if len(dd) >= 3:
-                d_s = dd["deliv_pct"].iloc[:2].mean()
-                d_e = dd["deliv_pct"].iloc[-2:].mean()
+            dd = pullback
+            d_s = weighted_frame_average(dd.head(2), 2) if len(dd) >= 3 else None
+            d_e = weighted_frame_average(dd.tail(2), 2) if len(dd) >= 3 else None
+            if d_s is not None and d_e is not None and percentage_signal_allowed(dd):
                 if d_e >= d_s * 0.95:
-                    score += 25; factors["delivery"] = ("✅ Stable/Rising", "Institutions holding")
+                    score += 25; factors["delivery"] = ("✅ Stable/Rising", "Delivery participation holding")
                 else:
-                    score -= 15; factors["delivery"] = ("❌ Falling", "Institutions may be exiting")
+                    score -= 15; factors["delivery"] = ("❌ Falling", "Delivery participation weakening")
 
         # Candle bodies
         if len(pullback) >= 3:
@@ -1344,7 +1345,8 @@ class InstitutionalScore:
             return result
 
         score = 0
-        ddf = df.dropna(subset=["deliv_pct"])
+        ddf = dated_delivery_frame(df)
+        comparable = comparable_delivery_regime(delivery_rows(ddf.tail(20)))
 
         # OBV trend (20-day)
         obv = _obv(df)
@@ -1365,9 +1367,9 @@ class InstitutionalScore:
                 result["factors"].append("➖ OBV mixed")
 
         # Delivery volume trend
-        if len(ddf) >= 20:
+        if len(ddf) >= 20 and comparable and quantity_series(ddf.tail(20)).notna().all():
             ddf_c = ddf.copy()
-            ddf_c["dv"] = ddf_c["volume"] * ddf_c["deliv_pct"] / 100
+            ddf_c["dv"] = quantity_series(ddf_c)
             dv_5 = float(ddf_c["dv"].tail(5).mean())
             dv_20 = float(ddf_c["dv"].tail(20).mean())
             if dv_5 > dv_20 * 1.15:
@@ -1383,7 +1385,7 @@ class InstitutionalScore:
                 result["factors"].append("➖ Delivery volume stable")
 
         # High delivery days (count)
-        if len(ddf) >= 10:
+        if len(ddf) >= 10 and ddf["deliv_pct"].tail(10).notna().all() and percentage_signal_allowed(ddf):
             high_d = (ddf["deliv_pct"].tail(10) >= 50).sum()
             if high_d >= 5:
                 score += 20
@@ -1393,7 +1395,7 @@ class InstitutionalScore:
                 result["factors"].append(f"⚠ Only {high_d}/10 high-delivery days")
 
         # Large volume spikes with delivery (block deals)
-        if len(ddf) >= 20:
+        if len(ddf) >= 20 and ddf["deliv_pct"].tail(20).notna().all() and percentage_signal_allowed(ddf):
             vol_avg = ddf["volume"].tail(20).mean()
             big_days = ((ddf["volume"].tail(10) > vol_avg * 2) & (ddf["deliv_pct"].tail(10) > 50)).sum()
             if big_days >= 2:

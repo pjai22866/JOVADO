@@ -13,6 +13,8 @@ import numpy as np
 import pandas as pd
 
 from app.engines.indicators.obv import obv as compute_obv
+from app.domains.delivery_windows import quantity_series, percentage_signal_allowed, delivery_rows
+from app.domains.technical_screener.delivery import delivery_regime
 from app.engines.research.breakout_retracement import detect_breakout_retracement
 from app.engines.research.delivery_snapshot import build_delivery_snapshot
 from app.engines.research.stock_profile import fmt_date, resample_ohlcv
@@ -45,12 +47,16 @@ def delivery_shock(df: pd.DataFrame) -> dict:
 def weekly_delivery_pct(df: pd.DataFrame) -> dict:
     """Current week's volume-weighted delivery% (same W-FRI resampling as
     delivery_pct_history()) vs the prior completed week."""
-    weekly = resample_ohlcv(df, "W-FRI").dropna(subset=["deliv_pct"]).tail(2)
-    if len(weekly) == 0:
+    weekly = resample_ohlcv(df, "W-FRI").tail(2)
+    if len(weekly) == 0 or pd.isna(weekly["deliv_pct"].iloc[-1]):
         return {"deliv_pct": None, "label": "unavailable"}
     current = float(weekly["deliv_pct"].iloc[-1])
     if len(weekly) < 2:
         return {"deliv_pct": round(current, 2), "label": "This week"}
+    if not percentage_signal_allowed(weekly, regular=False):
+        return {"deliv_pct": round(current, 2), "label": "T2T / series change: percentage comparison not applicable"}
+    if pd.isna(weekly["deliv_pct"].iloc[-2]):
+        return {"deliv_pct": round(current, 2), "label": "Prior week unavailable"}
     prior = float(weekly["deliv_pct"].iloc[-2])
     if current > prior * 1.05:
         label = "Rising vs last wk"
@@ -70,6 +76,8 @@ def delivery_trend_5v15(df: pd.DataFrame) -> dict:
     """Recent 5d avg delivery% vs the prior 15d average."""
     snapshot = build_delivery_snapshot(df)
     trend = snapshot["short_trend"]
+    if trend == "NOT_APPLICABLE":
+        return {"trend": "NOT_APPLICABLE", "label": "T2T: use quantity / volume"}
     if trend in {"UNAVAILABLE", "INSUFFICIENT_HISTORY"}:
         return {"trend": "UNKNOWN", "label": "unavailable"}
     if trend == "RISING":
@@ -140,18 +148,23 @@ def accumulation_distribution_days(df: pd.DataFrame) -> list[dict]:
     cls_df = df.tail(15).dropna(subset=["deliv_pct"]).copy()
     if len(cls_df) == 0:
         return []
-    avg_deliv = cls_df["deliv_pct"].mean()
+    avg_deliv = build_delivery_snapshot(df)["avg_15d_pct"]
+    cls_df["_delivery_quantity"] = quantity_series(cls_df)
     avg_vol = cls_df["volume"].mean()
 
     rows = []
     for _, row in cls_df.iterrows():
         price_up = row["close"] >= row["open"]
-        high_deliv = row["deliv_pct"] >= avg_deliv
+        high_deliv = avg_deliv is not None and row["deliv_pct"] >= avg_deliv
         high_vol = row["volume"] >= avg_vol * 0.8
-        deliv_vol = row["volume"] * row["deliv_pct"] / 100
+        deliv_vol = row["_delivery_quantity"]
         vol_ratio = row["volume"] / avg_vol if avg_vol > 0 else 0
 
-        if price_up and high_deliv and high_vol:
+        if delivery_regime(delivery_rows(pd.DataFrame([row]))[0]) == "T2T":
+            signal = "T2T mandatory delivery"
+        elif avg_deliv is None or not percentage_signal_allowed(df):
+            signal = "Pending"
+        elif price_up and high_deliv and high_vol:
             signal = "Accumulation"
         elif not price_up and high_deliv and high_vol:
             signal = "Distribution"
@@ -167,7 +180,7 @@ def accumulation_distribution_days(df: pd.DataFrame) -> list[dict]:
             "price_change": round(float(row["close"] - row["open"]), 2),
             "deliv_pct": round(float(row["deliv_pct"]), 2),
             "vol_ratio": round(float(vol_ratio), 2),
-            "deliv_vol_lakhs": round(float(deliv_vol) / 100_000, 2),
+            "deliv_vol_lakhs": round(float(deliv_vol) / 100_000, 2) if pd.notna(deliv_vol) else None,
             "signal": signal,
         })
     return list(reversed(rows))
@@ -249,18 +262,19 @@ def volume_profile(df: pd.DataFrame, price: float) -> dict:
     bucket_vol = np.zeros(n_buckets)
     bucket_dvol = np.zeros(n_buckets)
 
-    for _, row in vp_df.iterrows():
+    quantities = quantity_series(vp_df)
+    for index, row in vp_df.iterrows():
         low, high = float(row["low"]), float(row["high"])
         vol = float(row["volume"])
-        deliv_pct = float(row["deliv_pct"]) if pd.notna(row.get("deliv_pct")) else 0
-        dvol = vol * deliv_pct / 100
+        dvol = quantities.loc[index]
         bar_range = high - low if high > low else 1
         for b in range(n_buckets):
             bl, bh = buckets[b], buckets[b + 1]
             overlap = max(0, min(high, bh) - max(low, bl))
             frac = overlap / bar_range
             bucket_vol[b] += vol * frac
-            bucket_dvol[b] += dvol * frac
+            if frac > 0:
+                bucket_dvol[b] += dvol * frac
 
     bucket_mid = [float((buckets[i] + buckets[i + 1]) / 2) for i in range(n_buckets)]
     max_vol = bucket_vol.max() if bucket_vol.max() > 0 else 1
@@ -274,7 +288,7 @@ def volume_profile(df: pd.DataFrame, price: float) -> dict:
             "price_high": round(float(buckets[i + 1]), 2),
             "price_mid": round(float(bucket_mid[i]), 2),
             "total_volume": round(float(bucket_vol[i]), 0),
-            "delivery_volume": round(float(bucket_dvol[i]), 0),
+            "delivery_volume": round(float(bucket_dvol[i]), 0) if np.isfinite(bucket_dvol[i]) else None,
             "is_poc": i == poc_i,
             "is_current_zone": bool(is_current_zone),
         })
@@ -466,6 +480,7 @@ def delivery_summary(df: pd.DataFrame, kpi_row: dict) -> dict:
     """
     snapshot = build_delivery_snapshot(df)
     participation = snapshot["participation"]
+    settlement = snapshot.get("settlement") or {}
     observation = participation["observation"]
     headline_by_observation = {
         "POTENTIAL_ACCUMULATION": "Potential accumulation",
@@ -477,10 +492,14 @@ def delivery_summary(df: pd.DataFrame, kpi_row: dict) -> dict:
         "UNAVAILABLE": "Limited data for a combined read",
     }
     headline = headline_by_observation.get(observation, "No strong participation signal")
+    if settlement.get("regime") == "T2T":
+        headline = "T2T mandatory delivery — review quantity and volume"
+    elif settlement.get("baseline_comparable") is False:
+        headline = "Settlement-series change — comparable delivery baseline pending"
     breakout_raw = detect_breakout_retracement(df, "daily")
     breakout = breakout_raw if "error" not in breakout_raw else None
     structure_context = breakout["verdict"]["label"] if breakout else None
-    data_state = snapshot["reason"] or "Shared delivery, volume and pivot-OBV evidence are aligned here."
+    data_state = settlement.get("note") if settlement.get("percentage_signal_applicable") is False else snapshot["reason"] or "Shared delivery, volume and pivot-OBV evidence are aligned here."
     sentence = f"{headline} — {data_state}"
     if structure_context:
         sentence += f" Structure context: {structure_context}."

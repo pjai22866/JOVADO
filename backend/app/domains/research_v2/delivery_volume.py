@@ -5,6 +5,8 @@ from decimal import Decimal
 from enum import StrEnum
 from hashlib import sha256
 from typing import Literal
+from types import SimpleNamespace
+from app.domains.delivery_settlement import delivery_regime, comparable_delivery_regime
 
 from pydantic import Field, model_validator
 
@@ -135,6 +137,7 @@ class DeliveryObservation(ContractModel):
     deliverable_quantity: int | None = Field(default=None, ge=0)
     delivery_pct: Decimal = Field(ge=0, le=100)
     provider: ProviderKind = ProviderKind.NSE
+    settlement_series: str | None = None
 
     @model_validator(mode="after")
     def validate_observation(self) -> DeliveryObservation:
@@ -146,6 +149,8 @@ class DeliveryObservation(ContractModel):
 
 
 class DeliverySeries(ContractModel):
+    settlement_series: str | None = None
+    settlement_as_of: date | None = None
     instrument_id: str = Field(min_length=1, max_length=256)
     status: DataStatus
     retrieved_at: datetime
@@ -244,6 +249,9 @@ class DeliveryPeriodAggregate(ContractModel):
 
 
 class DeliveryContext(ContractModel):
+    settlement_series: str | None = None
+    settlement_as_of: date | None = None
+    percentage_signal_applicable: bool | None = None
     status: DataStatus
     coverage_tier: CoverageTier | None = None
     observations_used: int = Field(default=0, ge=0)
@@ -306,9 +314,9 @@ def _activity(ratio: float, config: DeliveryVolumeConfig) -> VolumeActivity:
 
 def _trend(recent: float, prior: float, config: DeliveryVolumeConfig) -> tuple[VolumeTrend, float]:
     ratio = recent / prior if prior > 0 else 0.0
-    if ratio >= float(config.rising_ratio):
+    if ratio > float(config.rising_ratio):
         return VolumeTrend.RISING, ratio
-    if ratio <= float(config.falling_ratio):
+    if ratio < float(config.falling_ratio):
         return VolumeTrend.FALLING, ratio
     return VolumeTrend.STABLE, ratio
 
@@ -519,6 +527,14 @@ def _delivery_context(
         return DeliveryContext(status=DataStatus.UNAVAILABLE, reason="delivery series was not supplied")
     if delivery.instrument_id != snapshot.instrument.instrument_id:
         raise ValueError("delivery series instrument must match the canonical snapshot")
+    if delivery_regime(SimpleNamespace(series=delivery.settlement_series)) == "T2T":
+        return DeliveryContext(status=DataStatus.UNAVAILABLE, settlement_series=delivery.settlement_series,
+            settlement_as_of=delivery.settlement_as_of, percentage_signal_applicable=False,
+            reason="T2T mandatory delivery is not percentage-based accumulation; review quantity, volume, price and liquidity.",
+            quality_flags=(*delivery.quality_flags, "t2t_percentage_signal_not_applicable"))
+    if "postgres_nse_delivery_bridge" in delivery.quality_flags and delivery.settlement_series is None:
+        return DeliveryContext(status=DataStatus.INSUFFICIENT_DATA, percentage_signal_applicable=False,
+            reason="Dated NSE settlement series is unavailable; delivery-percentage confirmation is pending.", quality_flags=(*delivery.quality_flags,"settlement_series_unavailable"))
     if delivery.status not in {DataStatus.READY, DataStatus.STALE}:
         return DeliveryContext(status=delivery.status, reason=delivery.reason, quality_flags=delivery.quality_flags)
     daily = snapshot.timeframes[TIMEFRAME_ORDER.index(MarketTimeframe.DAILY)]
@@ -538,20 +554,39 @@ def _delivery_context(
             computed = Decimal(item.deliverable_quantity) / Decimal(item.traded_quantity) * Decimal("100")
             if abs(computed - item.delivery_pct) > config.delivery_quantity_tolerance_pct_points:
                 flags.append(f"delivery_percentage_mismatch:{item.trading_date.isoformat()}")
-    baseline_bars = min(config.average_volume_bars, len(observations) - 1)
-    baseline_items = list(observations[-1 - baseline_bars : -1])
+    expected = daily.confirmed_candles[-1].trading_date
+    if "postgres_nse_delivery_bridge" in delivery.quality_flags:
+        from app.domains.technical_screener.delivery import regular_delivery_dates
+        expected_dates = [*regular_delivery_dates(expected)[-config.average_volume_bars:], expected]
+    else:
+        expected_dates = [bar.trading_date for bar in daily.confirmed_candles[-config.average_volume_bars-1:]]
+    by_date = {item.trading_date:item for item in observations}
+    required = [by_date.get(day) for day in expected_dates]
+    if len(required) != config.average_volume_bars+1 or any(item is None for item in required):
+        return DeliveryContext(status=DataStatus.INSUFFICIENT_DATA, observations_used=len(observations),
+            confirmed_through=max((item.confirmed_at for item in observations),default=None),
+            reason="A fixed current session and all prior 20 regular-session delivery records are required; missing sessions are not replaced with older rows.", quality_flags=(*delivery.quality_flags,"delivery_calendar_gap"))
+    regimes = [SimpleNamespace(series=item.settlement_series) for item in required]
+    if delivery_regime(regimes[-1]) == "T2T" or not comparable_delivery_regime(regimes):
+        return DeliveryContext(status=DataStatus.INSUFFICIENT_DATA, observations_used=len(observations),
+            settlement_series=required[-1].settlement_series, settlement_as_of=expected, percentage_signal_applicable=False,
+            reason="T2T mandatory delivery or a settlement-series change: a comparable percentage baseline is not applicable/pending.", quality_flags=(*delivery.quality_flags,"settlement_baseline_not_comparable"))
+    baseline_bars = config.average_volume_bars
+    baseline_items = required[:-1]
     _, _, baseline_pct = _weighted_delivery(baseline_items)
-    current = observations[-1]
-    relative = float(current.delivery_pct / baseline_pct) if baseline_pct > 0 else 0.0
+    current = required[-1]
+    if baseline_pct <= 0:
+        return DeliveryContext(status=DataStatus.INSUFFICIENT_DATA, observations_used=len(observations),reason="A positive delivery baseline is required for a relative percentage.")
+    relative = float(current.delivery_pct / baseline_pct)
     coverage = CoverageTier.FULL if baseline_bars == config.average_volume_bars else CoverageTier.PROVISIONAL
     trend = DeliveryTrend.UNAVAILABLE
     recent_pct = prior_pct = None
     total_window = config.short_volume_bars + config.prior_volume_bars
     if len(observations) >= total_window:
-        _, _, recent_pct = _weighted_delivery(list(observations[-config.short_volume_bars :]))
-        _, _, prior_pct = _weighted_delivery(list(observations[-total_window : -config.short_volume_bars]))
+        _, _, recent_pct = _weighted_delivery(list(required[-config.short_volume_bars :]))
+        _, _, prior_pct = _weighted_delivery(list(required[-total_window : -config.short_volume_bars]))
         ratio = float(recent_pct / prior_pct) if prior_pct > 0 else 0.0
-        trend = DeliveryTrend.RISING if ratio >= float(config.rising_ratio) else DeliveryTrend.FALLING if ratio <= float(config.falling_ratio) else DeliveryTrend.STABLE
+        trend = DeliveryTrend.RISING if ratio > float(config.rising_ratio) else DeliveryTrend.FALLING if ratio < float(config.falling_ratio) else DeliveryTrend.STABLE
     current_candle = daily_by_id[current.daily_candle_id]
     current_index = daily.confirmed_candles.index(current_candle)
     participation = ParticipationRead.NEUTRAL
@@ -586,6 +621,9 @@ def _delivery_context(
     monthly_frame = snapshot.timeframes[TIMEFRAME_ORDER.index(MarketTimeframe.MONTHLY)]
     return DeliveryContext(
         status=delivery.status,
+        settlement_series=current.settlement_series,
+        settlement_as_of=current.trading_date,
+        percentage_signal_applicable=True,
         coverage_tier=coverage,
         observations_used=len(observations),
         confirmed_through=observations[-1].confirmed_at,

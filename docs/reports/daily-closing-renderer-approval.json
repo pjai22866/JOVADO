@@ -1,0 +1,7 @@
+{
+  "renderer_sha256": "a822adf020204aadfa4e7d43c93a9adee9a4609a4f18fd7d95d3cb99c1689f31",
+  "reference_sha256": "a5b602e88387d69522068e4648d63f666223662731e61913933bf48f13e882b4",
+  "visually_verified_preview": "2026-11-20, all 3 rendered pages; monthly all 2 pages separately checked",
+  "approval_scope": "Deterministic renderer version; future dated PDFs are programmatically checked, not represented as manually reviewed",
+  "verified_at": "2026-11-22T11:00:53.972899+00:00"
+}

@@ -11,6 +11,7 @@ const PHASE_TONE: Record<BreakoutPhaseStats["label"], BadgeTone> = {
   "Distribution/Weak": "down",
   Neutral: "neutral",
   "—": "dim",
+  "Not applicable / Pending": "dim",
 };
 
 const VERDICT_TONE: Record<string, BadgeTone> = {

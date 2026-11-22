@@ -9,7 +9,8 @@ from app.engines.research.gcd_cycle import _confirmation_scorecard, _json_safe, 
 
 def _history(delivery_values: list[float]) -> pd.DataFrame:
     start = date(2026, 9, 1)
-    dates = [start + timedelta(days=index) for index in range(len(delivery_values))]
+    from app.domains.technical_screener.delivery import regular_delivery_dates
+    dates = list(regular_delivery_dates(date(2026, 11, 20)))[-len(delivery_values):]
     # The calculation only needs date, OHLCV and delivery.  Keep price and
     # volume stable so the assertion isolates pre-cycle delivery behaviour.
     return pd.DataFrame({
@@ -190,3 +191,9 @@ def test_confirmation_scorecard_keeps_historical_score_separate_from_current_che
     assert card["supporting_checks"] == 5
     assert {item["key"] for item in card["checks"]} == {"historical", "seasonality", "technical", "participation", "market_regime"}
     assert "does not alter the historical GCD score" in card["note"]
+
+
+def test_missing_session_is_not_a_fading_pre_cycle_signal():
+    history = _history([40.0] * 21).drop(index=18)
+    context = _participation_context(history, {"state": "UPCOMING", "days_to_window": 5})
+    assert context["pre_cycle_delivery"]["signal"] == "UNAVAILABLE"

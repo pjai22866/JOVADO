@@ -46,9 +46,9 @@ def _load_candidate_price_context(symbols: list[str]) -> dict[str, dict]:
         rows = con.execute(
             text(
                 """
-                SELECT symbol, date, open, high, low, close, volume, deliv_pct, name, sector, industry
+                SELECT symbol, date, open, high, low, close, volume, deliv_pct, deliv_qty, series, name, sector, industry
                 FROM (
-                    SELECT p.symbol, p.date, p.open, p.high, p.low, p.close, p.volume, p.deliv_pct,
+                    SELECT p.symbol, p.date, p.open, p.high, p.low, p.close, p.volume, p.deliv_pct, p.deliv_qty, p.series,
                            n.name, s.sector, s.industry,
                            ROW_NUMBER() OVER (PARTITION BY p.symbol ORDER BY p.date DESC) AS rank_desc
                     FROM india.prices p

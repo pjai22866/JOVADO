@@ -142,11 +142,12 @@ export function MarketParticipationPanel({
     );
   }
 
-  const observation = OBSERVATION_COPY[data.signal.observation];
+  const isT2T = data.settlement?.regime === "T2T";
+  const observation = isT2T ? { ...OBSERVATION_COPY.NEUTRAL, label: "T2T · mandatory delivery", description: data.settlement?.note ?? "Percentage signals are not applicable; review quantity and volume." } : OBSERVATION_COPY[data.signal.observation];
   const unavailable = data.status !== "READY";
   const lastFive = data.sparkline.slice(-5);
   const priceNote = data.price.change_20d_pct === null ? "20D price context unavailable" : `20D move ${formatPercent(data.price.change_20d_pct)}`;
-  const deliveryNote = data.delivery.five_vs_20d === null ? "Own 20D baseline unavailable" : `5D vs own 20D ${formatRatio(data.delivery.five_vs_20d)}`;
+  const deliveryNote = isT2T ? "Percentage strength signals do not apply" : data.settlement?.baseline_comparable === false ? "Comparable settlement baseline pending" : data.delivery.five_vs_20d === null ? "Own 20D baseline unavailable" : `5D vs own 20D ${formatRatio(data.delivery.five_vs_20d)}`;
   const volume = finite(data.delivery.regular_volume_ratio);
   const obvNote = data.obv.divergence === "NONE" ? "No price / OBV divergence" : `${data.obv.divergence.toLowerCase()} divergence`;
 
@@ -175,7 +176,7 @@ export function MarketParticipationPanel({
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <SignalMetric label="Price trend" value={data.price.trend.replaceAll("_", " ")} note={priceNote} trend={data.price.trend} />
         <SignalMetric label="Delivery" value={data.delivery.trend.replaceAll("_", " ")} note={deliveryNote} trend={data.delivery.trend} />
-        <SignalMetric label="Traded volume vs 20D" value={volume == null ? "Unavailable" : `${volume.toFixed(2)}×`} note="Prior 20 valid regular sessions" trend="STABLE" />
+        <SignalMetric label="Traded volume vs 20D" value={volume == null ? "Unavailable" : `${volume.toFixed(2)}×`} note="Fixed prior 20 regular sessions" trend="STABLE" />
         <SignalMetric label="OBV" value={data.obv.trend.replaceAll("_", " ")} note={obvNote} trend={data.obv.trend} />
       </div>
 
@@ -185,14 +186,14 @@ export function MarketParticipationPanel({
       </section>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4" style={{ borderColor: "var(--border-default)" }}>
-        <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{data.signal.note} Data through {dateLabel(data.data_as_of)}.</p>
+        <p className="text-xs leading-5" style={{ color: "var(--text-secondary)" }}>{data.settlement?.percentage_signal_applicable === false ? data.settlement.note : data.signal.note} Volume / OBV through {dateLabel(data.price_data_as_of)}. Delivery last published {dateLabel(data.data_as_of)}.</p>
         {!detailed && onOpenDetails ? <button type="button" onClick={onOpenDetails} className="min-h-11 rounded-lg border px-4 text-sm font-semibold focus-visible:outline focus-visible:outline-2" style={{ borderColor: "var(--accent-up)", color: "var(--accent-up-text)", outlineColor: "var(--accent-up)" }}>Open Delivery &amp; Flow details</button> : null}
       </div>
 
       {detailed && (
         <div className="mt-5 border-t pt-5" style={{ borderColor: "var(--border-default)" }}>
           <div className="flex flex-wrap items-end justify-between gap-3">
-            <div><h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold">Evidence behind this observation</h3><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>The last five delivery readings are shown against the same stock-specific 20D baseline.</p></div>
+            <div><h3 className="font-[family-name:var(--font-heading)] text-lg font-semibold">Evidence behind this observation</h3><p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>{isT2T ? "Historical published delivery readings are retained below. Current T2T percentage fields may be unavailable and do not confirm accumulation." : "The last five published delivery readings are retained with their dates. Comparison baselines require complete fixed regular-session windows."}</p></div>
             <p className="text-sm font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>Liquidity · {formatCrore(data.liquidity.avg_turnover_20d)} / day</p>
           </div>
           <div className="mt-4 grid gap-2 sm:grid-cols-5">

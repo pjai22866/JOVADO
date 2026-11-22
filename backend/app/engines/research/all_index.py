@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 _INDEX_VALUE_CACHE: dict = {"data": None, "time": None}
 _INDEX_VALUE_TTL_SEC = 30  # Quote snapshots must not look live for fifteen minutes.
 _INDEX_VALUE_LOCK = threading.Lock()
-DeliveryObservation = namedtuple("DeliveryObservation", "volume deliv_pct deliv_qty", defaults=[None])
+DeliveryObservation = namedtuple("DeliveryObservation", "volume deliv_pct deliv_qty series", defaults=[None, None])
 
 _STOCK_TABLE_CACHE: dict[str, dict] = {}
 _STOCK_TABLE_TTL_SEC = 300  # 5 min, matches the original's ttl
@@ -470,9 +470,9 @@ def get_sector_rotation_radar() -> dict:
             all_symbols = sorted({symbol for symbols in sector_symbols.values() for symbol in symbols})
             raw_rows = con.execute(
                 text("""
-                    SELECT symbol, date, close, high, low, volume, deliv_pct
+                    SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty, series
                     FROM (
-                        SELECT symbol, date, close, high, low, volume, deliv_pct,
+                        SELECT symbol, date, close, high, low, volume, deliv_pct, deliv_qty, series,
                                ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date DESC) AS row_number
                         FROM india.prices
                         WHERE symbol = ANY(:symbols)
@@ -484,8 +484,8 @@ def get_sector_rotation_radar() -> dict:
             ).fetchall() if all_symbols else []
 
         prices_by_symbol: dict[str, list[tuple]] = {}
-        for symbol, date, close, high, low, volume, deliv_pct in raw_rows:
-            prices_by_symbol.setdefault(symbol, []).append((date, close, high, low, volume, deliv_pct))
+        for symbol, date, close, high, low, volume, deliv_pct, deliv_qty, series in raw_rows:
+            prices_by_symbol.setdefault(symbol, []).append((date, close, high, low, volume, deliv_pct, deliv_qty, series))
         snapshots_by_symbol = {
             symbol: snapshot
             for symbol, rows in prices_by_symbol.items()
@@ -576,7 +576,7 @@ def compute_symbol_snapshot(price_rows: list) -> dict | None:
     the exact same Wilder RSI / OBV logic instead of a second
     implementation -- same "don't build new indicators" spirit as
     everything else on this page. `price_rows` is the raw
-    `SELECT date, close, high, low, volume, deliv_pct, deliv_qty FROM india.prices
+    `SELECT date, close, high, low, volume, deliv_pct, deliv_qty, series FROM india.prices
     WHERE symbol=:s ORDER BY date DESC LIMIT 260` result for one symbol.
     None if there's not even 2 rows to compute a chg% from."""
     if len(price_rows) < 2:
@@ -587,31 +587,27 @@ def compute_symbol_snapshot(price_rows: list) -> dict | None:
     chg_pct = round((ltp - prev) / prev * 100, 2) if prev else None
     today_deliv = float(price_rows[0][5]) if price_rows[0][5] is not None else None
     target = price_rows[0][0]
-    prior_dates = set(regular_delivery_dates(target))
+    prior_dates = regular_delivery_dates(target)
+    by_date = {row[0]: DeliveryObservation(*row[4:8]) for row in price_rows}
     metrics = regular_delivery_metrics(
-        DeliveryObservation(*price_rows[0][4:7]),
-        (DeliveryObservation(*row[4:7]) for row in reversed(price_rows) if row[0] in prior_dates),
+        DeliveryObservation(*price_rows[0][4:8]),
+        (by_date.get(day) for day in prior_dates),
     )
     weighted_delivery = metrics["weighted_delivery_20"]
 
     recent21 = price_rows[:21]
-    deliv_vals = [float(r[5]) for r in recent21[1:21] if r[5] is not None]
-    deliv_avg = sum(deliv_vals) / len(deliv_vals) if deliv_vals else None
+    deliv_avg = float(weighted_delivery) if weighted_delivery is not None else None
+    prior_slots = [by_date.get(day) for day in prior_dates[-20:]]
+    deliv_vals = [float(row.deliv_pct) for row in prior_slots if row is not None and row.deliv_pct is not None]
     deliv_state = "-"
-    if today_deliv is not None and deliv_avg is not None:
-        if len(deliv_vals) >= 2:
-            mean_d = sum(deliv_vals) / len(deliv_vals)
-            std_d = (sum((x - mean_d) ** 2 for x in deliv_vals) / len(deliv_vals)) ** 0.5
-        else:
-            std_d = 0.0
-        if std_d <= 0:
-            deliv_state = "mid"
-        elif today_deliv >= deliv_avg + std_d:
-            deliv_state = "high"
-        elif today_deliv <= deliv_avg - std_d:
-            deliv_state = "low"
-        else:
-            deliv_state = "mid"
+    if metrics["delivery_regime"] == "T2T":
+        deliv_state = "t2t"
+    elif not metrics["regime_comparable"]:
+        deliv_state = "pending"
+    elif today_deliv is not None and deliv_avg is not None and len(deliv_vals) == 20:
+        weights = [float(row.volume) for row in prior_slots]
+        std_d = (sum(weight*(value-deliv_avg)**2 for weight,value in zip(weights,deliv_vals))/sum(weights))**0.5
+        deliv_state = "mid" if std_d <= 0 else "high" if today_deliv >= deliv_avg+std_d else "low" if today_deliv <= deliv_avg-std_d else "mid"
 
     # OBV trend over the recent-21-day window (oldest -> newest).
     # Canonical obv() seeds index 0 at 0 and the loop this replaced only
@@ -732,7 +728,7 @@ def run_symbol_heat_computation() -> dict:
         try:
             with engine.connect() as con:
                 price_rows = con.execute(
-                    text("SELECT date, close, high, low, volume, deliv_pct, deliv_qty FROM india.prices "
+                    text("SELECT date, close, high, low, volume, deliv_pct, deliv_qty, series FROM india.prices "
                          "WHERE symbol=:s ORDER BY date DESC LIMIT 260"),
                     {"s": sym}).fetchall()
             snapshot = compute_symbol_snapshot(price_rows)
@@ -796,7 +792,7 @@ def get_index_constituents(index_name: str) -> dict:
             # days) and a converged Wilder RSI -- see compute_symbol_snapshot's
             # own docstring for why 260 rather than unbounded history.
             price_rows = con.execute(
-                text("SELECT date, close, high, low, volume, deliv_pct, deliv_qty FROM india.prices "
+                text("SELECT date, close, high, low, volume, deliv_pct, deliv_qty, series FROM india.prices "
                      "WHERE symbol=:s ORDER BY date DESC LIMIT 260"),
                 {"s": sym}).fetchall()
             snapshot = compute_symbol_snapshot(price_rows)

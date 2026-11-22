@@ -31,7 +31,7 @@ def load_context(db, as_of):
     rows = combine(activity, planning)
     symbols = [r['symbol'] for r in rows]
     histories = defaultdict(list)
-    for r in db.execute(text('SELECT symbol,date AS "DATE",open,high,low,close,volume,deliv_pct,deliv_qty FROM india.prices WHERE symbol=ANY(:symbols) AND date<=:day AND date>=:day-150 ORDER BY symbol,date'), {'symbols': symbols,'day': as_of}).mappings():
+    for r in db.execute(text('SELECT symbol,date AS "DATE",open,high,low,close,volume,deliv_pct,deliv_qty,series FROM india.prices WHERE symbol=ANY(:symbols) AND date<=:day AND date>=:day-150 ORDER BY symbol,date'), {'symbols': symbols,'day': as_of}).mappings():
         histories[r['symbol']].append(dict(r))
     seasonal = {r['symbol']: dict(r) for r in db.execute(text('SELECT symbol,count(*) years,avg(ret_pct) mean_pct,percentile_cont(0.5) WITHIN GROUP (ORDER BY ret_pct) median_pct,100.0*count(*) FILTER (WHERE ret_pct>0)/count(*) win_pct,max(year) last_year FROM india.monthly_returns WHERE symbol=ANY(:symbols) AND month=:month AND year<:year AND ret_pct IS NOT NULL GROUP BY symbol'), {'symbols': symbols,'month':as_of.month,'year':as_of.year}).mappings()}
     gcd_day = db.execute(text('SELECT max(as_of_date) FROM india.gcd_cycle_radar_runs WHERE as_of_date<=:day'), {'day':as_of}).scalar()

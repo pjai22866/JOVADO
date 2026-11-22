@@ -13,6 +13,7 @@ import pandas as pd
 from typing import Dict
 
 from app.engines.indicators.rsi import rsi as _wilder_rsi
+from app.domains.delivery_windows import dated_delivery_frame, weighted_frame_average, percentage_signal_allowed
 from app.engines.smart_engine.config import CONFIG
 from app.engines.smart_engine.analyzers import (
     MarketRegimeDetector, SwingStructureAnalyzer, FibonacciEngine,
@@ -24,6 +25,64 @@ from app.engines.smart_engine.analyzers import (
     SectorRotation, BreakoutRetestDetector, VolatilityRegime,
     _check_seasonality,
 )
+
+
+def _delivery_confluence(df, cfg, result):
+    deliv_score = 0
+    deliv_info = {"accum_5d": False, "accum_10d": False, "accum_20d": False,
+                  "shock": False, "windows": {}}
+
+    ddf = dated_delivery_frame(df) if "deliv_pct" in df.columns else pd.DataFrame()
+    avg_d = weighted_frame_average(ddf, 20) if not ddf.empty else None
+    deliv_info["method"] = "VOLUME_WEIGHTED"
+    deliv_info["status"] = "READY" if avg_d is not None and percentage_signal_allowed(ddf) else "PENDING_OR_NOT_APPLICABLE"
+    if avg_d is not None and percentage_signal_allowed(ddf):
+
+        for window_name, window_days in [("5d", cfg["delivery_5d_days"]),
+                                          ("10d", cfg["delivery_10d_days"]),
+                                          ("20d", cfg["delivery_20d_days"])]:
+            if len(ddf) >= window_days and ddf["deliv_pct"].tail(window_days).notna().all():
+                recent = ddf["deliv_pct"].tail(window_days)
+                above = (recent > avg_d).sum()
+                ratio = above / window_days
+                deliv_info["windows"][window_name] = {
+                    "above_avg": int(above), "total": window_days,
+                    "ratio": round(ratio, 2), "accumulating": ratio >= cfg["delivery_accum_min_ratio"]}
+                if ratio >= cfg["delivery_accum_min_ratio"]:
+                    deliv_info[f"accum_{window_name}"] = True
+
+        # Score based on multi-window confluence
+        accum_windows = sum(1 for k in ["accum_5d", "accum_10d", "accum_20d"] if deliv_info[k])
+        if accum_windows >= 3:
+            deliv_score = 12
+            result["green_flags"].append(f"✅ Delivery accumulation across ALL windows (5d/10d/20d)")
+        elif accum_windows >= 2:
+            deliv_score = 8
+            result["green_flags"].append(f"✅ Delivery accumulation in {accum_windows}/3 windows")
+        elif accum_windows == 1:
+            deliv_score = 3
+            result["reasoning"].append(f"🟡 Weak delivery — only 1/3 windows showing accumulation")
+        else:
+            # C1 FIX: "not accumulating" is neutral, not strongly negative.
+            # Penalise only genuine weakness = delivery FALLING (recent 5d avg < 20d avg).
+            _recent5 = weighted_frame_average(ddf, cfg["delivery_5d_days"])
+            if _recent5 is not None and _recent5 < avg_d:
+                deliv_score = -8
+                result["red_flags"].append(f"🔴 Delivery falling (recent < 20d avg) — distribution")
+            else:
+                deliv_score = 0
+                result["reasoning"].append(f"➖ No delivery accumulation (neutral, not falling)")
+
+        # P5b: 5d-vs-20d delivery trend (replaces noisy 1-day shock)
+        if len(ddf) >= 5:
+            _d5 = weighted_frame_average(ddf, 5)
+            if _d5 is not None and _d5 > avg_d * 1.2:
+                deliv_score += 2
+                deliv_info["shock"] = True
+                result["green_flags"].append(f"⚡ Delivery rising (5d {_d5:.1f}% vs 20d {avg_d:.1f}%)")
+
+    return deliv_score, deliv_info
+
 
 
 class SmartSignalEngine:
@@ -164,56 +223,7 @@ class SmartSignalEngine:
         # C2 FIX: floor level_score to prevent penalty stacking to extreme negatives
         level_score = max(level_score, -12)
 
-        deliv_score = 0
-        deliv_info = {"accum_5d": False, "accum_10d": False, "accum_20d": False,
-                      "shock": False, "windows": {}}
-
-        if "deliv_pct" in df.columns:
-            ddf = df.dropna(subset=["deliv_pct"])
-            avg_d = ddf["deliv_pct"].tail(20).mean() if len(ddf) >= 20 else ddf["deliv_pct"].mean()
-
-            for window_name, window_days in [("5d", cfg["delivery_5d_days"]),
-                                              ("10d", cfg["delivery_10d_days"]),
-                                              ("20d", cfg["delivery_20d_days"])]:
-                if len(ddf) >= window_days:
-                    recent = ddf["deliv_pct"].tail(window_days)
-                    above = (recent > avg_d).sum()
-                    ratio = above / window_days
-                    deliv_info["windows"][window_name] = {
-                        "above_avg": int(above), "total": window_days,
-                        "ratio": round(ratio, 2), "accumulating": ratio >= cfg["delivery_accum_min_ratio"]}
-                    if ratio >= cfg["delivery_accum_min_ratio"]:
-                        deliv_info[f"accum_{window_name}"] = True
-
-            # Score based on multi-window confluence
-            accum_windows = sum(1 for k in ["accum_5d", "accum_10d", "accum_20d"] if deliv_info[k])
-            if accum_windows >= 3:
-                deliv_score = 12
-                result["green_flags"].append(f"✅ Delivery accumulation across ALL windows (5d/10d/20d)")
-            elif accum_windows >= 2:
-                deliv_score = 8
-                result["green_flags"].append(f"✅ Delivery accumulation in {accum_windows}/3 windows")
-            elif accum_windows == 1:
-                deliv_score = 3
-                result["reasoning"].append(f"🟡 Weak delivery — only 1/3 windows showing accumulation")
-            else:
-                # C1 FIX: "not accumulating" is neutral, not strongly negative.
-                # Penalise only genuine weakness = delivery FALLING (recent 5d avg < 20d avg).
-                _recent5 = ddf["deliv_pct"].tail(cfg["delivery_5d_days"]).mean() if len(ddf) >= cfg["delivery_5d_days"] else avg_d
-                if _recent5 < avg_d:
-                    deliv_score = -8
-                    result["red_flags"].append(f"🔴 Delivery falling (recent < 20d avg) — distribution")
-                else:
-                    deliv_score = 0
-                    result["reasoning"].append(f"➖ No delivery accumulation (neutral, not falling)")
-
-            # P5b: 5d-vs-20d delivery trend (replaces noisy 1-day shock)
-            if len(ddf) >= 5:
-                _d5 = float(ddf["deliv_pct"].tail(5).mean())
-                if _d5 > avg_d * 1.2:
-                    deliv_score += 2
-                    deliv_info["shock"] = True
-                    result["green_flags"].append(f"⚡ Delivery rising (5d {_d5:.1f}% vs 20d {avg_d:.1f}%)")
+        deliv_score, deliv_info = _delivery_confluence(df, cfg, result)
 
         result["delivery"] = deliv_info
 

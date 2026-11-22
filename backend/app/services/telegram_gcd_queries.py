@@ -702,7 +702,7 @@ def _legacy_seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = 
             "low": row.low,
             "close": row.close,
             "volume": row.volume,
-            "deliv_pct": row.deliv_pct,
+            "deliv_pct": row.deliv_pct, "deliv_qty": row.deliv_qty, "series": row.series,
         }
         for row in rows
     ])
@@ -864,7 +864,7 @@ def _seasonality_stock_reply(db: Session, symbol: str, *, detail: bool = False) 
     history = pd.DataFrame([
         {
             "DATE": row.date, "open": row.open, "high": row.high, "low": row.low,
-            "close": row.close, "volume": row.volume, "deliv_pct": row.deliv_pct,
+            "close": row.close, "volume": row.volume, "deliv_pct": row.deliv_pct, "deliv_qty": row.deliv_qty, "series": row.series,
         }
         for row in rows
     ])

@@ -52,10 +52,11 @@ export function ResearchEvidence({symbol,report,participation,loading,error,onOp
       ))}</tbody>
     </table>
     <h3 className="mt-5 text-xs font-semibold uppercase tracking-wider">Participation evidence</h3>
-    <Line label="Delivery" value={loading?"Loading…":participation?.status==="READY"?human(participation.delivery.trend):"Unavailable"}/>
-    <Line label="OBV" value={loading?"Loading…":participation?.status==="READY"?human(participation.obv.trend):"Unavailable"}/>
+    <Line label="Delivery" value={loading?"Loading…":participation?.settlement?.regime==="T2T"?"T2T · mandatory delivery":participation?.status==="READY"?human(participation.delivery.trend):"Unavailable"}/>
+    <Line label="OBV" value={loading?"Loading…":participation?.obv.status==="READY"?human(participation.obv.trend):"Unavailable"}/>
     <Line label="Traded Volume vs 20D" value={deliveryVolume == null ? "Unavailable" : `${deliveryVolume.toFixed(2)}×`}/>
-    <p className="mt-3 text-xs">Flow data through {displayResearchDate(participation?.data_as_of)}</p>
+    <p className="mt-3 text-xs">Volume / OBV through {displayResearchDate(participation?.price_data_as_of)}</p>
+    {participation?.data_as_of !== participation?.price_data_as_of && <p className="mt-1 text-xs">Delivery last published {displayResearchDate(participation?.data_as_of)}</p>}
     {error&&<p role="status" className="mt-2 text-xs" style={{color:"var(--warning-text)"}}>{error}</p>}
     <div className="mt-auto pt-3">
       <details className="border-t pt-2 text-xs" style={{borderColor:"var(--border)"}}><summary className="min-h-11 py-2" style={actionStyle}>Candle dates & how to read Health</summary><p className="leading-5">Health describes the condition of the displayed trend. A healthy bearish trend remains bearish; it is not a bullish signal.</p>{rows.map(row=><p className="mt-2 leading-5" key={row.frame}>{row.label}: {row.confirmedThrough ? `${displayResearchDate(row.confirmedThrough)}${row.confirmedThrough.includes("T") ? ` · ${new Date(row.confirmedThrough).toLocaleTimeString("en-IN",{timeZone:"Asia/Kolkata"})} IST` : ""}` : "No confirmed candle"}{row.reason ? ` · ${row.reason}` : ""}</p>)}</details>

@@ -437,3 +437,18 @@ def send_updated_morning_brief(payload: MorningBriefSendRequest, db: Session = D
         return send_preview(db, payload.preview_id, token)
     except BriefPreviewError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/reports")
+def list_local_reports():
+    from app.services.local_reports import report_catalog
+    return {"reports": report_catalog()}
+
+
+@router.get("/reports/{kind}/{filename}")
+def download_local_report(kind: str, filename: str):
+    from fastapi.responses import FileResponse
+    from app.services.local_reports import report_file
+    try: path = report_file(kind, filename)
+    except (ValueError, FileNotFoundError): raise HTTPException(status_code=404, detail="Report not available")
+    return FileResponse(path, filename=path.name)

@@ -26,7 +26,7 @@ from app.engines.smart_engine.full_analysis import full_analysis
 
 # Bump whenever SmartSignalEngine's scoring logic changes, so a cached row
 # can be identified as stale-by-engine-version if that's ever needed.
-SMART_ENGINE_VERSION = "2.0.0-quantora-1"
+SMART_ENGINE_VERSION = "2.1.0-weighted-delivery-t2t"
 
 
 def _json_safe(obj):
@@ -67,7 +67,7 @@ def get_latest_verdict(symbol: str) -> Optional[dict]:
             """),
             {"symbol": symbol},
         ).mappings().first()
-    return dict(row) if row else None
+    return dict(row) if row and row["engine_version"] == SMART_ENGINE_VERSION else None
 
 
 def upsert_verdict(symbol: str, result: dict, as_of_date: date = None) -> None:
@@ -128,5 +128,5 @@ def get_or_compute_verdict(symbol: str, load_price_history: Callable[[str], pd.D
     df = load_price_history(symbol)
     result = full_analysis(symbol, df=df)
     if "error" not in result:
-        upsert_verdict(symbol, result)
+        upsert_verdict(symbol, result, as_of_date=pd.Timestamp(df["DATE"].iloc[-1]).date())
     return result

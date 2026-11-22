@@ -74,7 +74,7 @@ export function ResearchSnapshot({ symbol, company, bars, participation }: { sym
     ["Debt / equity", number(company.debt_to_equity, "×")],
     ["Dividend yield", number(company.dividend_yield, "%")],
   ];
-  const volumeDate = participation?.data_as_of;
+  const volumeDate = participation?.price_data_as_of;
   const volumeRatio = finite(participation?.delivery.regular_volume_ratio);
   const sameVolumeSession = date === volumeDate;
   const rawBand = bands && bandBasis && bandBasis > 0 ? [(lower!/bandBasis-1)*100, (upper!/bandBasis-1)*100] : null;
@@ -129,7 +129,7 @@ export function ResearchSnapshot({ symbol, company, bars, participation }: { sym
         <p className="mt-3 leading-6">Ownership: official NSE shareholding filings; reporting dates appear beside holdings. Interim filings are distinguished from quarter-end reports.</p>
         <p className="mt-3 leading-6">Ownership coverage here is promoter holding. Separate FII/DII holdings, pledge and insider transaction data have not been verified for this view.</p>
         <p className="mt-3 leading-6">Daily volatility: sample standard deviation of 20 completed daily log returns, through {displayResearchDate(metrics.latest.date)}. Annualised volatility = daily volatility × √252; it is not a forecast.</p>
-        <p className="mt-3 leading-6">Traded Volume vs 20D uses NSE cash-market daily data and compares the delivery session with its prior 20 valid regular sessions. Range position is descriptive. Bands are broker-quoted limits; displayed percentages use {bandBasisLabel}. Approximate symmetric percentages are rounded to one decimal; exact limits are retained.</p>
+        <p className="mt-3 leading-6">Traded Volume vs 20D uses NSE cash-market daily data and compares that completed price session with its fixed prior 20 regular sessions. Missing sessions remain Pending. Range position is descriptive. Bands are broker-quoted limits; displayed percentages use {bandBasisLabel}. Approximate symmetric percentages are rounded to one decimal; exact limits are retained.</p>
       </details>
     </div>
   </GlassCard>;

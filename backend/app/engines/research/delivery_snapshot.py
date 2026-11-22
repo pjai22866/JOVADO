@@ -8,8 +8,11 @@ same completed NSE session.
 from __future__ import annotations
 
 import pandas as pd
+from types import SimpleNamespace
+from app.domains.technical_screener.delivery import regular_delivery_dates, regular_delivery_metrics, weighted_delivery_average, delivery_regime, _deliverable_quantity
 
 from app.engines.indicators.obv import obv as compute_obv
+from app.domains.delivery_windows import rolling_delivery_baseline
 from app.engines.smart_engine.analyzers import OBVDivergenceDetector
 
 
@@ -69,7 +72,8 @@ def _dry_up_signal(prices: pd.DataFrame) -> dict:
     lower_bound = max(20, len(volume) - 30)
     for index in range(len(volume) - 1, lower_bound - 1, -1):
         current = volume.iloc[index]
-        baseline = volume.iloc[index - 20:index].mean()
+        baseline_window = volume.iloc[index - 20:index]
+        baseline = baseline_window.mean() if baseline_window.notna().all() else float("nan")
         if pd.isna(current) or pd.isna(baseline) or baseline <= 0 or current >= baseline * _DRY_UP_RATIO:
             break
         count += 1
@@ -83,12 +87,12 @@ def _delivery_staircase(prices: pd.DataFrame) -> dict:
     shared snapshot because GCD, Seasonality and the Delivery tab should all
     read the same staircase rather than each implementing a near-copy.
     """
-    deliveries = prices.dropna(subset=["deliv_pct"]).copy().reset_index(drop=True)
+    deliveries = prices.copy().reset_index(drop=True)
     inactive = {"active": False, "days": 0, "net_rise": None, "price_change_pct": None, "read": None}
     if len(deliveries) < _STAIRCASE_MIN_DAYS + 3:
         return inactive
 
-    smooth = pd.to_numeric(deliveries["deliv_pct"], errors="coerce").rolling(3).mean()
+    smooth = rolling_delivery_baseline(deliveries, 3, exclude_latest=False)
     count = 1
     index = len(deliveries) - 1
     while index > 0 and count < _STAIRCASE_MAX_DAYS:
@@ -168,8 +172,9 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
     JOVADO: DATE, close, volume and (when published) deliv_pct.  The snapshot
     intentionally exposes both historical semantics already used by the app:
 
-    * ``baseline_trend``: recent 5D delivery versus own 20D baseline (GCD).
-    * ``short_trend``: recent 5D delivery versus the prior 15D (Delivery tab).
+    * ``baseline_trend``: weighted recent 5D versus weighted inclusive 20D (GCD).
+    * ``short_trend``: weighted recent 5D versus preceding, disjoint 15D.
+    * ``vs_own_20d``: latest official % versus weighted prior 20D, excluding latest.
 
     Keeping both named prevents a vague single "trend" from being interpreted
     differently on separate pages.
@@ -188,52 +193,57 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
     # fields here so every consumer (Research, GCD and Telegram) gets the same
     # safe calculation.
     prices["close"] = pd.to_numeric(prices["close"], errors="coerce")
-    prices["volume"] = pd.to_numeric(prices["volume"], errors="coerce").fillna(0.0)
+    prices["volume"] = pd.to_numeric(prices["volume"], errors="coerce")
     prices = prices.dropna(subset=["DATE", "close"]).sort_values("DATE").reset_index(drop=True)
     if prices.empty:
         return _unavailable_snapshot("No valid dated daily price history is stored for this symbol.")
 
     price_as_of = _date_label(prices["DATE"].iloc[-1])
     if "deliv_pct" not in prices.columns:
-        return _unavailable_snapshot(
-            "No imported NSE delivery percentage is stored for this symbol.",
-            price_data_as_of=price_as_of,
-        )
-
+        prices["deliv_pct"] = float("nan")
+    prices["deliv_pct"] = pd.to_numeric(prices["deliv_pct"], errors="coerce")
+    prices.loc[~prices["deliv_pct"].between(0, 100), "deliv_pct"] = float("nan")
     deliveries = prices.dropna(subset=["deliv_pct"]).copy().reset_index(drop=True)
-    if deliveries.empty:
-        return _unavailable_snapshot(
-            "No imported NSE delivery percentage is stored for this symbol.",
-            price_data_as_of=price_as_of,
-        )
-
-    deliveries["deliv_pct"] = pd.to_numeric(deliveries["deliv_pct"], errors="coerce")
-    deliveries = deliveries.dropna(subset=["deliv_pct"]).reset_index(drop=True)
-    if deliveries.empty:
-        return _unavailable_snapshot(
-            "No valid imported NSE delivery percentage is stored for this symbol.",
-            price_data_as_of=price_as_of,
-        )
-
-    delivery_as_of = _date_label(deliveries["DATE"].iloc[-1])
+    quantity_rows = [row for row in prices.itertuples(index=False) if _deliverable_quantity(row)[0] is not None]
+    delivery_as_of = _date_label(quantity_rows[-1].DATE) if quantity_rows else None
     is_fresh = delivery_as_of == price_as_of
-    average = lambda days: float(deliveries["deliv_pct"].tail(days).mean())
-    today = float(deliveries["deliv_pct"].iloc[-1])
-    avg_5d = average(5)
-    avg_15d = average(15)
-    avg_20d = average(20)
-    avg_21d = average(21)
-    prior_15d = float(deliveries["deliv_pct"].iloc[-20:-5].mean()) if len(deliveries) >= 20 else None
-    five_vs_20d = avg_5d / avg_20d if avg_20d > 0 else None
-    fifteen_vs_20d = avg_15d / avg_20d if avg_20d > 0 else None
-    five_vs_prior_15d = avg_5d / prior_15d if prior_15d and prior_15d > 0 else None
-    above_baseline_days_15 = int((deliveries["deliv_pct"].tail(15) >= avg_20d).sum()) if len(deliveries) >= 20 else None
+    # Fixed regular exchange-session slots, including holes in local coverage.
+    target = pd.Timestamp(price_as_of).date()
+    dates = regular_delivery_dates(target)
+    by_date = {
+        row.DATE.date(): SimpleNamespace(volume=row.volume, deliv_pct=row.deliv_pct,
+            deliv_qty=getattr(row, "deliv_qty", None), **({"series":getattr(row,"series",None)} if "series" in history else {}))
+        for row in prices.itertuples(index=False)
+    }
+    current = by_date.get(target)
+    prior = [by_date.get(day) for day in dates]
+    metrics = regular_delivery_metrics(current, prior)
+    def average(days, rows):
+        result = weighted_delivery_average(rows, days)
+        return float(result) if result is not None else None
+    inclusive = [*prior, current]
+    today = float(current.deliv_pct) if current is not None and pd.notna(current.deliv_pct) else None
+    avg_5d = average(5, inclusive)
+    avg_15d = average(15, inclusive)
+    avg_20d = average(20, inclusive)
+    avg_21d = average(21, inclusive)
+    prior_15d = average(15, inclusive[-20:-5])
+    baseline_20d = metrics["weighted_delivery_20"]
+    def ratio(value, baseline):
+        return float(value / float(baseline)) if value is not None and baseline is not None and baseline > 0 else None
+    five_vs_20d = ratio(avg_5d, avg_20d)
+    fifteen_vs_20d = ratio(avg_15d, avg_20d)
+    five_vs_prior_15d = ratio(avg_5d, prior_15d)
+    percentage_applicable = metrics["delivery_regime"] != "T2T" and metrics["regime_comparable"] and not ("series" in history and metrics["delivery_regime"] == "UNKNOWN")
+    if not percentage_applicable:
+        five_vs_20d = fifteen_vs_20d = five_vs_prior_15d = None
+    above_baseline_days_15 = int((deliveries["deliv_pct"].tail(15) >= avg_20d).sum()) if avg_20d is not None else None
 
     recent_prices = prices.tail(21).copy()
     latest = recent_prices.iloc[-1]
     volume_baseline = recent_prices.iloc[:-1]
     current_volume = _number(pd.to_numeric(latest["volume"], errors="coerce"), 0)
-    avg_volume_20d = _number(pd.to_numeric(volume_baseline["volume"], errors="coerce").mean(), 0) if not volume_baseline.empty else None
+    avg_volume_20d = _number(metrics["regular_average_volume"], 0)
     volume_ratio = current_volume / avg_volume_20d if current_volume is not None and avg_volume_20d else None
     current_turnover = _number(float(latest["close"]) * float(latest["volume"]), 0) if pd.notna(latest["close"]) and pd.notna(latest["volume"]) else None
     turnover_series = pd.to_numeric(volume_baseline["close"], errors="coerce") * pd.to_numeric(volume_baseline["volume"], errors="coerce")
@@ -270,11 +280,16 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
             trend_divergence = "BEARISH"
     pivot_obv = OBVDivergenceDetector.detect(prices)
     divergence = pivot_obv["divergence"]
-    dry_up = _dry_up_signal(prices)
-    staircase = _delivery_staircase(prices)
-    baseline_trend = _trend(five_vs_20d, minimum_observations=len(deliveries))
-    short_trend = _trend(five_vs_prior_15d, minimum_observations=len(deliveries))
-    delivery_supportive = baseline_trend == "RISING" or (today / avg_20d if avg_20d > 0 else 0) >= 1.10
+    signal_dates = pd.to_datetime([day for day in [*dates, target] if day >= prices["DATE"].min().date()])
+    signal_prices = prices.drop_duplicates("DATE", keep="last").set_index("DATE").reindex(signal_dates).rename_axis("DATE").reset_index()
+    dry_up = _dry_up_signal(signal_prices)
+    staircase = _delivery_staircase(signal_prices)
+    baseline_trend = _trend(five_vs_20d, minimum_observations=len(quantity_rows))
+    short_trend = _trend(five_vs_prior_15d, minimum_observations=len(quantity_rows))
+    if metrics["delivery_regime"] == "T2T":
+        baseline_trend = short_trend = "NOT_APPLICABLE"
+        staircase = {"active": False, "days": 0, "net_rise": None, "price_change_pct": None, "read": "T2T mandatory delivery; inspect quantity/volume."}
+    delivery_supportive = percentage_applicable and (baseline_trend == "RISING" or (float(metrics["delivery_pct_ratio"] or 0)) >= 1.10)
     volume_supportive = (volume_ratio or 0) >= 0.80
     price_up = float(latest["close"]) >= float(latest["open"])
     reaction = "ACCUMULATION" if price_up and delivery_supportive and volume_supportive else "DISTRIBUTION" if not price_up and delivery_supportive and volume_supportive else "NEUTRAL"
@@ -301,7 +316,7 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
     elif (volume_ratio or 0) >= 1.5 and baseline_trend == "FALLING":
         observation = "SPECULATIVE_CHURN"
 
-    status = "READY" if is_fresh else "STALE"
+    status = "READY" if is_fresh else "STALE" if delivery_as_of is not None else "UNAVAILABLE"
     confidence = _participation_confidence(
         status=status,
         observation=observation,
@@ -314,16 +329,29 @@ def build_delivery_snapshot(history: pd.DataFrame) -> dict:
 
     return {
         "status": status,
-        "reason": None if is_fresh else "Latest delivery date does not match the latest completed local price date.",
+        "reason": None if is_fresh else "NSE delivery quantity/percentage is not published for the latest local price session; older observations are dated separately.",
         "price_data_as_of": price_as_of,
         "data_as_of": delivery_as_of,
-        "observations": int(len(deliveries)),
+        "observations": int(len(quantity_rows)),
         "today_pct": _number(today),
         "avg_5d_pct": _number(avg_5d),
         "avg_15d_pct": _number(avg_15d),
         "avg_20d_pct": _number(avg_20d),
         "avg_21d_pct": _number(avg_21d),
-        "vs_own_20d": _number(today / avg_20d if avg_20d > 0 else None),
+        "vs_own_20d": _number(metrics["delivery_pct_ratio"]) if percentage_applicable else None,
+        "prior_20d_pct": _number(baseline_20d),
+        "calculation_method": "VOLUME_WEIGHTED",
+        "window_status": "READY" if baseline_20d is not None and five_vs_prior_15d is not None else "PENDING",
+        "calculation_version": "delivery_weighted_v3_t2t",
+        "settlement": {
+            "series": metrics["series"], "regime": metrics["delivery_regime"],
+            "data_as_of": price_as_of, "baseline_comparable": metrics["regime_comparable"],
+            "percentage_signal_applicable": percentage_applicable,
+            "note": "Mandatory T2T delivery is not buying strength; review quantity, volume, price and liquidity." if metrics["delivery_regime"] == "T2T" else "Settlement series changed or dated T2T coverage is incomplete." if not metrics["regime_comparable"] else "Dated NSE series; missing historical series is not inferred from delivery percentage.",
+        },
+        "quantity_source": metrics["session_delivery_quantity_source"],
+        "prior_20d_quantity_average": _number(metrics["regular_average_quantity"]),
+        "quantity_vs_prior_20d": _number(metrics["regular_quantity_ratio"]),
         "five_vs_20d": _number(five_vs_20d),
         "fifteen_vs_20d": _number(fifteen_vs_20d),
         "five_vs_prior_15d": _number(five_vs_prior_15d),
