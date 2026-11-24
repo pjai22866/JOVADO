@@ -928,32 +928,29 @@ def dispatch_seasonality_monthly_plan(db: Session, token: str | None, as_of: dat
         return {"status": "DISABLED", "reason": "Seasonality monthly planner is paused."}
     if not token:
         return {"status": "SKIPPED", "reason": "Telegram bot token is not configured."}
+    from app.services.seasonality_tracking import dispatch_tracking
+    tracking=dispatch_tracking(db,token,policy,as_of)
     next_month = (as_of.replace(day=28) + timedelta(days=4)).replace(day=1)
     if as_of.day < 25:
         return {
             "status": "READY",
             "reason": "The monthly planner runs during the final 7 calendar days before the next month.",
             "target_month": next_month.isoformat(),
+            "tracking": tracking,
         }
     # Imported here to keep command processing independent from automatic
     # delivery during app startup. The function is pure formatting over the
     # canonical Seasonality engine; it performs no Telegram action itself.
-    from app.services.telegram_research_workflow import stored_monthly_messages
-
-    messages = stored_monthly_messages(db, next_month, as_of)
-    outcomes: list[dict[str, object]] = []
-    month_key = next_month.strftime("%Y-%m")
-    for part, message in enumerate(messages, start=1):
-        outcome = _deliver_event(
-            db,
-            token,
-            policy,
-            event_key=f"seasonality-monthly-plan:{month_key}:{part}",
-            category="SEASONALITY_MONTHLY_PLAN",
-            message=message,
-        )
-        outcomes.append({"part": part, **outcome})
-    return {"status": "READY", "target_month": next_month.isoformat(), "events": outcomes}
+    from app.services.monthly_seasonality_plan import stored_plan
+    from app.services.planner_media import deliver_planner
+    report=stored_plan(db,next_month,as_of)
+    messages=[f"Mint Fresh | Target {report['target']} | As of {report['as_of']} | Eligible {report['counts']['eligible']}"]
+    delivered=deliver_planner(db,token,policy,messages=messages,title='Monthly Seasonality Plan',
+        subtitle=f"Report for {next_month:%B %Y} | Next-month planning | Data as of {_telegram_date(report['as_of'])}",
+        key=f'seasonality-monthly-continuity:{next_month:%Y-%m}',category='SEASONALITY_MONTHLY_PLAN',
+        legacy_prefix=(f'seasonality-monthly-direction:{next_month:%Y-%m}:',f'seasonality-monthly-focus:{next_month:%Y-%m}:',f'seasonality-monthly-shortlist:{next_month:%Y-%m}:',f'seasonality-monthly-mint:{next_month:%Y-%m}:',f'seasonality-monthly-plan:{next_month:%Y-%m}:',f'seasonality-monthly-media:{next_month:%Y-%m}:'),
+        images=True,monthly_report=report,send_pdf=False)
+    return {**delivered,"tracking":tracking}
 
 
 def _format_rupees(value: object) -> str:

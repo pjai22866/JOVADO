@@ -456,5 +456,15 @@ def dispatch_weekend(db, token: str | None, now: datetime | None = None) -> dict
         messages = [_compose_market_pulse_stale_status(freshness, now.date())]
     else:
         messages = weekly_gcd_messages(db, as_of, now.date())
-    events = [_deliver_event(db, token, policy, event_key=f'gcd-weekend:{now.date()}:{i}', category='GCD_WEEKEND_PLANNER', message=m) for i, m in enumerate(messages, 1)]
-    return {'status': 'READY', 'events': events}
+    if not freshness.get('fresh') or radar_date != as_of:
+        events = [_deliver_event(db, token, policy, event_key=f'gcd-weekend:{now.date()}:{i}', category='GCD_WEEKEND_PLANNER', message=m) for i, m in enumerate(messages, 1)]
+        return {'status': 'DATA_PENDING', 'events': events}
+    from app.services.telegram_intraday_monitor import load_state, save_state
+    from app.services.planner_media import deliver_planner
+    scope=f'planner-weekend-source:{now.date()}'
+    frozen=load_state(db,scope)
+    if not frozen:
+        frozen={'messages':messages,'as_of':str(as_of)};save_state(db,scope,frozen)
+    return deliver_planner(db,token,policy,messages=frozen['messages'],title='Saturday GCD Planner',
+        subtitle=f"Plan {dated(now.date())} to {dated(now.date()+timedelta(days=13))} | Data as of {dated(frozen['as_of'])}",
+        key=f'gcd-weekend-pdf:{now.date()}',category='GCD_WEEKEND_PLANNER',legacy_prefix=f'gcd-weekend:{now.date()}:',cream=True)

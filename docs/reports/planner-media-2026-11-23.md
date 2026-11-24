@@ -1,0 +1,10 @@
+# Planner media conversion
+
+Only presentation changes; the existing GCD/Seasonality selection, ranking, thresholds, recipient policies, dates and schedules remain unchanged.
+
+- Saturday GCD Planner: Cream Paper searchable two-column PDF at the existing Saturday 09:00 IST check. Pending-data notices remain short text. All former cards, risk, validation, delivery/OBV, Daily/Weekly, sector/industry and historical-reference items remain in the PDF.
+- Monthly Seasonality: teal 1500×1620 summary image views (overview, priority/preparation, bullish/bearish seasonal F&O, liquidity, three-month continuity), followed by the full searchable PDF. Summary examples use the existing source order and are explicitly a selection; no candidate is removed from the complete PDF. Existing trigger: the first eligible completed-data refresh with source session day ≥25, once per target month.
+- Production output: runtime/reports/planners; frozen source text, media and SHA-256 manifest prepared before delivery. Images split into ≤10-page albums. PDF and image events have separate deduplication keys. Partial/uncertain legacy text deliveries and uncertain new deliveries require review; completed old planners are not resent in the new format.
+- No historical preview is sent during development. Preview sources: delivered Saturday 21 November planner (20 November close) and the saved November monthly planner (26 October source). Historical dates stay explicit, not relabelled as current recommendations.
+- Validation: 2,892 Saturday source lines and 6,557 monthly source lines independently checked against extracted PDF text with zero missing lines. Every PDF page rendered; image and PDF layouts visually inspected. Historical examples yielded 48 Saturday PDF pages, 112 monthly PDF pages and five monthly summary images. Page counts depend on the actual source universe.
+- Daily Review remains unchanged, as requested. Stock Radar movement and GCD Active Priority remain separate future conversion tasks.
