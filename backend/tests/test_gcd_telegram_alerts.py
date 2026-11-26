@@ -90,7 +90,7 @@ def test_gcd_digest_highlights_shared_sector_and_industry_without_hiding_rows():
 def test_gcd_policy_defaults_to_paused_and_describes_calendar_schedule():
     payload = gcd_policy_payload(None)
     assert payload["enabled"] is False
-    assert "final 7 calendar days" in payload["schedule"]["monthly_plan"]
+    assert "10 calendar days" in payload["schedule"]["monthly_plan"]
     assert "5 years" in payload["gate"]["historical_evidence"]
     assert "held-out validation" in payload["gate"]["historical_evidence"]
 

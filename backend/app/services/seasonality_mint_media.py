@@ -125,7 +125,7 @@ def draw_symbol(p,x,y,value):
 def render_images(report):
  from app.services.planner_media import wrap
  def start(title,index):
-  p=Page(background=BG,panel=PANEL,line=LINE);p.text(48,34,'TradON | Mint Fresh',27,TEAL,True);p.text(1452,40,f'{index} / 4',22,INK,anchor='rt');p.text(48,86,title,43,INK,True)
+  p=Page(background=BG,panel=PANEL,line=LINE);p.text(48,34,'TradON | Mint Fresh | '+('Early Watch' if report.get('report_phase')=='early' else 'Month-start Update' if report.get('report_phase')=='start' else 'Monthly Plan'),27,TEAL,True);p.text(1452,40,f'{index} / 4',22,INK,anchor='rt');p.text(48,86,title,43,INK,True)
   p.text(48,151,f"For {date.fromisoformat(report['target']):%B %Y} | Completed data {report['as_of']} | History through {report['history_through']}",22,INK);p.line(48,196,1452)
   return p
  def table(p,y,title,heads,rows,widths,body_size=20):

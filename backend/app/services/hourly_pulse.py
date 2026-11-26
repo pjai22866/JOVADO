@@ -225,6 +225,8 @@ def _index_evidence(db, opened, previous_day, headers, *, windows=()):
                 hours = _provider_hours(client, key, windows)
                 bar = hours[opened]
                 session = _combine_bars(list(hours.values()))
+                from app.services.hourly_candle_journey import fetch
+                journey = fetch(client,key,windows,hours)
             else:
                 bar = _provider_hour(client, key, opened)
                 session = None
@@ -232,6 +234,8 @@ def _index_evidence(db, opened, previous_day, headers, *, windows=()):
                 return name, None
             previous_close = closes.get(name)
             result = {**bar, "session_pct": move(bar["close"], previous_close)}
+            if windows and name in OPTION_INDICES:
+                result["candle_journey"] = journey
             if session:
                 result["session_bar"] = {**session, "previous_close": number(previous_close),
                                          "session_pct": result["session_pct"]}

@@ -544,16 +544,6 @@ def _comparison_page(report, boundary, start):
 
 
 def render_hourly_pulse(report, boundary):
-    start = datetime.fromisoformat(report["window_open"]).astimezone(IST)
-    from app.services.hourly_pulse_pages import market_page, options_page, futures_page
-    pages = []
-    for render in (market_page, _movers_page, options_page, futures_page):
-        try:
-            pages.append(render(report,boundary,start))
-        except (KeyError, TypeError, ValueError, ArithmeticError):
-            import logging
-            logging.getLogger(__name__).exception("Hourly report page unavailable")
-            page = Page(len(pages)+1, ("Market View","Sectors & Stock Focus","Options & OI","F&O Stocks")[len(pages)], boundary,start)
-            page.note(LEFT,180,CONTENT,150,"Section data unavailable", [("Other pages retain their verified observations.",MUTED)])
-            pages.append(page.finish("Review Data Health for this dated report."))
-    return tuple(pages)
+    """Render the approved two-page Parchment Sepia report."""
+    from app.services.hourly_pulse_compact import render
+    return render(report, boundary)

@@ -56,7 +56,7 @@ def snapshot(db,report,as_of):
         baseline=raw.get((chosen['symbol'],days[0]),{});current=raw.get((chosen['symbol'],days[1]),{})
         result=movement(baseline.get('close'),current.get('close'),chosen['seasonal_side'])
         rows.append({**chosen,**result,'baseline_close':finite(baseline.get('close')),'close':finite(current.get('close')),'series':current.get('series') or 'Pending'})
-    return {'target':str(target),'as_of':str(dates['as_of']),'baseline_date':str(dates['baseline_date']),'selection_as_of':report['as_of'],'selection_version':report['version'],'final':dates['final'],'weekly':dates['weekly'],'status':'READY' if all(r['status']=='READY' for r in rows) else 'PENDING','rows':rows,'method':'Unadjusted completed close-to-close observation from prior-month last NSE session. Not entry/exit P&L; corporate actions/dividends/costs are not adjusted.'}
+    return {'target':str(target),'as_of':str(dates['as_of']),'baseline_date':str(dates['baseline_date']),'selection_as_of':report['as_of'],'selection_version':report['version'],'report_phases':report.get('report_phase','legacy'),'selection_window':report.get('selection_window'),'final':dates['final'],'weekly':dates['weekly'],'status':'READY' if all(r['status']=='READY' for r in rows) else 'PENDING','rows':rows,'method':'Unadjusted completed close-to-close observation from prior-month last NSE session. Not entry/exit P&L; corporate actions/dividends/costs are not adjusted.'}
 
 
 def with_previous_review(current,previous=None):
@@ -106,7 +106,7 @@ def render_tracking(payload):
         y=404
         for r in chunk:
             expectation=n(r.get('historical_consistency'),'%')+' / '+str(r.get('historical_years') or '?')+'Y'+'\nMedian '+n(r.get('historical_median'),'%',True)+'\nAverage '+n(r.get('historical_average'),'%',True)
-            data=[r['symbol']+' / '+r['seasonal_side']+'\n'+r['selection'],expectation,n(r['baseline_close'])+' -> '+n(r['close'])+'\nSeries '+r['series'],'MTD '+n(r['return_pct'],'%',True)+'\nReview '+n(r.get('since_review_pct'),'%',True),r['outcome']+'\nSide-adjusted '+n(r['direction_return_pct'],'%',True)]
+            data=[r['symbol']+' / '+r['seasonal_side']+'\n'+r['selection']+'\nSelected '+str(r.get('selection_as_of') or payload['selection_as_of']),expectation,n(r['baseline_close'])+' -> '+n(r['close'])+'\nSeries '+r['series'],'MTD '+n(r['return_pct'],'%',True)+'\nReview '+n(r.get('since_review_pct'),'%',True),r['outcome']+'\nSide-adjusted '+n(r['direction_return_pct'],'%',True)]
             lines=[wrap(p.draw,v,_font(20,False),w-20) for v,w in zip(data,widths)];height=max(map(len,lines))*25+16
             assert y+height<1460,'Tracking image overflow'
             p.box(48,y,1404,height)
@@ -120,40 +120,63 @@ def render_tracking(payload):
     return tuple(pages)
 
 
+def merge_month_plans(plans):
+    """Union delivered monthly phases without replacing the first observed bias."""
+    plans=sorted(plans,key=lambda p:(p.get('report_phase')=='start',p['as_of']))
+    merged={**plans[0],'tracking_universe':[],'rows':[]}
+    selected={};original={};phases=[]
+    for plan in plans:
+        phase=plan.get('report_phase','legacy');phases.append(phase)
+        for row in plan['rows']:original.setdefault(row['symbol'],row)
+        for chosen in plan.get('tracking_universe',[]):
+            symbol=chosen['symbol']
+            if symbol not in selected:selected[symbol]={**chosen,'selection_as_of':plan['as_of'],'selection_phases':[phase]}
+            else:
+                selected[symbol]['selection_phases'].append(phase)
+                if selected[symbol]['seasonal_side']!=chosen['seasonal_side']:selected[symbol]['updated_seasonal_side']=chosen['seasonal_side']
+    merged.update(tracking_universe=list(selected.values()),rows=list(original.values()),report_phase='+'.join(sorted(set(phases))),selection_window=[min(p['as_of'] for p in plans),max(p['as_of'] for p in plans)])
+    return merged
+
+
 def dispatch_tracking(db,token,policy,as_of):
     """Runs with existing completed-data daily job; only weekly/final sends."""
     from app.db.models.market_report import MarketReport
     from app.db.models.telegram import TelegramDelivery
     from app.services.telegram_alerts import _deliver_event
     from app.services.local_reports import ROOT
-    reports=list(db.scalars(select(MarketReport).where(MarketReport.report_kind=='SEASONALITY_MINT_V4',MarketReport.market_date<=as_of).order_by(MarketReport.market_date.desc()).limit(12)))
-    results=[]
+    reports=list(db.scalars(select(MarketReport).where(MarketReport.report_kind.in_(['SEASONALITY_MINT_V4','SEASONALITY_MINT_V4_EARLY','SEASONALITY_MINT_V4_START']),MarketReport.market_date<=as_of).order_by(MarketReport.market_date.desc()).limit(36)))
+    delivered={};results=[]
     for stored in reports:
-        report=stored.payload;month=report['target'][:7]
-        prefix=f'seasonality-monthly-continuity:{month}:'
+        report=stored.payload;month=report['target'][:7];phase=report.get('report_phase')
+        prefix=f'seasonality-monthly-phase:{phase}:{month}:' if phase else f'seasonality-monthly-continuity:{month}:'
         recipients=set(db.scalars(select(TelegramDelivery.recipient_id).where(TelegramDelivery.event_key.startswith(prefix),TelegramDelivery.status=='SENT')))
-        if not recipients:continue
+        if recipients:
+            group=delivered.setdefault(month,{'plans':[],'recipients':set()});group['plans'].append(report);group['recipients'].update(recipients)
+    for month,group in delivered.items():
+        report=merge_month_plans(group['plans']);recipients=group['recipients'];cohort=report['report_phase']
         try:data=snapshot(db,report,as_of)
         except ValueError as exc:
             results.append({'target':month,'status':'PENDING','reason':str(exc)});continue
         if data is None:continue
         if data['status']!='READY':results.append({'target':month,'status':'PENDING','reason':'Exact baseline or completed-session stock close missing.'});continue
-        kind='SEASONALITY_TRACK_V1:'+month
+        kind='SEASONALITY_TRACK_V2:'+month+':'+cohort
         previous=None
-        candidates=list(db.scalars(select(MarketReport).where(MarketReport.report_kind==kind,MarketReport.market_date<date.fromisoformat(data['as_of'])).order_by(MarketReport.market_date.desc()).limit(40)))
+        candidates=list(db.scalars(select(MarketReport).where(MarketReport.report_kind.startswith('SEASONALITY_TRACK_V2:'+month+':'),MarketReport.market_date<date.fromisoformat(data['as_of'])).order_by(MarketReport.market_date.desc()).limit(40)))
         for candidate in candidates:
             value=candidate.payload
             if not value.get('weekly'):continue
-            previous_key=f"seasonality-tracking:{month}:week-{value['as_of']}"
+            previous_key=value.get('review_event_key') or f"seasonality-tracking:{month}:week-{value['as_of']}"
             sent=db.scalar(select(TelegramDelivery.delivery_id).where(TelegramDelivery.event_key==previous_key,TelegramDelivery.status=='SENT').limit(1))
             if sent:previous=value;break
         data=with_previous_review(data,previous)
+        review='final' if data['final'] else 'week-'+data['as_of']
+        data['review_event_key']=f'seasonality-tracking:{month}:{review}:{cohort}'
         existing=db.scalar(select(MarketReport).where(MarketReport.report_kind==kind,MarketReport.market_date==date.fromisoformat(data['as_of'])))
         if existing:data=existing.payload
         else:
             db.execute(insert(MarketReport).values(report_id=str(uuid4()),report_kind=kind,market_date=date.fromisoformat(data['as_of']),status='COMPLETED',payload=data).on_conflict_do_nothing(constraint='uq_market_report_kind_date'));db.commit()
         if not (data['weekly'] or data['final']):continue
-        review='final' if data['final'] else 'week-'+data['as_of'];key=f'seasonality-tracking:{month}:{review}'
+        review='final' if data['final'] else 'week-'+data['as_of'];key=data['review_event_key']
         directory=ROOT/'planners'/key.replace(':','-');directory.mkdir(parents=True,exist_ok=True)
         frozen=directory/'tracking.json'
         if frozen.exists():data=json.loads(frozen.read_text())
@@ -161,6 +184,6 @@ def dispatch_tracking(db,token,policy,as_of):
         pages=render_tracking(data)
         for i,page in enumerate(pages,1):(directory/f'page-{i}.png').write_bytes(page)
         title=f"TradON | {date.fromisoformat(data['target']):%B %Y} Seasonality "+('Month-end Review' if data['final'] else 'Weekly Review')
-        result=_deliver_event(db,token,policy,event_key=key,category='SEASONALITY_MONTHLY_PLAN',message=title+f"\nCompleted data {data['as_of']} | Baseline {data['baseline_date']}\nFrozen monthly shortlist. Raw close movement, not entry/exit P&L.",recipient_ids=recipients,**({'photo':pages[0]} if len(pages)==1 else {'album':pages}))
+        result=_deliver_event(db,token,policy,event_key=key,category='SEASONALITY_MONTHLY_PLAN',message=title+f"\nCompleted data {data['as_of']} | Baseline {data['baseline_date']}\nFrozen monthly shortlist (early watch + month-start additions, when delivered). Raw close movement, not entry/exit P&L.",recipient_ids=recipients,**({'photo':pages[0]} if len(pages)==1 else {'album':pages}))
         results.append({'target':month,'review':review,**result})
     return {'status':'READY','events':results}

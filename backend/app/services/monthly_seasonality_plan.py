@@ -194,13 +194,27 @@ def build_plan(db,target,as_of):
     result['tracking_universe']=list(chosen.values())
     return result
 
-def stored_plan(db,target,as_of):
+def due_plans(run_day):
+    """Calendar-day delivery windows, including weekends; each phase is deduped."""
+    from datetime import timedelta
+    first=run_day.replace(day=1)
+    next_month=(first.replace(day=28)+timedelta(days=4)).replace(day=1)
+    slots=[]
+    if 1<=run_day.day<=7:slots.append({'target':first,'phase':'start','due':first})
+    early=next_month-timedelta(days=10)
+    if early<=run_day<next_month:slots.append({'target':next_month,'phase':'early','due':early})
+    return slots
+
+
+def stored_plan(db,target,as_of,phase="early"):
     from app.db.models.market_report import MarketReport
     from sqlalchemy.dialects.postgresql import insert
     from uuid import uuid4
-    kind='SEASONALITY_MINT_V4'
+    if phase not in ('early','start'):raise ValueError('Unknown monthly report phase')
+    kind='SEASONALITY_MINT_V4_'+phase.upper()
     existing=db.scalar(select(MarketReport).where(MarketReport.report_kind==kind,MarketReport.market_date==target))
     if existing:return existing.payload
     payload=build_plan(db,target,as_of)
+    payload['report_phase']=phase
     db.execute(insert(MarketReport).values(report_id=str(uuid4()),report_kind=kind,market_date=target,status='COMPLETED',payload=payload).on_conflict_do_nothing(constraint='uq_market_report_kind_date'));db.commit()
     return db.scalar(select(MarketReport).where(MarketReport.report_kind==kind,MarketReport.market_date==target)).payload

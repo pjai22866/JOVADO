@@ -8,6 +8,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 WORKERS = (
+    "run_seasonality_plan.sh",
     "run_daily_closing.sh",
     "run_gcd_monthly.sh",
     "run_delivery_radar.sh",

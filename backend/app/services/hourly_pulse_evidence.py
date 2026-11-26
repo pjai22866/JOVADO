@@ -80,16 +80,38 @@ def enrich_hourly_report(db, report, session_start, boundary, full, memberships,
             row["oi_baseline_time"]=baseline_label
     report["active_futures"]=active_futures(report)
     timeline=[]
+    leadership=[]
+    sector_snapshots=[]
+    def remember_leader(snapshot):
+        sectors=[r for r in snapshot.get("sector_rotation",[]) if r.get("relative_pp") is not None]
+        if sectors:
+            leader=max(sectors,key=lambda r:r["relative_pp"])
+            leadership.append({"time":datetime.fromisoformat(snapshot["boundary"]).strftime("%H:%M"),
+                               "leader":leader["name"].removeprefix("Nifty ")})
     point=session_start+HOUR
     while point<boundary:
         stored=load_state(db,state_key(point,"report"))
         earlier=stored.get("report",stored) or {}
         if earlier.get("boundary")==point.isoformat():
             timeline.append(timeline_row(earlier))
+            remember_leader(earlier)
+            sector_snapshots.append(earlier)
         else:
             timeline.append({"boundary":point.isoformat(),"breadth_scope":"Since 09:15"})
         point+=HOUR
     timeline.append(timeline_row(report))
+    remember_leader(report)
+    sector_snapshots.append(report)
+    from app.services.hourly_sector_shift import sector_shift
+    report["sector_shift"]=sector_shift(sector_snapshots)
+    from app.services.hourly_sector_shift import read_daily_continuity
+    try:
+        with db.begin_nested():
+            report["sector_daily_continuity"]=read_daily_continuity(db,session_start.date(),[r["name"] for r in report.get("sector_rotation",[])])
+    except Exception:
+        report["sector_daily_continuity"]={}
+        log.warning("Official sector daily continuity unavailable; retained hourly evidence")
+    report["sector_leadership_history"]=leadership
     report["day_timeline"]=timeline
     report["alerts"]=alerts(report)
     report["bias"]=bias(report)

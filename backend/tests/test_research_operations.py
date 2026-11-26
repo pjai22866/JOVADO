@@ -14,7 +14,7 @@ NOW=datetime(2026,10,23,10,tzinfo=INDIA_TIME)
 def test_schedules_are_eligible_checks_not_guaranteed_sends():
     assert '2026-10-24T09:00' in control.next_check('weekend',NOW)
     assert '2026-10-26T08:45' in control.next_check('morning',NOW.replace(hour=9)-timedelta(days=-1))
-    assert '2026-10-26T18:45' in control.next_check('seasonality',NOW)
+    assert '2026-10-23T21:20' in control.next_check('seasonality',NOW)
     assert control.next_check('intraday',NOW)==(NOW+timedelta(minutes=5)).isoformat()
 
 

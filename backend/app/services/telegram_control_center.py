@@ -18,7 +18,7 @@ WORKFLOWS = (
     ('morning', 'Morning Market Pulse', 'morning-market-pulse', 'MARKET_PULSE_DAILY', ('MARKET_PULSE_MAP','MARKET_PULSE_QUEUE','MARKET_PULSE_STALE_STATUS'), 'Market days 08:45 IST', 'GENERAL'),
     ('intraday', 'Live sector rotation', 'intraday-monitor', 'MARKET_PULSE_DAILY', ('INTRADAY_SECTOR_ROTATION',), 'Every 5 minutes in session; changes only', 'GENERAL'),
     ('weekend', 'Weekly GCD planner', 'morning-market-pulse', 'GCD_RESEARCH_AUTOMATION', ('GCD_WEEKEND_PLANNER',), 'Saturday 09:00 IST', 'GENERAL'),
-    ('seasonality', 'Monthly Seasonality', 'market-refresh', 'SEASONALITY_RESEARCH_AUTOMATION', ('SEASONALITY_MONTHLY_PLAN',), 'First verified refresh from the 25th', 'GENERAL'),
+    ('seasonality', 'Monthly Seasonality', 'seasonality-plan', 'SEASONALITY_RESEARCH_AUTOMATION', ('SEASONALITY_MONTHLY_PLAN',), '10 calendar days before month start + updated plan on the 1st; 21:20 / 21:45 IST', 'GENERAL'),
     ('gcd', 'GCD cycle alerts', 'market-refresh', 'GCD_RESEARCH_AUTOMATION', ('GCD_MONTHLY_PLAN','GCD_UPCOMING','GCD_FOCUS','GCD_ACTIVE_PRIORITY'), 'After verified daily refresh', 'GENERAL'),
     ('watchlist', 'Watchlist changes', 'market-refresh', 'MARKET_PULSE_DAILY', ('WATCHLIST_STRUCTURE_CHANGE',), 'After verified daily refresh; changes only', 'PERSONAL'),
     ('health', 'Data-health changes', 'intraday-monitor', 'MARKET_PULSE_DAILY', ('DATA_HEALTH_CHANGE',), '08:30–21:00 IST; persistent changes only', 'PERSONAL'),
@@ -64,6 +64,13 @@ def next_check(kind: str, now: datetime) -> str | None:
     """Next eligible check, never a promise that a qualifying alert will exist."""
     for offset in range(40):
         day=now.date()+timedelta(days=offset)
+        if kind=='seasonality':
+            from app.services.monthly_seasonality_plan import due_plans
+            if due_plans(day):
+                for h,m in ((21,20),(21,45)):
+                    check=datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m)
+                    if check>now:return check.isoformat()
+            continue
         try:
             session=build_nse_capital_market_calendar(day.year).session_for(day)
         except ValueError:
@@ -85,7 +92,6 @@ def next_check(kind: str, now: datetime) -> str | None:
             candidate=next((datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m) for h,m in ((21,0),(21,15),(21,30),(22,0)) if datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m)>now),None) if session else None
         else:
             candidate=datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=8 if kind=='morning' else 18,minute=45) if session else None
-            if kind=='seasonality' and day.day<25: candidate=None
         if candidate and candidate>now: return candidate.isoformat()
     return None
 

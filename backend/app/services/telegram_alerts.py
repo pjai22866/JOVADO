@@ -89,7 +89,7 @@ def gcd_policy_payload(policy: TelegramAlertPolicy | None) -> dict[str, object]:
         "focus_enabled": bool(policy.focus_enabled) if policy else True,
         "active_priority_enabled": bool(policy.active_priority_enabled) if policy else True,
         "schedule": {
-            "monthly_plan": "Once during the final 7 calendar days before a new month.",
+            "monthly_plan": "10 calendar days before the target month, then an updated plan on the 1st; pending-data catch-up and separate deduplication.",
             "upcoming": "Once when a qualifying cycle is 3–5 calendar days away.",
             "focus": "Once when a fully aligned cycle is 0–2 calendar days away.",
             "active_priority": "Once per active cycle after all core and participation checks pass.",
@@ -911,46 +911,40 @@ def dispatch_gcd_cycle_alerts(db: Session, token: str | None, as_of: date) -> di
     for event_key, category, message in events:
         if category in digest_categories:
             continue
-        outcome = _deliver_event(db, token, policy, event_key=event_key, category=category, message=message)
+        if category=='GCD_ACTIVE_PRIORITY':
+            from app.services.research_alert_image import frozen_alert
+            saved,pages=frozen_alert(db,event_key,message,'GCD Active Priority',f'Data as of {_telegram_date(as_of)}',theme='gcd')
+            outcome=_deliver_event(db,token,policy,event_key=event_key,category=category,message=f"TradON · GCD Active Priority\n{saved['message'].splitlines()[1]}\n{saved['subtitle']}\nFull cycle, validation and participation evidence in the image. Research watch only.",**({'photo':pages[0]} if len(pages)==1 else {'album':pages}))
+        else:
+            outcome = _deliver_event(db, token, policy, event_key=event_key, category=category, message=message)
         outcomes.append({"category": category, **outcome})
     return {"status": "READY", "events": outcomes, "eligible_candidates": len(candidates)}
 
 
-def dispatch_seasonality_monthly_plan(db: Session, token: str | None, as_of: date) -> dict[str, object]:
-    """Send the approved complete next-month planner during its 7-day window.
-
-    The event key keeps the automatic message idempotent even if the daily
-    data job retries.  Planner construction uses the shared Seasonality master
-    and attaches Delivery, OBV and GCD as visible context only.
-    """
-    policy = get_or_create_seasonality_policy(db)
-    if not policy.enabled or not policy.monthly_plan_enabled:
-        return {"status": "DISABLED", "reason": "Seasonality monthly planner is paused."}
-    if not token:
-        return {"status": "SKIPPED", "reason": "Telegram bot token is not configured."}
+def dispatch_seasonality_monthly_plan(db: Session, token: str | None, as_of: date, *, now: datetime | None = None) -> dict[str, object]:
+    """Ten-calendar-day early watch and a fresh month-start plan, independently frozen."""
+    policy=get_or_create_seasonality_policy(db)
+    if not policy.enabled or not policy.monthly_plan_enabled:return {'status':'DISABLED','reason':'Monthly seasonality is paused.'}
+    if not token:return {'status':'SKIPPED','reason':'Telegram bot token is not configured.'}
+    from app.services.market_data_freshness import INDIA_TIME,latest_completed_market_date
     from app.services.seasonality_tracking import dispatch_tracking
-    tracking=dispatch_tracking(db,token,policy,as_of)
-    next_month = (as_of.replace(day=28) + timedelta(days=4)).replace(day=1)
-    if as_of.day < 25:
-        return {
-            "status": "READY",
-            "reason": "The monthly planner runs during the final 7 calendar days before the next month.",
-            "target_month": next_month.isoformat(),
-            "tracking": tracking,
-        }
-    # Imported here to keep command processing independent from automatic
-    # delivery during app startup. The function is pure formatting over the
-    # canonical Seasonality engine; it performs no Telegram action itself.
-    from app.services.monthly_seasonality_plan import stored_plan
+    from app.services.monthly_seasonality_plan import due_plans,stored_plan
     from app.services.planner_media import deliver_planner
-    report=stored_plan(db,next_month,as_of)
-    messages=[f"Mint Fresh | Target {report['target']} | As of {report['as_of']} | Eligible {report['counts']['eligible']}"]
-    delivered=deliver_planner(db,token,policy,messages=messages,title='Monthly Seasonality Plan',
-        subtitle=f"Report for {next_month:%B %Y} | Next-month planning | Data as of {_telegram_date(report['as_of'])}",
-        key=f'seasonality-monthly-continuity:{next_month:%Y-%m}',category='SEASONALITY_MONTHLY_PLAN',
-        legacy_prefix=(f'seasonality-monthly-direction:{next_month:%Y-%m}:',f'seasonality-monthly-focus:{next_month:%Y-%m}:',f'seasonality-monthly-shortlist:{next_month:%Y-%m}:',f'seasonality-monthly-mint:{next_month:%Y-%m}:',f'seasonality-monthly-plan:{next_month:%Y-%m}:',f'seasonality-monthly-media:{next_month:%Y-%m}:'),
-        images=True,monthly_report=report,send_pdf=False)
-    return {**delivered,"tracking":tracking}
+    current=now.astimezone(INDIA_TIME) if now else datetime.now(INDIA_TIME)
+    expected,issue=latest_completed_market_date(current)
+    if issue or expected!=as_of:return {'status':'DATA_PENDING','reason':issue or 'Latest completed NSE session data is pending.','expected':str(expected),'available':str(as_of)}
+    tracking=dispatch_tracking(db,token,policy,as_of)
+    slots=due_plans(current.date()) if (current.hour,current.minute)>=(21,20) else [];events=[]
+    for slot in slots:
+        target=slot['target'];phase=slot['phase'];report=stored_plan(db,target,as_of,phase=phase)
+        label='Early Watch (10-day preparation)' if phase=='early' else 'Month-start Updated Plan'
+        key=f'seasonality-monthly-phase:{phase}:{target:%Y-%m}'
+        legacy=(key+':',)
+        if phase=='early':legacy+=tuple(f'{prefix}:{target:%Y-%m}:' for prefix in ('seasonality-monthly-continuity','seasonality-monthly-direction','seasonality-monthly-focus','seasonality-monthly-shortlist','seasonality-monthly-mint','seasonality-monthly-plan','seasonality-monthly-media'))
+        messages=[f"Mint Fresh | {phase} | For {target:%B %Y} | As of {report['as_of']} | Eligible {report['counts']['eligible']}"]
+        outcome=deliver_planner(db,token,policy,messages=messages,title='Monthly Seasonality Plan',subtitle=f"Report for {target:%B %Y} | {label} | Data as of {_telegram_date(report['as_of'])}",key=key,category='SEASONALITY_MONTHLY_PLAN',legacy_prefix=legacy,images=True,monthly_report=report,send_pdf=False)
+        events.append({'phase':phase,'target_month':str(target),'scheduled_date':str(slot['due']),**outcome})
+    return {'status':'READY','events':events,'tracking':tracking,'reason':'No monthly plan due.' if not slots else 'Due phases evaluated.'}
 
 
 def _format_rupees(value: object) -> str:

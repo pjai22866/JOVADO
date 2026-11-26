@@ -19,7 +19,6 @@ SETTLE = timedelta(minutes=2)
 DIGEST_DELAY_LIMIT = timedelta(minutes=13)
 MIN_TURNOVER = 200_000_000
 EVENT_DELAY = timedelta(minutes=45)
-EVENT_CAP = 3
 TITLE = "TradON · Stock Radar"
 
 
@@ -220,7 +219,7 @@ def run_stock_price_action(db, token, policy, snapshot, raw, session, now):
     slot = due_digest(session,now)
     slot_key = slot.isoformat() if slot else None
     need_digest = slot_key is not None and state.get("sent_digest")!=slot_key
-    need_events = state.get("checked_bar")!=current.isoformat()
+    need_events = bool(state.get("pending_movement_batch")) or state.get("checked_bar")!=current.isoformat()
     if not (need_digest or need_events):
         return
     if "daily" not in state:
@@ -244,39 +243,20 @@ def run_stock_price_action(db, token, policy, snapshot, raw, session, now):
                 state["previous_digest"] = slot_key
                 state["previous_status"] = {r["symbol"]:r["status"] for r in report["active"]}
                 save_state(db,scope,state)
-    if not need_events or current==session.opens_at+BAR:
-        return
+    from app.services.stock_movement_batch import deliver_pending_batch,select_movements,ledger_states,event_key,freeze_batch
+    if state.get('pending_movement_batch'):
+        if not deliver_pending_batch(db,token,personal,state,scope,now):return
+        need_events=state.get('checked_bar')!=current.isoformat()
+    if not need_events or current==session.opens_at+BAR:return
     report = _report(db,snapshot,raw,state["daily"],session,current,now)
-    if not report:
-        return
+    if not report:return
     flags = _fno_flags(state,report,session.trading_date)
-    last = state.setdefault("last_event",{})
-    sent = 0
-    failed = False
-    for row in report["events"]:
-        symbol = row["symbol"]
-        previous = last.get(symbol,{})
-        if previous.get("kind")==row["event"] and now.timestamp()-previous["at"]<EVENT_DELAY.total_seconds():
-            continue
-        if sent>=EVENT_CAP:
-            break
-        evidence = [f"15m {row['bar_move']:+.2f}%"]
-        if row["level"] is not None:
-            evidence.append(f"Level ₹{row['level']:,.2f}")
-        if row["rvol"] is not None:
-            evidence.append(f"RVOL {row['rvol']:.2f}×")
-        if row.get("from_watch"):
-            evidence.append("From 2-session watchlist")
-        badge = " · F&O" if flags.get(symbol) else ""
-        message = (f"{TITLE} Alert\n{symbol}{badge} · {row['status']}\n"
-                   f"Closed candle {current:%H:%M} IST · "+" · ".join(evidence))
-        outcome = _deliver_event(db,token,personal,event_key=f"{scope}:{current.isoformat()}:{symbol}:{row['event']}",
-            category="STOCK_PRICE_ACTION_MOVE",message=message)
-        if _sent(outcome):
-            last[symbol] = {"at":now.timestamp(),"kind":row["event"]}
-            sent+=1
-        else:
-            failed = True
-    if not failed:
-        state["checked_bar"] = current.isoformat()
+    candle=current.isoformat()
+    legacy=ledger_states(db,[event_key(scope,candle,r) for r in report['events']])
+    rows,blocked=select_movements(report['events'],state.setdefault('last_event',{}),now.timestamp(),EVENT_DELAY.total_seconds(),scope,candle,legacy)
+    if blocked:state['legacy_movement_review']=blocked
+    if not rows:
+        state['checked_bar']=candle;save_state(db,scope,state);return
+    state['pending_movement_batch']=freeze_batch(db,scope,candle,rows,flags,now)
     save_state(db,scope,state)
+    deliver_pending_batch(db,token,personal,state,scope,now)
