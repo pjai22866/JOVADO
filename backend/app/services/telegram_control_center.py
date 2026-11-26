@@ -12,6 +12,7 @@ from app.domains.research_v2.nse_calendar import build_nse_capital_market_calend
 from app.services.market_data_freshness import INDIA_TIME
 
 WORKFLOWS = (
+    ('nifty-nr', 'Nifty NR5/NR7 range alerts', 'nifty-nr', 'MARKET_PULSE_DAILY', ('NIFTY_NR_ALERT',), '5m / 15m completed candles; setup, close outside range, return inside; changes only', 'GENERAL'),
     ('nifty-15m', 'Nifty 15m option pulse', 'nifty-quarter', 'MARKET_PULSE_DAILY', ('NIFTY_QUARTER_PULSE',), '15m futures/OI capture and image after ~2 minutes, 09:30–15:30 IST; completed-hour positioning shifts', 'GENERAL'),
     ('daily-closing', 'Daily Closing PDF', 'daily-closing', 'MARKET_PULSE_DAILY', ('DAILY_CLOSING_PDF',), 'Market days 20:45 IST; pending-data retries 20:55 / 21:10', 'GENERAL'),
     ('gcd-monthly', 'GCD Monthly Performance', 'gcd-monthly', 'LOCAL_REPORT', (), 'Month end 21:15 IST; downloadable report, no Telegram send', 'LOCAL_REPORT'),
@@ -83,6 +84,15 @@ def next_check(kind: str, now: datetime) -> str | None:
             candidate=next((datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m) for h,m in ((20,45),(20,55),(21,10)) if datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m)>now),None) if session else None
         elif kind=='weekend':
             candidate=datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=9) if day.weekday()==5 else None
+        elif kind=='nifty-nr':
+            candidate=None
+            if session and session.opens_at.strftime('%H:%M')=='09:15':
+                boundary=session.opens_at+timedelta(minutes=5)
+                while boundary<=session.closes_at:
+                    check=boundary+timedelta(minutes=1)
+                    if check>now:
+                        candidate=check;break
+                    boundary+=timedelta(minutes=5)
         elif kind=='nifty-15m':
             candidate=None
             if session and session.opens_at.strftime('%H:%M')=='09:15':
