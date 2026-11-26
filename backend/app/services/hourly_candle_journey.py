@@ -43,17 +43,10 @@ def hour_story(row,previous=None):
 
 def chart_levels(chain):
     """Watch concentrations on the correct side of spot, plus validated max pain."""
-    from app.services.hourly_pulse_insights import chain_totals
-    metrics=chain_totals(chain)
-    spot=(chain or {}).get('spot')
-    if not metrics or not isinstance(spot,(int,float)) or not isfinite(spot):
-        return {'S':None,'R':None,'MP':None}
-    rows=[(float(k),v[0],v[1]) for k,v in chain['strikes'].items()]
-    below=[r for r in rows if r[0]<spot and r[2]>0]
-    above=[r for r in rows if r[0]>spot and r[1]>0]
-    return {'S':max(below,key=lambda r:(r[2],r[0]))[0] if below else None,
-            'R':max(above,key=lambda r:(r[1],-r[0]))[0] if above else None,
-            'MP':metrics.get('max_pain')}
+    from app.services.oi_watch_levels import levels
+    v=levels(chain)
+    return {'S':v['near_support'],'R':v['near_resistance'],'MP':v['max_pain']}
+
 
 
 def draw_panel(p,x,y,w,h,name,journey,chain,pair,report):
@@ -151,7 +144,9 @@ def draw_panel(p,x,y,w,h,name,journey,chain,pair,report):
     for label,value in levels.items():
         distance=f' ({value-spot:+,.0f} pts)' if value is not None and isinstance(spot,(int,float)) else ''
         level_text.append({'S':'Support watch','R':'Resistance watch','MP':'Max Pain'}[label]+' '+(f'{value:,.0f}' if value is not None else 'Pending')+distance)
-    p.text(x+20,y+624,' • '.join(level_text),18,ACCENT,True,width=w-40)
+    from app.services.oi_watch_levels import shift_line
+    shifts=report.get('oi_level_shifts',{}).get(name)
+    p.text(x+20,y+624,shift_line(shifts) if shifts else ' • '.join(level_text),18,ACCENT,True,width=w-40)
     p.text(x+20,y+h-22,'OI at '+(datetime.fromisoformat(chain['observed_at']).astimezone(IST).strftime('%H:%M:%S IST') if chain.get('observed_at') else 'Pending')+' • Current snapshot, not a historical OI path.',16,MUTED,width=w-40)
 
 

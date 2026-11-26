@@ -529,6 +529,8 @@ def build_report(db, session_start, boundary, headers):
         "open_extremes":session_ranges,"open_extremes_checked":sorted(checked_extremes),
         "new_extremes":{"coverage":len(evaluated),"universe":len(nifty200),"highs":new_highs,"lows":new_lows},
     }
+    from app.services.oi_watch_levels import comparison
+    report["oi_level_shifts"]={name:comparison(prior_options.get("options",{}).get(name),latest_options.get(name)) for name in OPTION_INDICES}
     from app.services.hourly_pulse_evidence import enrich_hourly_report, previous_day_levels
     try:
         report["previous_day_levels"] = previous_day_levels(db,previous_day,headers)

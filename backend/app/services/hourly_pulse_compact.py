@@ -222,8 +222,12 @@ def activity_page(report,boundary,start):
         p.text(x+18,y+298,'Futures '+_num(future.get('price'))+' • Total Call / Put OI '+_oi(metrics.get('call_oi'))+' / '+_oi(metrics.get('put_oi')),18,MUTED,width=660)
         estimate=report.get('estimated_vix_points') if i==0 else None
         p.text(x+18,y+325,'VIX range '+(f'±{estimate:,.0f} pts' if estimate else 'Pending')+' • Snapshot '+str(chain.get('observed_at','Pending'))[11:19],18,MUTED,width=660)
-        for j,line in enumerate(oi_read(chain,pair)):
-            p.text(x+18,y+354+j*26,line,18,ACCENT if j==2 else TEXT,width=660)
+        from app.services.oi_watch_levels import shift_line,activity_line,compact_lines
+        detail=oi_read(chain,pair)
+        shifts=report.get('oi_level_shifts',{}).get(name)
+        if shifts:detail=compact_lines(shifts)
+        for j,line in enumerate(detail):
+            p.text(x+18,y+346+j*22,line,17,ACCENT if j==2 else TEXT,width=660)
         p.text(x+18,y+432,'Matched hourly chain' if pair else 'Not comparable / prior chain pending',16,GREEN if pair else AMBER)
     p.box(L,1172,1424,140,'Strike activity • strongest addition AND reduction per leg')
     for i,name in enumerate(OPTION_INDICES):

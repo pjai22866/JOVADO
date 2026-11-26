@@ -6,6 +6,7 @@ from sqlalchemy import text
 from app.db.base import engine
 
 JOBS={
+    'nifty-15m':(71840312,'app.services.nifty_quarter_pulse'),
     'seasonality-plan':(71840311,'app.services.seasonality_plan_worker'),
     'daily-closing':(71840309,'app.services.daily_closing_auto'),
     'gcd-monthly':(71840310,'app.services.gcd_monthly_performance'),

@@ -12,6 +12,7 @@ from app.domains.research_v2.nse_calendar import build_nse_capital_market_calend
 from app.services.market_data_freshness import INDIA_TIME
 
 WORKFLOWS = (
+    ('nifty-15m', 'Nifty 15m option pulse', 'nifty-quarter', 'MARKET_PULSE_DAILY', ('NIFTY_QUARTER_PULSE',), '15m futures/OI capture and image after ~2 minutes, 09:30–15:30 IST; completed-hour positioning shifts', 'GENERAL'),
     ('daily-closing', 'Daily Closing PDF', 'daily-closing', 'MARKET_PULSE_DAILY', ('DAILY_CLOSING_PDF',), 'Market days 20:45 IST; pending-data retries 20:55 / 21:10', 'GENERAL'),
     ('gcd-monthly', 'GCD Monthly Performance', 'gcd-monthly', 'LOCAL_REPORT', (), 'Month end 21:15 IST; downloadable report, no Telegram send', 'LOCAL_REPORT'),
     ('delivery', 'Delivery Rotation & Radar', 'delivery-radar', 'MARKET_PULSE_DAILY', ('DELIVERY_RADAR',), 'Market days 21:00 IST; pending-data retries 21:15 / 21:30 / 22:00', 'GENERAL'),
@@ -82,6 +83,15 @@ def next_check(kind: str, now: datetime) -> str | None:
             candidate=next((datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m) for h,m in ((20,45),(20,55),(21,10)) if datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=h,minute=m)>now),None) if session else None
         elif kind=='weekend':
             candidate=datetime.combine(day,datetime.min.time(),INDIA_TIME).replace(hour=9) if day.weekday()==5 else None
+        elif kind=='nifty-15m':
+            candidate=None
+            if session and session.opens_at.strftime('%H:%M')=='09:15':
+                boundary=session.opens_at+timedelta(minutes=15)
+                while boundary<=session.closes_at:
+                    check=boundary+timedelta(minutes=2)
+                    if check>now:
+                        candidate=check;break
+                    boundary+=timedelta(minutes=15)
         elif kind=='intraday':
             candidate=max(now+timedelta(minutes=5),session.opens_at+timedelta(minutes=15)) if session else None
             if candidate and candidate>=session.closes_at: candidate=None
